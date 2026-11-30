@@ -37,9 +37,10 @@ enum SpawnBehaviour {
     NoWriteThenDone,
     /// Reply with subagent runtime failure.
     Runtime { message: String, cancelled: bool },
-    /// First spawn fails with `Runtime { message, cancelled: false }`; every later spawn behaves as `WritePlanThenDone`.
+    /// The first `failures` spawns fail with `Runtime { message, cancelled: false }`; every later spawn behaves as `WritePlanThenDone`.
     RuntimeThenWritePlan {
         message: String,
+        failures: usize,
         body: &'static [u8],
     },
 }
@@ -151,8 +152,12 @@ fn spawn_planner_coordinator_capturing(
                         child_session_id: req.id.clone(),
                         ..Default::default()
                     },
-                    SpawnBehaviour::RuntimeThenWritePlan { message, body } => {
-                        if count_task.load(SeqOrd::SeqCst) == 1 {
+                    SpawnBehaviour::RuntimeThenWritePlan {
+                        message,
+                        failures,
+                        body,
+                    } => {
+                        if count_task.load(SeqOrd::SeqCst) <= *failures {
                             SubagentResult {
                                 success: false,
                                 error: Some(message.clone()),
@@ -767,7 +772,11 @@ async fn planner_runtime_failure_pauses_goal_with_canonical_message() {
 
             actor.maybe_run_goal_planner("do X").await;
 
-            assert_eq!(spawn_count.load(SeqOrd::SeqCst), 1);
+            assert_eq!(
+                spawn_count.load(SeqOrd::SeqCst),
+                GOAL_PLANNER_TRANSIENT_ATTEMPTS as usize,
+                "a runtime failure is retried before the goal pauses"
+            );
             let snap = actor.goal_tracker.lock().snapshot().cloned().unwrap();
             assert!(snap.plan_file.is_none(), "no plan written");
             assert!(
@@ -778,6 +787,44 @@ async fn planner_runtime_failure_pauses_goal_with_canonical_message() {
             assert_eq!(
                 snap.pause_message.as_deref(),
                 Some(planner_failure_pause_message().as_str()),
+            );
+        })
+        .await;
+}
+
+/// A single spawn failure (field: `Persistence error: Permission denied` creating the planner's
+/// child session on a VM share) must not pause a fresh goal: the planner is retried and publishes.
+#[tokio::test(flavor = "current_thread")]
+async fn planner_transient_runtime_failure_is_retried_and_publishes_plan() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (tx, spawn_count) =
+                spawn_planner_coordinator(SpawnBehaviour::RuntimeThenWritePlan {
+                    message: "Persistence error: Permission denied (os error 13)".into(),
+                    failures: 1,
+                    body: b"# Plan\n",
+                });
+            let (actor, _tmp) = make_planner_actor(Some(tx), true).await;
+            create_test_goal(&actor);
+
+            actor.maybe_run_goal_planner("do X").await;
+
+            assert_eq!(spawn_count.load(SeqOrd::SeqCst), 2);
+            let snap = actor.goal_tracker.lock().snapshot().cloned().unwrap();
+            assert!(snap.plan_file.is_some(), "the retry must publish the plan");
+            assert_eq!(
+                snap.status,
+                crate::session::goal_tracker::GoalStatus::Active
+            );
+            assert!(snap.pause_message.is_none());
+            assert!(
+                !snap.history.iter().any(|entry| matches!(
+                    entry.event,
+                    crate::session::goal_tracker::GoalEvent::PlanningFailed
+                )),
+                "a recovered failure is not a planning failure: {:?}",
+                snap.history
             );
         })
         .await;
@@ -1116,7 +1163,7 @@ async fn lifecycle_fail_pause_resume_retry_success() {
                         if let Some(ref p) = plan_path {
                             targets_task.lock().unwrap().push(p.clone());
                         }
-                        let result = if n == 0 {
+                        let result = if n < GOAL_PLANNER_TRANSIENT_ATTEMPTS as usize {
                             SubagentResult {
                                 success: false,
                                 error: Some("planner failed".into()),
@@ -1158,14 +1205,15 @@ async fn lifecycle_fail_pause_resume_retry_success() {
                     Some(planner_failure_pause_message().as_str()),
                 );
             }
-            assert_eq!(spawn_count.load(SeqOrd::SeqCst), 1);
+            let first_run_spawns = GOAL_PLANNER_TRANSIENT_ATTEMPTS as usize;
+            assert_eq!(spawn_count.load(SeqOrd::SeqCst), first_run_spawns);
 
             let _ = actor.resume_goal(None).await;
 
             let snap = actor.goal_tracker.lock().snapshot().cloned().unwrap();
             assert_eq!(
                 spawn_count.load(SeqOrd::SeqCst),
-                2,
+                first_run_spawns + 1,
                 "retry must re-fire planner"
             );
             assert_eq!(snap.status, GoalStatus::Active);
@@ -1176,10 +1224,13 @@ async fn lifecycle_fail_pause_resume_retry_success() {
             let plan_path = actor.goal_tracker.lock().plan_path();
             assert_eq!(snap.plan_file.as_deref(), Some(plan_path.as_path()));
             let targets = plan_targets.lock().unwrap();
-            let [first, second] = targets.as_slice() else {
-                panic!("expected two plan targets: {targets:?}");
-            };
-            assert_ne!(first, second, "each attempt must use an isolated plan path");
+            assert_eq!(targets.len(), first_run_spawns + 1, "{targets:?}");
+            let distinct: std::collections::HashSet<_> = targets.iter().collect();
+            assert_eq!(
+                distinct.len(),
+                targets.len(),
+                "each attempt must use an isolated plan path"
+            );
             assert!(targets.iter().all(|path| {
                 std::path::Path::new(path)
                     .file_name()
@@ -1214,7 +1265,10 @@ async fn lifecycle_fail_pause_resume_retry_fail_repauses() {
                 "re-paused resume must end the turn, not run inference",
             );
 
-            assert_eq!(spawn_count.load(SeqOrd::SeqCst), 2);
+            assert_eq!(
+                spawn_count.load(SeqOrd::SeqCst),
+                2 * GOAL_PLANNER_TRANSIENT_ATTEMPTS as usize
+            );
             let snap = actor.goal_tracker.lock().snapshot().cloned().unwrap();
             assert!(snap.plan_file.is_none());
             assert!(snap.status.is_paused(), "got {:?}", snap.status);
@@ -1394,13 +1448,13 @@ async fn stop_then_slash_goal_resume_reopens_spawn_admission_before_planner_retr
                 "re-paused resume must end the host turn cleanly: {result:?}"
             );
 
+            let mut expected = vec![FakeEvent::CancelParentSession, FakeEvent::OpenAdmission];
+            expected.extend(
+                (0..GOAL_PLANNER_TRANSIENT_ATTEMPTS).map(|_| FakeEvent::Spawn { latched: false }),
+            );
             assert_eq!(
                 *log.lock().unwrap(),
-                vec![
-                    FakeEvent::CancelParentSession,
-                    FakeEvent::OpenAdmission,
-                    FakeEvent::Spawn { latched: false },
-                ],
+                expected,
                 "the resume turn must reopen spawn admission before the planner retry",
             );
             let snap = actor.goal_tracker.lock().snapshot().cloned().unwrap();
@@ -1565,7 +1619,10 @@ async fn setup_goal_returns_message_when_planner_pauses() {
                 msg,
                 format!("Goal paused. {}", planner_failure_pause_message())
             );
-            assert_eq!(spawn_count.load(SeqOrd::SeqCst), 1);
+            assert_eq!(
+                spawn_count.load(SeqOrd::SeqCst),
+                GOAL_PLANNER_TRANSIENT_ATTEMPTS as usize
+            );
             assert_eq!(
                 actor.goal_tracker.lock().status(),
                 Some(crate::session::goal_tracker::GoalStatus::InfraPaused)
@@ -1629,7 +1686,10 @@ async fn resume_after_planner_failure_refires_planner_and_reports_failure_again(
                     planner_failure_pause_message()
                 )
             );
-            assert_eq!(spawn_count.load(SeqOrd::SeqCst), 2);
+            assert_eq!(
+                spawn_count.load(SeqOrd::SeqCst),
+                2 * GOAL_PLANNER_TRANSIENT_ATTEMPTS as usize
+            );
             assert_eq!(
                 actor.goal_tracker.lock().status(),
                 Some(crate::session::goal_tracker::GoalStatus::InfraPaused)
@@ -1647,6 +1707,7 @@ async fn resume_after_planner_failure_succeeds_without_infra_recap() {
             let (tx, spawn_count) =
                 spawn_planner_coordinator(SpawnBehaviour::RuntimeThenWritePlan {
                     message: "planner crashed".into(),
+                    failures: GOAL_PLANNER_TRANSIENT_ATTEMPTS as usize,
                     body: b"# Plan\n",
                 });
             let (actor, _tmp) = make_planner_actor(Some(tx), true).await;
@@ -1666,7 +1727,10 @@ async fn resume_after_planner_failure_succeeds_without_infra_recap() {
                 !reminder.contains("Previous state: Paused (infrastructure error)."),
                 "{reminder}"
             );
-            assert_eq!(spawn_count.load(SeqOrd::SeqCst), 2);
+            assert_eq!(
+                spawn_count.load(SeqOrd::SeqCst),
+                GOAL_PLANNER_TRANSIENT_ATTEMPTS as usize + 1
+            );
             let snap = actor.goal_tracker.lock().snapshot().cloned().unwrap();
             assert!(snap.plan_file.is_some());
             assert_eq!(

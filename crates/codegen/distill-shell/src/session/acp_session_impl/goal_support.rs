@@ -10,6 +10,17 @@ pub(super) const GOAL_CONTINUATION_BACKOFF_THRESHOLD: u32 = 3;
 /// Upper bound on planner attempts per `maybe_run_goal_planner` call, so repeated steering / interruptions cannot spin the retry loop forever.
 pub(super) const GOAL_PLANNER_MAX_ATTEMPTS: u32 = 5;
 
+/// Planner runs a transient failure (spawn/runtime error or transport loss) may take before the goal pauses.
+/// One storage or network hiccup at spawn time used to pause a fresh goal with no plan.
+pub(super) const GOAL_PLANNER_TRANSIENT_ATTEMPTS: u32 = 3;
+
+/// Wait before retrying a transiently failed planner run; multiplied by the attempt number.
+const GOAL_PLANNER_RETRY_BACKOFF: std::time::Duration = if cfg!(test) {
+    std::time::Duration::ZERO
+} else {
+    std::time::Duration::from_secs(2)
+};
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GoalClassifierPolicy {
     pub enabled: bool,
@@ -1324,6 +1335,20 @@ impl SessionActor {
                 }
                 crate::session::goal_planner::GoalPlannerOutcome::Interrupted => continue,
                 crate::session::goal_planner::GoalPlannerOutcome::FailClosed { reason, .. } => {
+                    let transient = matches!(
+                        reason,
+                        crate::session::events::GoalPlannerFailClosedReason::Runtime
+                            | crate::session::events::GoalPlannerFailClosedReason::Transport
+                    );
+                    if transient && attempt < GOAL_PLANNER_TRANSIENT_ATTEMPTS {
+                        tracing::warn!(
+                            attempt,
+                            reason = reason.as_const_str(),
+                            "goal planner: transient failure; retrying"
+                        );
+                        tokio::time::sleep(GOAL_PLANNER_RETRY_BACKOFF * attempt).await;
+                        continue;
+                    }
                     // History reads "Planning failed" + "Paused: planner", not a bare pause.
                     {
                         let mut tracker = self.goal_tracker.lock();

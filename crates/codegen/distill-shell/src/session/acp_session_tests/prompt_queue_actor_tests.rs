@@ -2995,6 +2995,34 @@ async fn tool_overrides_update_applies_at_promotion_never_at_enqueue() {
 }
 
 #[tokio::test]
+async fn local_web_search_is_hidden_only_by_hosted_web_search() {
+    use distill_sampling_types::HostedTool;
+    use distill_tools::types::definition::ToolDefinition;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            let local = [ToolDefinition::function(
+                "web_search",
+                None::<&str>,
+                serde_json::json!({"type": "object"}),
+            )];
+            *actor.agent.borrow_mut() =
+                test_agent_backend_search(vec![HostedTool::XSearch { options: None }]).await;
+            actor.supports_backend_search.set(true);
+            assert_eq!(actor.turn_base_tool_specs(&local)[0].name, "web_search");
+
+            *actor.agent.borrow_mut() =
+                test_agent_backend_search(vec![HostedTool::WebSearch { options: None }]).await;
+            assert!(actor.turn_base_tool_specs(&local).is_empty());
+
+            actor.supports_backend_search.set(false);
+            assert_eq!(actor.turn_base_tool_specs(&local)[0].name, "web_search");
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn effective_tool_overrides_echoes_and_gates_on_backend_search() {
     let local = tokio::task::LocalSet::new();
     local

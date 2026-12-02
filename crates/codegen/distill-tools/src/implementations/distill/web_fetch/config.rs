@@ -12,11 +12,21 @@ pub const MAX_URL_LENGTH: usize = 2_000;
 pub const MAX_REDIRECTS: usize = 10;
 pub const USER_AGENT_STRING: &str = "Mozilla/5.0 (compatible; grok-agent/1.0; +https://x.ai)";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebFetchProvider {
+    #[default]
+    Direct,
+    DeepSeek,
+}
+
 /// Runtime-configurable parameters for the `web_fetch` tool. Injected via `Params<WebFetchParams>`
 /// in `SharedResources`. All fields are optional — `None` means "use built-in default."
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebFetchParams {
+    #[serde(default)]
+    pub provider: WebFetchProvider,
     /// Cache time-to-live in seconds. Default: 900 (15 minutes).
     pub cache_ttl_secs: Option<u64>,
     /// Maximum number of cached pages. Default: 128.

@@ -11,6 +11,7 @@ mod artifact;
 mod cache;
 pub mod client;
 pub mod config;
+mod deepseek;
 pub mod domain;
 pub mod error;
 mod http;
@@ -18,7 +19,7 @@ pub(crate) mod overflow;
 mod ssrf;
 
 pub use client::WebFetchClient;
-pub use config::WebFetchParams;
+pub use config::{WebFetchParams, WebFetchProvider};
 pub use domain::{DomainMatcher, domain_from_url};
 pub use error::WebFetchError;
 

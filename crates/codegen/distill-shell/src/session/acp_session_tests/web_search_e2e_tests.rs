@@ -101,6 +101,7 @@ async fn web_search_uses_model_override_from_config_end_to_end() {
         state_path: std::env::temp_dir().join("grok-web-search-e2e/state.json"),
         memory_backend: None,
         web_search_config: distill_tools::implementations::web_search::WebSearchConfig::Enabled {
+            provider: distill_tools::implementations::web_search::WebSearchProvider::Responses,
             api_key: web_search_sampling.api_key.clone().unwrap(),
             base_url: web_search_sampling.base_url.clone(),
             model: web_search_sampling.model.clone(),

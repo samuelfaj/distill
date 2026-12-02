@@ -417,12 +417,13 @@ pub(crate) fn resolve_ask_user_question_params_from_disk(
     }
 }
 
-/// `[toolset.web_search]` domain keys.
+/// `[toolset.web_search]` keys resolved outside `SamplerConfig`.
 /// Read here from the raw config layers, not through `ShellToolsetConfig::web_search` (a `SamplerConfig`, which has no such fields).
 /// So they must be exempt from the unrecognized-key scan.
-pub const WEB_SEARCH_DOMAIN_CONFIG_PATHS: &[&str] = &[
+pub const WEB_SEARCH_CONFIG_PATHS: &[&str] = &[
     "toolset.web_search.allowed_domains",
     "toolset.web_search.excluded_domains",
+    "toolset.web_search.provider",
 ];
 
 /// Read a `[toolset.web_search] <key>` string array from the already-merged section.
@@ -470,11 +471,8 @@ fn cap_web_search_domains(list: Option<Vec<String>>, field: &str) -> Option<Vec<
     })
 }
 
-/// Layer precedence and the allow/exclude atomicity are handled **upstream** by `ConfigLayers`: per-layer normalization couples the two keys, then the normal `deep_merge_toml` picks the whole policy from the winning layer.
-/// This only shapes the already-merged `[toolset.web_search]` section.
-/// Returns `None` when neither filter is set.
-pub(crate) fn resolve_web_search_domains_from_disk()
--> Option<distill_sampling_types::WebSearchOptions> {
+/// Resolve the provider and domain policy from the same effective config layer stack.
+pub(crate) fn load_web_search_section() -> Option<TomlValue> {
     let effective = match crate::config::load_effective_config() {
         Ok(v) => v,
         Err(e) => {
@@ -482,11 +480,11 @@ pub(crate) fn resolve_web_search_domains_from_disk()
             return None;
         }
     };
-    let section = effective.get("toolset")?.get("web_search")?;
-    web_search_options_from_section(section)
+    effective.get("toolset")?.get("web_search").cloned()
 }
 
-fn web_search_options_from_section(
+/// Layer normalization keeps allowlist and blocklist atomic before this resolver.
+pub(crate) fn web_search_options_from_section(
     section: &TomlValue,
 ) -> Option<distill_sampling_types::WebSearchOptions> {
     let allowed = cap_web_search_domains(

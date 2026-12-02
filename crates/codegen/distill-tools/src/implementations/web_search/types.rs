@@ -1,5 +1,14 @@
 use indexmap::IndexMap;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebSearchProvider {
+    #[default]
+    Responses,
+    OpenRouter,
+    DeepSeek,
+}
+
 /// Configuration for the web search tool. Use `Disabled` when no API key is available or web search should be turned off. The `Enabled` variant
 /// is inherently large (credentials, headers, domain filters) while `Disabled` is empty, but this config is built once per session and never
 /// stored in bulk collections, so boxing would add indirection for no real benefit.
@@ -10,6 +19,8 @@ pub enum WebSearchConfig {
     #[default]
     Disabled,
     Enabled {
+        #[serde(default)]
+        provider: WebSearchProvider,
         api_key: String,
         base_url: String,
         model: String,
@@ -36,12 +47,23 @@ impl WebSearchConfig {
         matches!(self, Self::Enabled { .. })
     }
 
+    pub fn uses_hosted_search(&self) -> bool {
+        matches!(
+            self,
+            Self::Enabled {
+                provider: WebSearchProvider::Responses,
+                ..
+            }
+        )
+    }
+
     /// Return a copy safe for returning to clients. The `api_key` is replaced with
     /// `"***REDACTED***"` and the optional extra access key field is stripped.
     pub fn redacted(&self) -> Self {
         match self {
             Self::Disabled => Self::Disabled,
             Self::Enabled {
+                provider,
                 base_url,
                 model,
                 extra_headers,
@@ -49,6 +71,7 @@ impl WebSearchConfig {
                 excluded_domains,
                 ..
             } => Self::Enabled {
+                provider: *provider,
                 api_key: "***REDACTED***".to_string(),
                 base_url: base_url.clone(),
                 model: model.clone(),
@@ -76,6 +99,7 @@ mod tests {
         let mut headers = IndexMap::new();
         headers.insert("X-Custom".to_string(), "value".to_string());
         let config = WebSearchConfig::Enabled {
+            provider: WebSearchProvider::Responses,
             api_key: "secret-key-12345".to_string(),
             base_url: "https://api.x.ai/v1".to_string(),
             model: "test-web-search-model".to_string(),
@@ -87,6 +111,7 @@ mod tests {
         let redacted = config.redacted();
         match redacted {
             WebSearchConfig::Enabled {
+                provider,
                 api_key,
                 base_url,
                 model,
@@ -95,6 +120,7 @@ mod tests {
                 allowed_domains,
                 excluded_domains,
             } => {
+                assert_eq!(provider, WebSearchProvider::Responses);
                 assert_eq!(api_key, "***REDACTED***");
                 assert_eq!(base_url, "https://api.x.ai/v1");
                 assert_eq!(model, "test-web-search-model");
@@ -111,6 +137,7 @@ mod tests {
     #[test]
     fn test_config_serde_roundtrip() {
         let config = WebSearchConfig::Enabled {
+            provider: WebSearchProvider::Responses,
             api_key: "key".to_string(),
             base_url: "https://api.x.ai/v1".to_string(),
             model: "test-web-search-model".to_string(),

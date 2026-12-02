@@ -1156,7 +1156,7 @@ impl AgentBuilder {
             });
         }
         let use_backend_search = self.backend_search;
-        let web_search_enabled = self.web_search_config.is_enabled();
+        let use_hosted_web_search = self.web_search_config.uses_hosted_search();
         let tool_bridge = ToolBridge::finalize_builder(
             tool_bridge_builder,
             tool_config,
@@ -1344,7 +1344,7 @@ impl AgentBuilder {
         }
         let mut hosted_tools = Vec::new();
         if use_backend_search {
-            if web_search_enabled && definition.hosted_tool_allowed("web_search") {
+            if use_hosted_web_search && definition.hosted_tool_allowed("web_search") {
                 hosted_tools.push(distill_sampling_types::HostedTool::WebSearch { options: None });
             }
             if definition.hosted_tool_allowed("x_search") {
@@ -2496,6 +2496,7 @@ mod tests {
     async fn plan_fragment_lists_web_search_when_the_parent_enables_it() {
         use distill_tools::implementations::web_search::WebSearchConfig;
         let enabled = WebSearchConfig::Enabled {
+            provider: distill_tools::implementations::web_search::WebSearchProvider::Responses,
             api_key: "test-key".into(),
             base_url: "https://api.x.ai/v1".into(),
             model: "test-web-search-model".into(),
@@ -3292,6 +3293,7 @@ mod tests {
         )
         .from_definition(definition)
         .with_web_search_config(WebSearchConfig::Enabled {
+            provider: distill_tools::implementations::web_search::WebSearchProvider::Responses,
             api_key: "test-key".into(),
             base_url: "https://api.x.ai/v1".into(),
             model: "test-web-search-model".into(),
@@ -3400,7 +3402,7 @@ mod tests {
         );
     }
     async fn build_with_web_search(
-        web_search_enabled: bool,
+        provider: Option<distill_tools::implementations::web_search::WebSearchProvider>,
         backend_search_enabled: bool,
         disallowed_tools: &[&str],
         tool_overrides: Option<distill_sampling_types::ToolOverrides>,
@@ -3408,8 +3410,9 @@ mod tests {
         use distill_tools::computer::local::LocalTerminalBackend;
         use distill_tools::implementations::web_search::WebSearchConfig;
         use distill_tools::notification::ToolNotificationHandle;
-        let web_search_config = if web_search_enabled {
+        let web_search_config = if let Some(provider) = provider {
             WebSearchConfig::Enabled {
+                provider,
                 api_key: "test-key".into(),
                 base_url: "https://api.x.ai/v1".into(),
                 model: "test-web-search-model".into(),
@@ -3438,7 +3441,8 @@ mod tests {
     }
     #[tokio::test]
     async fn disallowed_web_search_strips_function_and_hosted_tools() {
-        let agent = build_with_web_search(true, true, &["web_search"], None).await;
+        let agent =
+            build_with_web_search(Some(Default::default()), true, &["web_search"], None).await;
         let hosted = agent.hosted_tools();
         assert!(
             !hosted
@@ -3464,7 +3468,7 @@ mod tests {
     }
     #[tokio::test]
     async fn hosted_tools_populated_when_backend_search_and_web_search_enabled() {
-        let agent = build_with_web_search(true, true, &[], None).await;
+        let agent = build_with_web_search(Some(Default::default()), true, &[], None).await;
         assert!(agent.backend_search_enabled());
         let hosted = agent.hosted_tools();
         assert!(
@@ -3482,7 +3486,7 @@ mod tests {
     }
     #[tokio::test]
     async fn hosted_tools_only_xsearch_when_web_search_disabled() {
-        let agent = build_with_web_search(false, true, &[], None).await;
+        let agent = build_with_web_search(None, true, &[], None).await;
         let hosted = agent.hosted_tools();
         assert!(
             !hosted
@@ -3498,8 +3502,28 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn external_web_search_stays_a_local_tool_when_hosted_x_search_is_available() {
+        use distill_sampling_types::HostedTool;
+        use distill_tools::implementations::web_search::WebSearchProvider;
+        for provider in [WebSearchProvider::OpenRouter, WebSearchProvider::DeepSeek] {
+            let agent = build_with_web_search(Some(provider), true, &[], None).await;
+            assert_eq!(
+                agent.hosted_tools(),
+                [HostedTool::XSearch { options: None }]
+            );
+            assert!(
+                agent
+                    .tool_definitions()
+                    .await
+                    .iter()
+                    .any(|td| { short_tool_name(&td.function.name) == "web_search" })
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn hosted_tools_empty_when_backend_search_disabled() {
-        let agent = build_with_web_search(true, false, &[], None).await;
+        let agent = build_with_web_search(Some(Default::default()), false, &[], None).await;
         assert!(!agent.backend_search_enabled());
         assert!(agent.hosted_tools().is_empty());
     }
@@ -3512,7 +3536,7 @@ mod tests {
             ),
         };
         let agent = build_with_web_search(
-            true,
+            Some(Default::default()),
             true,
             &[],
             Some(distill_sampling_types::ToolOverrides {

@@ -536,9 +536,9 @@ impl SessionActor {
     /// The exact tool specs a turn sends before its structured-output append.
     /// Shared with `SnapshotToolDefinitions` so verbatim mirrors preserve the parent schema.
     pub(crate) fn turn_base_tool_specs(&self, defs: &[ToolDefinition]) -> Vec<ToolSpec> {
-        let backend_search_active = self.backend_search_active();
+        let hosted_web_search_active = self.hosted_web_search_active();
         defs.iter()
-            .filter(|td| !backend_search_active || td.function.name != "web_search")
+            .filter(|td| !hosted_web_search_active || td.function.name != "web_search")
             .cloned()
             .map(ToolSpec::from)
             .collect()
@@ -583,6 +583,16 @@ impl SessionActor {
 
     pub(crate) fn backend_search_active(&self) -> bool {
         self.agent.borrow().backend_search_enabled() && self.supports_backend_search.get()
+    }
+
+    pub(crate) fn hosted_web_search_active(&self) -> bool {
+        self.backend_search_active()
+            && self
+                .agent
+                .borrow()
+                .hosted_tools()
+                .iter()
+                .any(|tool| matches!(tool, distill_sampling_types::HostedTool::WebSearch { .. }))
     }
 
     /// Set the per-turn override and emit it before any turn runs, so a subagent spawned this turn inherits it.

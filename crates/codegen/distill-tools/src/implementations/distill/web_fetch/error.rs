@@ -37,6 +37,9 @@ pub enum WebFetchError {
     #[error("HTTP request failed: {0}")]
     HttpRequest(#[from] reqwest::Error),
 
+    #[error("DeepSeek Fetch API: {0}")]
+    DeepSeek(String),
+
     #[error("invalid redirect URL: {0}")]
     InvalidRedirect(String),
 

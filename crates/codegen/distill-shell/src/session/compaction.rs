@@ -1725,12 +1725,12 @@ impl SessionActor {
         sampling_config.reasoning_effort =
             self.main_replay_effort(&sampling_config.model, sampling_config.reasoning_effort);
         let sampling_client = self.prepare_chat_completion(false).await?;
-        let backend_search_active = self.backend_search_active();
+        let hosted_web_search_active = self.hosted_web_search_active();
         let effective_tool_defs: Vec<distill_sampling_types::ToolDefinition> = self
             .prepare_tool_definitions()
             .await
             .into_iter()
-            .filter(|td| !backend_search_active || td.function.name != "web_search")
+            .filter(|td| !hosted_web_search_active || td.function.name != "web_search")
             .collect();
         let compaction_tool_tokens =
             distill_chat_state::estimate_tool_definitions_tokens(&effective_tool_defs);

@@ -334,8 +334,10 @@ pub(crate) async fn spawn_session_actor(
             (handle, dummy_rx, deny_read_globs)
         } else {
             let web_fetch_allowed_domains = match &web_fetch_config {
-                WebFetchConfig::Enabled { params } => params.allowed_domains(),
-                WebFetchConfig::Disabled => vec![],
+                WebFetchConfig::Enabled { params }
+                    if params.provider == distill_tools::implementations::distill::web_fetch::WebFetchProvider::Direct => params.allowed_domains(),
+                // DeepSeek does not report the final URL after server-side redirects.
+                _ => vec![],
             };
             let project_trusted = if prefetch.scan().is_gathered() {
                 prefetch
@@ -499,16 +501,22 @@ pub(crate) async fn spawn_session_actor(
     drop(history_scan_span);
     let primary_model_id = sampling_config.model.clone();
     let web_search_config_span = tracing::info_span!("spawn.web_search_config_load").entered();
-    let web_search_domains = if disable_web_search {
-        None
-    } else {
-        crate::util::config::resolve_web_search_domains_from_disk()
-    };
+    let web_search_section = (!disable_web_search)
+        .then(crate::util::config::load_web_search_section)
+        .flatten();
+    let web_search_domains = web_search_section
+        .as_ref()
+        .and_then(crate::util::config::web_search_options_from_section);
     let web_search_config = if disable_web_search {
         distill_tools::implementations::WebSearchConfig::Disabled
+    } else if let Some(config) = web_search_section.as_ref().and_then(|section| {
+        crate::tools::config::external_web_search_config(section, web_search_domains.as_ref())
+    }) {
+        config
     } else if let Some(cfg) = web_search_sampling_config {
         if let Some(api_key) = cfg.api_key {
             distill_tools::implementations::WebSearchConfig::Enabled {
+                provider: distill_tools::implementations::web_search::WebSearchProvider::Responses,
                 api_key,
                 base_url: cfg.base_url,
                 model: cfg.model,

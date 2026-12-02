@@ -98,6 +98,7 @@ pub struct AskUserQuestionToolConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebFetchToolConfig {
+    pub provider: distill_tools::implementations::distill::web_fetch::WebFetchProvider,
     /// When set, all HTTP requests are routed through this URL.
     /// Resolution: TOML > `GROK_WEB_FETCH_PROXY` env > remote settings > None.
     pub proxy_endpoint: Option<String>,
@@ -141,6 +142,7 @@ impl WebFetchToolConfig {
             .or_else(|| distill_config::env_bool("GROK_WEB_FETCH_ALLOW_LOCAL"));
 
         distill_tools::implementations::distill::web_fetch::WebFetchParams {
+            provider: self.provider,
             proxy_endpoint,
             allowed_domains,
             context_window_tokens,
@@ -173,6 +175,62 @@ impl Default for ShellToolsetConfig {
     fn default() -> Self {
         Self::new(None, None)
     }
+}
+
+/// An explicit external provider replaces the built-in search, even if its credentials are unavailable.
+pub(crate) fn external_web_search_config(
+    section: &toml::Value,
+    domains: Option<&distill_sampling_types::WebSearchOptions>,
+) -> Option<distill_tools::implementations::WebSearchConfig> {
+    use distill_tools::implementations::web_search::{WebSearchConfig, WebSearchProvider};
+
+    let provider = match section.get("provider")?.as_str() {
+        Some("responses") => return None,
+        Some("openrouter") => WebSearchProvider::OpenRouter,
+        Some("deepseek") => WebSearchProvider::DeepSeek,
+        _ => {
+            tracing::warn!(
+                "web_search disabled: provider must be responses, openrouter, or deepseek"
+            );
+            return Some(WebSearchConfig::Disabled);
+        }
+    };
+    let (api_key, base_url, model, missing_key_help) = match provider {
+        WebSearchProvider::OpenRouter => (
+            crate::openrouter_auth::api_key().unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read OpenRouter credentials");
+                None
+            }),
+            "https://openrouter.ai/api/v1",
+            section
+                .get("model")
+                .and_then(toml::Value::as_str)
+                .filter(|model| !model.trim().is_empty())
+                .unwrap_or("openrouter/auto"),
+            "set OPENROUTER_API_KEY or run distill login --openrouter",
+        ),
+        WebSearchProvider::DeepSeek => (
+            crate::agent::config::env_string("DEEPSEEK_API_KEY"),
+            "https://api.deepseek.com/v1",
+            "",
+            "set DEEPSEEK_API_KEY",
+        ),
+        WebSearchProvider::Responses => unreachable!("handled above"),
+    };
+    let Some(api_key) = api_key.filter(|key| !key.trim().is_empty()) else {
+        tracing::warn!("web_search disabled: {missing_key_help}");
+        return Some(WebSearchConfig::Disabled);
+    };
+    Some(WebSearchConfig::Enabled {
+        provider,
+        api_key,
+        base_url: base_url.into(),
+        model: model.into(),
+        extra_headers: Default::default(),
+        alpha_test_key: None,
+        allowed_domains: domains.and_then(|options| options.allowed_domains.clone()),
+        excluded_domains: domains.and_then(|options| options.excluded_domains.clone()),
+    })
 }
 
 pub(crate) fn web_search_sampling_config(base: SamplerConfig) -> SamplerConfig {
@@ -390,6 +448,57 @@ mod tests {
     use super::*;
 
     #[test]
+    #[serial_test::serial]
+    fn external_web_search_uses_only_provider_credentials_and_preserves_the_default() {
+        use distill_test_support::env::EnvGuard;
+        use distill_tools::implementations::web_search::{WebSearchConfig, WebSearchProvider};
+
+        let config =
+            |settings: &str| external_web_search_config(&toml::from_str(settings).unwrap(), None);
+        assert!(config("model = 'existing-model'").is_none());
+        assert!(config("provider = 'responses'").is_none());
+        assert!(matches!(
+            config("provider = 'typo'"),
+            Some(WebSearchConfig::Disabled)
+        ));
+        {
+            let _key = EnvGuard::unset("DEEPSEEK_API_KEY");
+            assert!(matches!(
+                config("provider = 'deepseek'"),
+                Some(WebSearchConfig::Disabled)
+            ));
+        }
+        let _deepseek = EnvGuard::set("DEEPSEEK_API_KEY", "deepseek-test-key");
+        let _openrouter = EnvGuard::set("OPENROUTER_API_KEY", "openrouter-test-key");
+        assert!(
+            matches!(config("provider = 'deepseek'"), Some(WebSearchConfig::Enabled {
+            provider: WebSearchProvider::DeepSeek, api_key, base_url, ..
+        }) if api_key == "deepseek-test-key" && base_url == "https://api.deepseek.com/v1")
+        );
+        assert!(
+            matches!(config("provider = 'openrouter'\nmodel = 'vendor/model'"), Some(WebSearchConfig::Enabled {
+            provider: WebSearchProvider::OpenRouter, api_key, base_url, model, ..
+        }) if api_key == "openrouter-test-key" && base_url == "https://openrouter.ai/api/v1" && model == "vendor/model")
+        );
+    }
+
+    #[test]
+    fn web_fetch_provider_is_optional_and_survives_config_resolution() {
+        use distill_tools::implementations::distill::web_fetch::WebFetchProvider;
+        let local: WebFetchToolConfig = toml::from_str("provider = 'deepseek'").unwrap();
+        assert_eq!(
+            local.resolve_params(None, None, None).provider,
+            WebFetchProvider::DeepSeek
+        );
+        assert_eq!(
+            WebFetchToolConfig::default()
+                .resolve_params(None, None, None)
+                .provider,
+            WebFetchProvider::Direct
+        );
+    }
+
+    #[test]
     fn file_toolset_default_is_standard() {
         assert_eq!(FileToolset::default(), FileToolset::Standard);
     }
@@ -548,6 +657,7 @@ mod tests {
             proxy_endpoint: Some("https://toml-proxy.example.com".to_owned()),
             allowed_domains: Some(vec!["toml.example.com".to_owned()]),
             allow_local: Some(true),
+            ..Default::default()
         };
         let params = local.resolve_params(
             Some("https://remote-proxy.example.com"),
@@ -599,7 +709,7 @@ mod tests {
         let local = WebFetchToolConfig {
             proxy_endpoint: None,
             allowed_domains: Some(vec![]),
-            allow_local: None,
+            ..Default::default()
         };
         let params = local.resolve_params(None, Some(&["remote.example.com".to_owned()]), None);
         assert_eq!(params.allowed_domains, Some(vec![]));

@@ -2134,7 +2134,7 @@ const NON_SERDE_CONFIG_PATHS: &[&str] = &[
 fn is_non_serde_config_path(path: &str) -> bool {
     NON_SERDE_CONFIG_PATHS.contains(&path)
         || distill_workspace::permission::resolution::MANAGED_POLICY_CONFIG_KEYS.contains(&path)
-        || crate::util::config::WEB_SEARCH_DOMAIN_CONFIG_PATHS.contains(&path)
+        || crate::util::config::WEB_SEARCH_CONFIG_PATHS.contains(&path)
         || FEATURES.iter().any(|spec| spec.path == path)
         || path
             .strip_prefix("features.")

@@ -1,14 +1,16 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
-use super::types::WebSearchConfig;
+use super::providers::{self, SearchResult};
+use super::{WebSearchConfig, WebSearchProvider};
 use crate::attribution::{SharedAttributionCallback, ToolConsumer};
 use crate::types::SharedApiKeyProvider;
 use async_openai::types::responses as rs;
+use distill_tool_runtime::ToolError;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-/// A minimal, purpose-built HTTP client for calling the Responses API
-/// with web search capability.
+/// HTTP client for the configured web search provider.
 #[derive(Clone)]
 pub struct WebSearchClient {
     http: reqwest::Client,
+    provider: WebSearchProvider,
     base_url: String,
     model: String,
     /// Authoritative domain allowlist from `[toolset.web_search] allowed_domains`. When set it
@@ -34,6 +36,7 @@ impl WebSearchClient {
         api_key_provider: Option<SharedApiKeyProvider>,
     ) -> Result<Self, distill_tool_runtime::ToolError> {
         let WebSearchConfig::Enabled {
+            provider,
             api_key,
             base_url,
             model,
@@ -50,15 +53,10 @@ impl WebSearchClient {
         };
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        headers.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|e| {
-                distill_tool_runtime::ToolError::execution(
-                    distill_tool_protocol::ToolId::new("web_search").expect("valid"),
-                    format!("Invalid API key for header: {e}"),
-                )
-            })?,
-        );
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {api_key}"))
+            .map_err(|e| providers::search_error(format!("Invalid API key for header: {e}")))?;
+        bearer.set_sensitive(true);
+        headers.insert(AUTHORIZATION, bearer);
         for (key, value) in extra_headers {
             let header_name = HeaderName::from_bytes(key.as_bytes()).map_err(|e| {
                 distill_tool_runtime::ToolError::execution(
@@ -75,10 +73,21 @@ impl WebSearchClient {
             headers.insert(header_name, header_value);
         }
         let _ = alpha_test_key;
-        let key = crate::util::shared_http::cache_key("web_search", &headers);
+        let cache_namespace = match provider {
+            WebSearchProvider::Responses => "web_search",
+            _ => "external_web_search",
+        };
+        let key = crate::util::shared_http::cache_key(cache_namespace, &headers);
         let http = crate::util::shared_http::cached_client(key, || {
             distill_extra_ca::build_reqwest_client(|builder| {
-                builder.default_headers(headers.clone())
+                let builder = builder.default_headers(headers.clone());
+                if *provider == WebSearchProvider::Responses {
+                    builder
+                } else {
+                    builder
+                        .redirect(reqwest::redirect::Policy::none())
+                        .timeout(std::time::Duration::from_secs(60))
+                }
             })
         })
         .map_err(|e| {
@@ -89,11 +98,16 @@ impl WebSearchClient {
         })?;
         Ok(Self {
             http,
+            provider: *provider,
             base_url: base_url.clone(),
             model: model.clone(),
             default_allowed_domains: allowed_domains.clone(),
             default_excluded_domains: excluded_domains.clone(),
-            api_key_provider,
+            api_key_provider: if *provider == WebSearchProvider::Responses {
+                api_key_provider
+            } else {
+                None
+            },
             attribution_callback: None,
         })
     }
@@ -186,165 +200,104 @@ impl WebSearchClient {
             sent_bearer,
         );
     }
-    /// Perform a web search query using the Responses API. Returns `(content, citations)` where
-    /// content is the assistant's text and citations are unique URLs found in the response
-    /// annotations.
+    /// Perform a web search and return the content and unique citation URLs.
     pub async fn search(
         &self,
         query: &str,
         allowed_domains: Option<Vec<String>>,
-    ) -> Result<(String, Vec<String>), distill_tool_runtime::ToolError> {
-        let (allowed, excluded) = self.resolve_filters(allowed_domains);
-        let request = self.build_request_json(query, allowed, excluded)?;
-        let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
-        let sent_bearer = self.current_bearer().await;
-        let mut req = self.http.post(&url).json(&request);
-        if let Some(ref key) = sent_bearer {
-            req = req.header(AUTHORIZATION, format!("Bearer {key}"));
-        }
-        let response = req.send().await.map_err(|e| {
-            distill_tool_runtime::ToolError::execution(
-                distill_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("HTTP request failed: {e}"),
-            )
-        })?;
-        let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            self.record_401_attribution(sent_bearer.as_deref());
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "Failed to read error body".to_string());
-            return Err(distill_tool_runtime::ToolError::unauthorized(format!(
-                "Responses API returned 401 Unauthorized: {body}"
-            ))
-            .with_details(serde_json::json!({
-                "tool_id": "web_search",
-                "status": 401,
-            })));
-        }
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "Failed to read error body".to_string());
-            return Err(distill_tool_runtime::ToolError::execution(
-                distill_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("Responses API returned {status}: {body}"),
-            ));
-        }
-        let bytes = response.bytes().await.map_err(|e| {
-            distill_tool_runtime::ToolError::execution(
-                distill_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("Failed to read response body: {e}"),
-            )
-        })?;
-        let response_obj: rs::Response = serde_json::from_slice(&bytes).map_err(|e| {
-            distill_tool_runtime::ToolError::execution(
-                distill_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("Failed to parse response: {e}"),
-            )
-        })?;
-        let content = response_obj
-            .output_text()
-            .unwrap_or_else(|| "No search results found.".to_string());
-        let citations = extract_citations(&response_obj);
-        Ok((content, citations))
+    ) -> Result<(String, Vec<String>), ToolError> {
+        let (content, citations) = self.search_with_titles(query, allowed_domains).await?;
+        Ok((content, citations.into_iter().map(|(_, url)| url).collect()))
     }
-    /// Same as [`Self::search`] but also extracts per-citation titles when the Responses API surfaces them. Returns `(content,
-    /// citations_with_titles)` where each citation is `(title, url)`. Empty `title` strings indicate the upstream didn't supply one for that URL.
-    /// Used by the cursor-compat `WebSearch` adapter to render a `Links:\n1. [title](url)` list instead of the LLM synthesis text.
+
+    /// Return the content and unique `(title, url)` citations for the cursor-compat adapter.
     pub async fn search_with_titles(
         &self,
         query: &str,
         allowed_domains: Option<Vec<String>>,
-    ) -> Result<(String, Vec<(String, String)>), distill_tool_runtime::ToolError> {
+    ) -> Result<SearchResult, ToolError> {
         let (allowed, excluded) = self.resolve_filters(allowed_domains);
-        let request = self.build_request_json(query, allowed, excluded)?;
-        let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
+        let (endpoint, name, request) = match self.provider {
+            WebSearchProvider::Responses => (
+                "responses",
+                "Responses API",
+                self.build_request_json(query, allowed.clone(), excluded.clone())?,
+            ),
+            WebSearchProvider::OpenRouter => (
+                "chat/completions",
+                "OpenRouter Web Plugin",
+                providers::openrouter_request(
+                    &self.model,
+                    query,
+                    allowed.as_deref(),
+                    excluded.as_deref(),
+                ),
+            ),
+            WebSearchProvider::DeepSeek => {
+                providers::validate_deepseek_filters(allowed.as_deref(), excluded.as_deref())?;
+                (
+                    "tools/search",
+                    "DeepSeek Search API",
+                    providers::deepseek_request(query)?,
+                )
+            }
+        };
+        let url = format!("{}/{endpoint}", self.base_url.trim_end_matches('/'));
         let sent_bearer = self.current_bearer().await;
-        let mut req = self.http.post(&url).json(&request);
+        let mut req = self.http.post(url).json(&request);
         if let Some(ref key) = sent_bearer {
             req = req.header(AUTHORIZATION, format!("Bearer {key}"));
         }
-        let response = req.send().await.map_err(|e| {
-            distill_tool_runtime::ToolError::execution(
-                distill_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("HTTP request failed: {e}"),
-            )
-        })?;
+        let response = req
+            .send()
+            .await
+            .map_err(|e| providers::search_error(format!("{name} request failed: {e}")))?;
         let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            self.record_401_attribution(sent_bearer.as_deref());
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "Failed to read error body".to_string());
-            return Err(distill_tool_runtime::ToolError::unauthorized(format!(
-                "Responses API returned 401 Unauthorized: {body}"
-            ))
-            .with_details(serde_json::json!({
-                "tool_id": "web_search",
-                "status": 401,
-            })));
-        }
         if !status.is_success() {
             let body = response
                 .text()
                 .await
-                .unwrap_or_else(|_| "Failed to read error body".to_string());
-            return Err(distill_tool_runtime::ToolError::execution(
-                distill_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("Responses API returned {status}: {body}"),
-            ));
-        }
-        let bytes = response.bytes().await.map_err(|e| {
-            distill_tool_runtime::ToolError::execution(
-                distill_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("Failed to read response body: {e}"),
-            )
-        })?;
-        let response_obj: rs::Response = serde_json::from_slice(&bytes).map_err(|e| {
-            distill_tool_runtime::ToolError::execution(
-                distill_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("Failed to parse response: {e}"),
-            )
-        })?;
-        let content = response_obj
-            .output_text()
-            .unwrap_or_else(|| "No search results found.".to_string());
-        let pairs = extract_citation_pairs(&response_obj);
-        Ok((content, pairs))
-    }
-}
-/// Extract citation URLs from the Response output items.
-/// The async-openai crate doesn't provide a helper for this, and the `url` field
-/// in `UrlCitationBody` is private, so we serialize to JSON to extract it.
-fn extract_citations(response: &rs::Response) -> Vec<String> {
-    let mut citations = Vec::new();
-    for output_item in &response.output {
-        if let rs::OutputItem::Message(output_message) = output_item {
-            for message_content in &output_message.content {
-                if let rs::OutputMessageContent::OutputText(text_content) = message_content {
-                    for annotation in &text_content.annotations {
-                        if let rs::Annotation::UrlCitation(url_citation) = annotation
-                            && let Ok(json) = serde_json::to_value(url_citation)
-                            && let Some(url) = json.get("url").and_then(|v| v.as_str())
-                        {
-                            citations.push(url.to_string());
-                        }
-                    }
-                }
+                .unwrap_or_else(|_| "Failed to read error body".into());
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                && self.provider == WebSearchProvider::Responses
+            {
+                self.record_401_attribution(sent_bearer.as_deref());
+                return Err(ToolError::unauthorized(format!(
+                    "Responses API returned 401 Unauthorized: {body}"
+                ))
+                .with_details(serde_json::json!({ "tool_id": "web_search", "status": 401 })));
             }
+            return Err(providers::search_error(format!(
+                "{name} returned {status}: {body}"
+            )));
+        }
+        match self.provider {
+            WebSearchProvider::Responses => {
+                let response: rs::Response = response.json().await.map_err(|e| {
+                    providers::search_error(format!("Failed to parse response: {e}"))
+                })?;
+                let content = response
+                    .output_text()
+                    .unwrap_or_else(|| "No search results found.".into());
+                Ok((content, extract_citation_pairs(&response)))
+            }
+            WebSearchProvider::OpenRouter => {
+                providers::openrouter_response(response.json().await.map_err(|e| {
+                    providers::search_error(format!("Failed to parse {name} response: {e}"))
+                })?)
+            }
+            WebSearchProvider::DeepSeek => providers::deepseek_response(
+                response.json().await.map_err(|e| {
+                    providers::search_error(format!("Failed to parse {name} response: {e}"))
+                })?,
+                allowed.as_deref(),
+                excluded.as_deref(),
+            ),
         }
     }
-    let mut seen = std::collections::HashSet::new();
-    citations.retain(|url| seen.insert(url.clone()));
-    citations
 }
-/// Extract `(title, url)` pairs from the Responses API annotations. `title` may be an empty string
-/// when upstream doesn't supply one. URLs are deduplicated while preserving the first-seen order so
-/// the rendered `Links:` list is stable and free of duplicates.
+
+/// Extract citation titles and URLs in first-seen order.
 fn extract_citation_pairs(response: &rs::Response) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for output_item in &response.output {
@@ -389,6 +342,7 @@ mod tests {
         excluded: Option<Vec<String>>,
     ) -> WebSearchClient {
         let config = WebSearchConfig::Enabled {
+            provider: WebSearchProvider::Responses,
             api_key: "test-key".to_string(),
             base_url: "https://api.x.ai/v1".to_string(),
             model: "test-model".to_string(),
@@ -473,6 +427,7 @@ mod tests {
     #[test]
     fn test_new_client_uses_configured_model() {
         let config = WebSearchConfig::Enabled {
+            provider: WebSearchProvider::Responses,
             api_key: "test-key".to_string(),
             base_url: "https://api.x.ai/v1".to_string(),
             model: "custom-enterprise-model".to_string(),
@@ -505,6 +460,7 @@ mod tests {
         let cb = std::sync::Arc::new(CountingCallback::default());
         let cb_dyn: crate::attribution::SharedAttributionCallback = cb.clone();
         let config = WebSearchConfig::Enabled {
+            provider: WebSearchProvider::Responses,
             api_key: "ignored".to_string(),
             base_url: "https://api.x.ai/v1".to_string(),
             model: "test-model".to_string(),
@@ -534,6 +490,7 @@ mod tests {
     #[test]
     fn record_401_attribution_is_noop_without_callback() {
         let config = WebSearchConfig::Enabled {
+            provider: WebSearchProvider::Responses,
             api_key: "test-key".to_string(),
             base_url: "https://api.x.ai/v1".to_string(),
             model: "test-model".to_string(),
@@ -556,7 +513,10 @@ mod tests {
             "output": [],
             "model": "test-model"
         }));
-        let citations = extract_citations(&response);
+        let citations: Vec<_> = extract_citation_pairs(&response)
+            .into_iter()
+            .map(|(_, url)| url)
+            .collect();
         assert!(citations.is_empty());
     }
     #[test]
@@ -598,7 +558,10 @@ mod tests {
                 }
             ]
         }));
-        let citations = extract_citations(&response);
+        let citations: Vec<_> = extract_citation_pairs(&response)
+            .into_iter()
+            .map(|(_, url)| url)
+            .collect();
         assert_eq!(citations.len(), 2);
         let [first, second] = citations.as_slice() else {
             panic!("expected 2 citations: {citations:?}");
@@ -652,7 +615,10 @@ mod tests {
                 }
             ]
         }));
-        let citations = extract_citations(&response);
+        let citations: Vec<_> = extract_citation_pairs(&response)
+            .into_iter()
+            .map(|(_, url)| url)
+            .collect();
         assert_eq!(citations.len(), 2);
         let [first, second] = citations.as_slice() else {
             panic!("expected 2 citations: {citations:?}");
@@ -713,7 +679,10 @@ mod tests {
                 }
             ]
         }));
-        let citations = extract_citations(&response);
+        let citations: Vec<_> = extract_citation_pairs(&response)
+            .into_iter()
+            .map(|(_, url)| url)
+            .collect();
         assert_eq!(citations.len(), 2);
         let [first, second] = citations.as_slice() else {
             panic!("expected 2 citations: {citations:?}");
@@ -753,7 +722,10 @@ mod tests {
                 }
             ]
         }));
-        let citations = extract_citations(&response);
+        let citations: Vec<_> = extract_citation_pairs(&response)
+            .into_iter()
+            .map(|(_, url)| url)
+            .collect();
         assert_eq!(citations.len(), 1);
         assert_eq!(
             citations.first().map(String::as_str),
@@ -800,6 +772,7 @@ mod tests {
             .mount(&server)
             .await;
         let config = WebSearchConfig::Enabled {
+            provider: WebSearchProvider::Responses,
             api_key: "static-key-from-config".to_string(),
             base_url: server.uri(),
             model: "test-model".to_string(),
@@ -852,6 +825,7 @@ mod tests {
             .mount(&server)
             .await;
         let config = WebSearchConfig::Enabled {
+            provider: WebSearchProvider::Responses,
             api_key: "stale-static-key".to_string(),
             base_url: server.uri(),
             model: "test-model".to_string(),
@@ -892,7 +866,10 @@ mod tests {
                 }
             ]
         }));
-        let citations = extract_citations(&response);
+        let citations: Vec<_> = extract_citation_pairs(&response)
+            .into_iter()
+            .map(|(_, url)| url)
+            .collect();
         assert!(citations.is_empty());
     }
 }

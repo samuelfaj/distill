@@ -408,6 +408,7 @@ impl SessionContextFactory for WorkspaceSessionContextFactory {
                                 zdr_restricted: false,
                             },
                             WebSearchConfig::Enabled {
+                                provider: distill_tools::implementations::web_search::WebSearchProvider::Responses,
                                 api_key: token,
                                 base_url: url.clone(),
                                 model: default_web_search_model(),

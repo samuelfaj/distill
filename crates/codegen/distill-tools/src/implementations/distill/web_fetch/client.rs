@@ -9,7 +9,10 @@ use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, USER_AGENT};
 use url::Url;
 
 use super::cache::FetchCache;
-use super::config::{MAX_REDIRECTS, MAX_URL_LENGTH, USER_AGENT_STRING, WebFetchParams};
+use super::config::{
+    MAX_REDIRECTS, MAX_URL_LENGTH, USER_AGENT_STRING, WebFetchParams, WebFetchProvider,
+};
+use super::deepseek;
 use super::error::WebFetchError;
 use super::http::HttpClient;
 use super::overflow::{OverflowHandler, RecoveryTools, inline_budget};
@@ -78,8 +81,11 @@ impl WebFetchClient {
         read_tool_name: Option<&str>,
         execute_tool_name: Option<&str>,
     ) -> Result<WebFetchOutput, WebFetchError> {
-        let mut url = validate_url(raw_url)?;
-        upgrade_to_https(&mut url);
+        let mut url = validate_url(raw_url, self.params.provider)?;
+        let use_deepseek = self.params.provider == WebFetchProvider::DeepSeek;
+        if !use_deepseek {
+            upgrade_to_https(&mut url);
+        }
 
         let url_str = url.to_string();
 
@@ -93,19 +99,34 @@ impl WebFetchClient {
         }
 
         // SSRF check (policy from tool params — not process env at call time).
-        ssrf::check_ssrf(&url, self.params.allow_local()).await?;
+        ssrf::check_ssrf(&url, !use_deepseek && self.params.allow_local()).await?;
 
         // Make request and build output.
         let http = self.http.get_or_rebuild()?;
         let http_span = tracing::info_span!("web_fetch.http", bytes = tracing::field::Empty);
-        let result = match fetch_url(
-            &http,
-            &url,
-            self.params.max_content_length(),
-            self.params.allow_local(),
-        )
-        .await
-        {
+        let max_content_length = self.params.max_content_length();
+        let response = if use_deepseek {
+            if self.params.proxy_endpoint.is_some() {
+                return Err(WebFetchError::DeepSeek(
+                    "cannot be combined with a web_fetch egress proxy".into(),
+                ));
+            }
+            let key = std::env::var("DEEPSEEK_API_KEY")
+                .ok()
+                .filter(|key| !key.trim().is_empty())
+                .ok_or_else(|| WebFetchError::DeepSeek("set DEEPSEEK_API_KEY".into()))?;
+            deepseek::fetch(&http, deepseek::ENDPOINT, &key, &url, max_content_length)
+                .await
+                .map(|body| FetchResult::Content {
+                    body,
+                    content_type: "text/markdown".into(),
+                    final_url: url_str.clone(),
+                    status_code: 200,
+                })
+        } else {
+            fetch_url(&http, &url, max_content_length, self.params.allow_local()).await
+        };
+        let result = match response {
             Ok(result) => result,
             Err(e @ WebFetchError::HttpRequest(_)) => {
                 self.http.invalidate();
@@ -288,14 +309,24 @@ impl WebFetchClient {
 // ───────────────────────────────────────────────────────────────────────────
 
 /// Validates URL scheme, length, credentials, and hostname labels.
-fn validate_url(raw: &str) -> Result<Url, WebFetchError> {
-    if raw.len() > MAX_URL_LENGTH {
-        return Err(WebFetchError::UrlTooLong {
-            max: MAX_URL_LENGTH,
-        });
+fn validate_url(raw: &str, provider: WebFetchProvider) -> Result<Url, WebFetchError> {
+    let (raw, length, max) = match provider {
+        WebFetchProvider::Direct => (raw, raw.len(), MAX_URL_LENGTH),
+        WebFetchProvider::DeepSeek => {
+            // Fragments are client-only and may contain credentials.
+            let raw = raw.split_once('#').map_or(raw, |(url, _)| url);
+            let max = deepseek::MAX_URL_LENGTH;
+            (raw, raw.chars().take(max + 1).count(), max)
+        }
+    };
+    if length > max {
+        return Err(WebFetchError::UrlTooLong { max });
     }
 
-    let parsed = Url::parse(raw)?; // uses #[from] url::ParseError
+    let parsed = Url::parse(raw)?;
+    if provider == WebFetchProvider::DeepSeek && parsed.as_str().len() > max {
+        return Err(WebFetchError::UrlTooLong { max });
+    }
 
     match parsed.scheme() {
         "http" | "https" => {}
@@ -866,6 +897,7 @@ fn strip_base64_data_uris(content: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use WebFetchProvider::{DeepSeek, Direct};
 
     fn test_converter() -> htmd::HtmlToMarkdown {
         htmd::HtmlToMarkdown::builder()
@@ -873,6 +905,60 @@ mod tests {
                 "script", "style", "noscript", "svg", "iframe", "object", "embed",
             ])
             .build()
+    }
+
+    #[tokio::test]
+    async fn deepseek_fetch_posts_long_url_without_fragment_and_returns_bounded_markdown() {
+        use serde_json::json;
+        use wiremock::matchers::{body_json, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let endpoint = format!("{}/v1/tools/fetch", server.uri());
+        let prefix = "https://docs.example/page?a=";
+        let target = format!(
+            "{prefix}{}",
+            "x".repeat(deepseek::MAX_URL_LENGTH - prefix.len())
+        );
+        let input = format!("{target}#access_token=example-secret");
+        let url = validate_url(&input, DeepSeek).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/v1/tools/fetch"))
+            .and(header("authorization", "Bearer deepseek-key"))
+            .and(body_json(json!({"url": target})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "title": "Source", "content": "# Hello\n\nPage text"
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = reqwest::Client::new();
+        assert_eq!(
+            deepseek::fetch(&client, &endpoint, "deepseek-key", &url, 1024)
+                .await
+                .unwrap(),
+            b"# Hello\n\nPage text"
+        );
+        assert!(matches!(
+            deepseek::fetch(&client, &endpoint, "deepseek-key", &url, 10).await,
+            Err(WebFetchError::ResponseTooLarge { max: 10 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn deepseek_fetch_never_sends_loopback_urls_to_the_provider() {
+        let client = WebFetchClient::new(&WebFetchParams {
+            provider: WebFetchProvider::DeepSeek,
+            allow_local: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(matches!(
+            client
+                .fetch("http://127.0.0.1:8000", None, None, None)
+                .await,
+            Err(WebFetchError::SsrfBlocked { .. })
+        ));
     }
 
     #[tokio::test]
@@ -920,18 +1006,18 @@ mod tests {
 
     #[test]
     fn validate_url_accepts_valid() {
-        assert!(validate_url("https://docs.rs/reqwest/latest").is_ok());
-        assert!(validate_url("https://github.com/seanmonstar/reqwest").is_ok());
-        assert!(validate_url("http://example.com/path?q=1#frag").is_ok());
+        assert!(validate_url("https://docs.rs/reqwest/latest", Direct).is_ok());
+        assert!(validate_url("https://github.com/seanmonstar/reqwest", Direct).is_ok());
+        assert!(validate_url("http://example.com/path?q=1#frag", Direct).is_ok());
     }
 
     #[test]
     fn validate_url_rejects_single_label_hosts() {
         // localhost is an explicit local host; SSRF still blocks it unless
         // allow_local is set on tool params.
-        assert!(validate_url("http://localhost:8080/foo").is_ok());
-        assert!(validate_url("http://intranet/foo").is_err());
-        assert!(validate_url("http://metadata/computeMetadata").is_err());
+        assert!(validate_url("http://localhost:8080/foo", Direct).is_ok());
+        assert!(validate_url("http://intranet/foo", Direct).is_err());
+        assert!(validate_url("http://metadata/computeMetadata", Direct).is_err());
     }
 
     #[test]
@@ -951,27 +1037,58 @@ mod tests {
 
     #[test]
     fn validate_url_rejects_credentials() {
-        assert!(validate_url("https://user:pass@example.com/foo").is_err());
-        assert!(validate_url("https://admin@example.com/foo").is_err());
+        assert!(validate_url("https://user:pass@example.com/foo", Direct).is_err());
+        assert!(validate_url("https://admin@example.com/foo", Direct).is_err());
     }
 
     #[test]
     fn validate_url_rejects_long_urls() {
         let long = format!("https://example.com/{}", "a".repeat(MAX_URL_LENGTH));
-        assert!(validate_url(&long).is_err());
+        assert!(validate_url(&long, Direct).is_err());
+    }
+
+    #[test]
+    fn deepseek_url_limit_counts_the_url_sent_to_the_provider() {
+        let prefix = "https://example.com/";
+        let direct_max = format!("{prefix}{}", "a".repeat(MAX_URL_LENGTH - prefix.len()));
+        assert!(validate_url(&direct_max, Direct).is_ok());
+        let one_over = format!("{direct_max}a");
+        assert!(matches!(
+            validate_url(&one_over, Direct),
+            Err(WebFetchError::UrlTooLong {
+                max: MAX_URL_LENGTH
+            })
+        ));
+        assert!(validate_url(&one_over, DeepSeek).is_ok());
+
+        let deepseek_max = format!(
+            "{prefix}{}",
+            "a".repeat(deepseek::MAX_URL_LENGTH - prefix.len())
+        );
+        for url in [
+            format!("{deepseek_max}a"),
+            format!("{}é", &deepseek_max[..deepseek_max.len() - 1]),
+        ] {
+            assert!(matches!(
+                validate_url(&url, DeepSeek),
+                Err(WebFetchError::UrlTooLong {
+                    max: deepseek::MAX_URL_LENGTH
+                })
+            ));
+        }
     }
 
     #[test]
     fn validate_url_rejects_unsupported_schemes() {
-        assert!(validate_url("ftp://example.com/file.txt").is_err());
-        assert!(validate_url("file:///etc/passwd").is_err());
-        assert!(validate_url("data:text/html,<h1>hi</h1>").is_err());
+        assert!(validate_url("ftp://example.com/file.txt", Direct).is_err());
+        assert!(validate_url("file:///etc/passwd", Direct).is_err());
+        assert!(validate_url("data:text/html,<h1>hi</h1>", Direct).is_err());
     }
 
     #[test]
     fn validate_url_rejects_garbage() {
-        assert!(validate_url("not a url").is_err());
-        assert!(validate_url("").is_err());
+        assert!(validate_url("not a url", Direct).is_err());
+        assert!(validate_url("", Direct).is_err());
     }
 
     #[test]

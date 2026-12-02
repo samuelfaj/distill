@@ -74,12 +74,12 @@ impl SessionActor {
             .await
             .map(|item| item.text_content())
             .unwrap_or_default();
-        let backend_search_active = self.backend_search_active();
+        let hosted_web_search_active = self.hosted_web_search_active();
         let tool_defs: Vec<_> = self
             .prepare_tool_definitions_inner()
             .await
             .into_iter()
-            .filter(|td| !backend_search_active || td.function.name != "web_search")
+            .filter(|td| !hosted_web_search_active || td.function.name != "web_search")
             .collect();
         let tool_definitions_count = tool_defs.len() as u64;
         let tools = tool_definitions_text(&tool_defs);

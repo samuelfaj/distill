@@ -642,6 +642,7 @@ mod legacy_tests {
             spec_mut.web_search_domains = domains;
             spec_mut.backend_search = true;
             spec_mut.web_search_config = WebSearchConfig::Enabled {
+                provider: distill_tools::implementations::web_search::WebSearchProvider::Responses,
                 api_key: "test-key".to_string(),
                 base_url: "https://api.x.ai/v1".to_string(),
                 model: "grok-4".to_string(),

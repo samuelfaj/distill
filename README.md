@@ -127,6 +127,10 @@ directly:
 /utility-model openrouter-qwen37 auto
 ```
 
+## Web search
+
+Configure the [OpenRouter Web Plugin or DeepSeek Search & Fetch](docs/web-search.md) for Distill's built-in web tools.
+
 ## Always-on behavior
 
 Two rule sets are built into every system prompt, for the main model and for

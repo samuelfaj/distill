@@ -5792,15 +5792,19 @@ fn known_non_serde_config_paths_are_not_reported_unused() {
         );
     }
 }
-/// `[toolset.web_search]`'s domain keys are read from the raw layers, not from `ShellToolsetConfig::web_search` (a `SamplerConfig`).
+/// These `[toolset.web_search]` keys are read from the raw layers, not from the `SamplerConfig`.
 /// The scan must therefore not call the documented settings typos.
 #[test]
-fn web_search_domain_keys_are_not_reported_unused() {
-    for key in ["allowed_domains", "excluded_domains"] {
+fn web_search_provider_and_domain_keys_are_not_reported_unused() {
+    for (key, value) in [
+        ("provider", r#""openrouter""#),
+        ("allowed_domains", r#"["docs.x.ai"]"#),
+        ("excluded_domains", r#"["docs.x.ai"]"#),
+    ] {
         let unused = unused_keys_from_toml(&format!(
             r#"
                 [toolset.web_search]
-                {key} = ["docs.x.ai"]
+                {key} = {value}
                 not_a_real_key = true
             "#
         ));

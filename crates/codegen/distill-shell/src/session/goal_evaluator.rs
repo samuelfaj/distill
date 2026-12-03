@@ -61,7 +61,7 @@ Evaluate progress against previous_progress, not activity or optimistic narratio
 
 harness_observed is captured by the harness, not narrated by the Worker: the delivery root, whether its Git state (commits, tracked edits, untracked files) changed since the last evaluation, the files that differ from HEAD, and checks that finished since then with their outcome and output tail. Treat it as observed evidence. Record an observation for each pending criterion a new check outcome proves or disproves; when the tested work is not committed, use harness_observed.workspace_fingerprint as its revision.
 
-For code delivery, set verification_target to the actual Git repository/worktree root and its recorded pre-change baseline_commit, as evidenced by tool output. The session may have started in an enclosing workspace or another checkout; that is not the delivered diff. Use an absolute workspace_root and a full commit hash. Keep the target unchanged across rounds unless delivery moves. Return null to retain the current target when no new target is established; never invent a baseline. Non-code goals need no Git target.
+For code delivery, set verification_target to the actual Git repository/worktree root and its recorded pre-change baseline_commit, as evidenced by tool output. The session may have started in an enclosing workspace or another checkout; that is not the delivered diff. Use an absolute workspace_root and a full commit hash. Keep the target unchanged across rounds unless delivery moves. Leave both fields empty to retain the current target when no new target is established; never invent a baseline. Non-code goals need no Git target.
 
 Return criteria updates with stable ids. Each source must quote the user's requirement, a successfully read applicable instruction with its path, or explain a concrete correctness dependency. Plans, TODOs, old summaries and optional legacy report schemas cannot create requirements. The objective's explicit instructions override conflicting repository instructions: never scope an objective requirement to satisfy one, and do not treat following the objective as a defect. Consult resolved_skills before treating a skill's steps as mandatory; a missing skill must be resolved, never reconstructed from memory. Do not require videos, councils or phase reports merely because a skill was named. Correct unsupported gates instead of repeating them.
 
@@ -603,9 +603,24 @@ pub(crate) struct GoalEvaluatorVerdict {
     pub blocker_kind: String,
     pub progress_evidence: String,
     pub observations: Vec<GoalObservation>,
+    #[serde(default, deserialize_with = "deserialize_verification_target")]
     pub verification_target: Option<GoalVerificationTarget>,
     pub criteria: Vec<GoalCriterion>,
     pub needs_review_panel: bool,
+}
+
+/// `null` and an object with both fields empty both mean "no new target".
+/// A half-filled object stays `Some` so `validate` still rejects it.
+fn deserialize_verification_target<'de, D>(
+    deserializer: D,
+) -> Result<Option<GoalVerificationTarget>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let target = <Option<GoalVerificationTarget> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(target.filter(|target| {
+        !(target.workspace_root.trim().is_empty() && target.baseline_commit.trim().is_empty())
+    }))
 }
 
 impl GoalEvaluatorVerdict {
@@ -774,8 +789,12 @@ pub(crate) fn goal_evaluator_json_schema() -> serde_json::Value {
                     }
                 }
             },
+            // Always an object: some structured-output validators accept
+            // "object" only as a single type, never inside a type union, and
+            // rejected the whole request ("unknown variant `object`").
             "verification_target": {
-                "type": ["object", "null"], "additionalProperties": false,
+                "type": "object", "additionalProperties": false,
+                "description": "Both fields empty when no new target is established",
                 "required": ["workspace_root", "baseline_commit"],
                 "properties": {
                     "workspace_root": {"type": "string"},
@@ -962,6 +981,67 @@ pub(crate) fn build_goal_evaluator_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WHY: a provider's structured-output validator rejected the whole
+    /// evaluator request ("field `type`: unknown variant `object`, expected one
+    /// of `string`, ...") because `verification_target` was `["object", "null"]`,
+    /// pausing every /goal on that model (2026-12-03). No node may put a
+    /// container type inside a type union.
+    #[test]
+    fn evaluator_schema_never_unions_a_container_type() {
+        fn walk(node: &serde_json::Value, path: &str) {
+            match node {
+                serde_json::Value::Object(map) => {
+                    if let Some(serde_json::Value::Array(types)) = map.get("type") {
+                        assert!(
+                            !types.iter().any(|t| t == "object" || t == "array"),
+                            "{path}: container type inside a type union: {types:?}"
+                        );
+                    }
+                    for (key, child) in map {
+                        walk(child, &format!("{path}/{key}"));
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for (index, child) in items.iter().enumerate() {
+                        walk(child, &format!("{path}/{index}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk(&goal_evaluator_json_schema(), "");
+    }
+
+    #[test]
+    fn empty_or_null_verification_target_means_no_new_target() {
+        let base = |target: serde_json::Value| {
+            let mut value: serde_json::Value = serde_json::from_str(&with_progress_fields(
+                r#"{"decision":"continue","evidence":"e","next_step":"n","blocker_key":""}"#,
+            ))
+            .unwrap();
+            value["verification_target"] = target;
+            value.to_string()
+        };
+        let empty = serde_json::json!({"workspace_root": "", "baseline_commit": ""});
+        assert_eq!(parse_goal_evaluator_verdict(&base(empty)).unwrap().verification_target, None);
+        assert_eq!(
+            parse_goal_evaluator_verdict(&base(serde_json::Value::Null)).unwrap().verification_target,
+            None,
+            "older evaluators that still return null keep working"
+        );
+        let half = serde_json::json!({"workspace_root": "/repo", "baseline_commit": ""});
+        assert!(
+            parse_goal_evaluator_verdict(&base(half)).is_err(),
+            "a half-filled target is still rejected, never silently dropped"
+        );
+        let commit = "a".repeat(40);
+        let full = serde_json::json!({"workspace_root": "/repo", "baseline_commit": commit});
+        assert_eq!(
+            parse_goal_evaluator_verdict(&base(full)).unwrap().verification_target,
+            Some(GoalVerificationTarget { workspace_root: "/repo".into(), baseline_commit: commit })
+        );
+    }
 
     fn with_progress_fields(raw: &str) -> String {
         let mut value: serde_json::Value = serde_json::from_str(raw).unwrap();

@@ -373,6 +373,7 @@ fn has_memory_section(prompt: &str) -> bool {
 const ORCHESTRATION_OPEN: &str = "\n\n<orchestration>\n";
 const ORCHESTRATION_CLOSE: &str = "\n</orchestration>";
 const WORK_POLICY_CLOSE: &str = "\n</work_policy>";
+const PARALLEL_WORK_CLOSE: &str = "\n</parallel_work>";
 const ENVIRONMENT_OPEN: &str = "\n\n<environment>\n";
 const ENVIRONMENT_CLOSE: &str = "\n</environment>";
 const WORKER_LINE: &str = "Worker model: `";
@@ -420,8 +421,14 @@ pub(super) fn reconciled_orchestration_head(head: &str, fresh: &str) -> Option<S
     let (before, after) = match split_orchestration(head_prompt) {
         Some((before, _, after)) => (before.to_owned(), after),
         None => {
-            let (before, after) = head_prompt.split_once(WORK_POLICY_CLOSE)?;
-            (format!("{before}{WORK_POLICY_CLOSE}"), after)
+            // The template renders the section after `<parallel_work>` when it has one.
+            let anchor = if head_prompt.contains(PARALLEL_WORK_CLOSE) {
+                PARALLEL_WORK_CLOSE
+            } else {
+                WORK_POLICY_CLOSE
+            };
+            let (before, after) = head_prompt.split_once(anchor)?;
+            (format!("{before}{anchor}"), after)
         }
     };
     let head_prompt = format!("{before}{section}{after}");

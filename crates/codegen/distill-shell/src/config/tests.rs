@@ -1313,6 +1313,25 @@ fn subagents_config_toml_enables() {
         assert!(sa.enabled);
     });
 }
+/// A config carries `[subagents]` for many reasons: limits, `[subagents.models]`,
+/// `[subagents.toggle]`. Only an explicit `enabled` key states intent about the switch.
+/// A section without it must keep delegation on: otherwise routing one agent type to
+/// another model removes `spawn_subagent` from every session and the main model does all
+/// the work itself.
+#[test]
+fn subagents_section_without_enabled_key_keeps_the_default() {
+    without_grok_subagents(|| {
+        for section in [
+            "[subagents.models]\nplan = \"some-model\"\n",
+            "[subagents.toggle]\nplan = false\n",
+            "[subagents]\nmax_concurrent = 4\n",
+        ] {
+            let config: toml::Value = toml::from_str(section).unwrap();
+            let sa = SubagentsConfig::resolve(false, &config);
+            assert!(sa.enabled, "{section:?} says nothing about `enabled`");
+        }
+    });
+}
 #[test]
 fn subagents_config_local_disabled_wins() {
     without_grok_subagents(|| {
@@ -1405,8 +1424,8 @@ fn subagents_config_models_without_enabled() {
             .unwrap();
         let sa = SubagentsConfig::resolve(false, &config);
         assert!(
-                !sa.enabled,
-                "explicit [subagents] section without enabled should be false"
+                sa.enabled,
+                "a model override alone must not switch subagents off"
             );
         assert_eq!(sa.models.len(), 1);
         assert_eq!(sa.models.get("explore").unwrap(), "grok-3-fast");

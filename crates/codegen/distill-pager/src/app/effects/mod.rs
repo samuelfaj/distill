@@ -654,7 +654,7 @@ pub(crate) fn execute(
                     }
                 });
         }
-        Effect::LoadSession { agent_id, session_id, session_cwd, chat_kind } => {
+        Effect::LoadSession { agent_id, session_id, session_cwd, chat_kind, no_replay } => {
             let tx = acp_tx.clone();
             let mut meta = session_flags.to_meta();
             let is_chat_path = chat_kind || session_flags.chat_mode;
@@ -662,6 +662,10 @@ pub(crate) fn execute(
             if let Some(rc) = session_flags.restore_code {
                 meta.get_or_insert_with(acp::Meta::new)
                     .insert("x.ai/restore_code".into(), serde_json::Value::Bool(rc));
+            }
+            if no_replay {
+                meta.get_or_insert_with(acp::Meta::new)
+                    .insert("noReplay".into(), serde_json::Value::Bool(true));
             }
             let cwd = session_cwd.unwrap_or_else(|| cwd.to_path_buf());
             let acp_session_id = acp::SessionId::new(session_id);

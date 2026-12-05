@@ -1550,6 +1550,8 @@ pub enum Effect {
         session_cwd: Option<std::path::PathBuf>,
         /// Conversation-entry bit (`source == "conversation"`), not sticky `--chat`.
         chat_kind: bool,
+        /// Side-chat load: send `_meta.noReplay` so the shell skips transcript replay.
+        no_replay: bool,
     },
     /// Scan enabled foreign session stores without delaying the native list.
     ScanForeignSessions {

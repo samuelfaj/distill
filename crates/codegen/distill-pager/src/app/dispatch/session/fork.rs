@@ -232,10 +232,12 @@ fn dispatch_fork_resolved_kind(
             .slash_controller
             .registry_mut()
             .set_plugins_visible(!app.appearance.disable_plugins);
-        agent.pending_fork_banner = Some(crate::app::agent_view::PendingForkBanner {
-            parent_sid: parent_session_id.0.to_string(),
-            worktree,
-        });
+        if side_parent.is_none() {
+            agent.pending_fork_banner = Some(crate::app::agent_view::PendingForkBanner {
+                parent_sid: parent_session_id.0.to_string(),
+                worktree,
+            });
+        }
         if worktree {
             agent
                 .scrollback
@@ -480,6 +482,7 @@ pub(in crate::app::dispatch) fn handle_worktree_forked(
         session_id: session_id_str,
         session_cwd: Some(session_cwd),
         chat_kind: conversation_entry,
+        no_replay: false,
     }]
 }
 pub(in crate::app::dispatch) fn handle_fork_session_ready(
@@ -506,6 +509,10 @@ pub(in crate::app::dispatch) fn handle_fork_session_ready(
         return vec![];
     }
     let rename_entry = session_opens_as_chat(app, conversation_entry);
+    let no_replay = app
+        .agents
+        .get(&agent_id)
+        .is_some_and(|a| a.side_parent.is_some());
     if let Some(agent) = app.agents.get_mut(&agent_id) {
         supersede_open_reload_window(agent, agent_id, "ForkSessionReady");
         agent.session.finish_command();
@@ -530,6 +537,7 @@ pub(in crate::app::dispatch) fn handle_fork_session_ready(
         session_id: session_id_str,
         session_cwd: Some(cwd),
         chat_kind: conversation_entry,
+        no_replay,
     }]
 }
 pub(in crate::app::dispatch) fn handle_fork_session_failed(

@@ -295,6 +295,7 @@ fn dispatch_load_session_ungated(
         session_id,
         session_cwd,
         chat_kind,
+        no_replay: false,
     });
     effects
 }
@@ -1518,6 +1519,7 @@ pub(in crate::app::dispatch) fn handle_session_restored(
         session_cwd: Some(cwd),
         // Never a conversation entry (effects OR SessionFlags.chat_mode).
         chat_kind: false,
+        no_replay: false,
     }]
 }
 pub(in crate::app::dispatch) fn handle_session_restore_failed(

@@ -4113,6 +4113,7 @@ mod welcome_workspace_mode {
                 session_id: "s".into(),
                 session_cwd: None,
                 chat_kind: false,
+                no_replay: false,
             }],
             true
         ));
@@ -4173,6 +4174,7 @@ mod welcome_workspace_mode {
                     session_id: "s".into(),
                     session_cwd: None,
                     chat_kind: false,
+                    no_replay: false,
                 }],
                 true
             )

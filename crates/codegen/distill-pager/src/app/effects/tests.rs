@@ -2983,6 +2983,7 @@ async fn session_create_and_load_meta_carry_the_instance_worker() {
             session_id: "loaded-session".into(),
             session_cwd: Some(cwd.path().to_path_buf()),
             chat_kind: false,
+            no_replay: false,
         },
         worktree(2, None),
         worktree(3, Some("resumed-session".into())),

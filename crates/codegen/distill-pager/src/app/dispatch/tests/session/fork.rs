@@ -1311,9 +1311,11 @@ fn fork_session_ready_emits_load_session_with_new_id() {
                 session_id,
                 session_cwd,
                 chat_kind,
+                no_replay,
             },
         ] => {
             assert_eq!(*agent_id, AgentId(1));
+            assert!(!*no_replay, "a durable /fork load replays");
             assert_eq!(session_id, "new-sid-123");
             assert_eq!(
                 session_cwd.as_deref(),
@@ -1723,6 +1725,35 @@ fn dispatch_side_marks_side_chat_and_emits_side_kind() {
     assert_eq!(side.side_parent, Some(AgentId(0)));
     assert_eq!(side.pending_first_prompt.as_deref(), Some("explain the parser"));
     assert_eq!(app.active_view, ActiveView::Agent(AgentId(1)));
+}
+
+/// The side chat forks the parent session server-side, so its load must keep the
+/// transcript hidden: no replay and no fork banner. A durable `/fork` still does both.
+#[test]
+fn side_load_suppresses_replay_and_fork_banner() {
+    let mut app = fork_test_app();
+    dispatch(Action::Side { directive: None }, &mut app);
+    assert!(
+        app.agents
+            .get(&AgentId(1))
+            .is_some_and(|a| a.pending_fork_banner.is_none()),
+        "side chat must not defer a fork banner"
+    );
+    let effects = dispatch(
+        Action::TaskComplete(TaskResult::ForkSessionReady {
+            agent_id: AgentId(1),
+            new_session_id: "side-sid".into(),
+            cwd: PathBuf::from("/tmp/forked"),
+            parent_session_id: acp::SessionId::new("test-session"),
+        }),
+        &mut app,
+    );
+    match effects.as_slice() {
+        [Effect::LoadSession { no_replay, .. }] => {
+            assert!(*no_replay, "side load must suppress transcript replay");
+        }
+        other => panic!("expected LoadSession, got {other:?}"),
+    }
 }
 
 #[test]

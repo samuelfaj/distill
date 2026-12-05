@@ -4490,6 +4490,7 @@ mod tests {
             session_id: "c1".into(),
             session_cwd: None,
             chat_kind: true,
+            no_replay: false,
         };
         assert!(!welcome_oneshot_applies_to_effects(std::slice::from_ref(
             &load
@@ -4500,6 +4501,7 @@ mod tests {
             session_id: "b1".into(),
             session_cwd: None,
             chat_kind: false,
+            no_replay: false,
         };
         assert!(!conversation_load_in_effects(std::slice::from_ref(
             &build_load
@@ -4518,6 +4520,7 @@ mod tests {
             session_id: "c1".into(),
             session_cwd: None,
             chat_kind: true,
+            no_replay: false,
         };
         let flags = session_flags_for_effects(&mut app, std::slice::from_ref(&load));
         assert!(!flags.chat_mode, "history bypass must clear chat_mode");
@@ -4720,6 +4723,7 @@ mod tests {
             session_id: "other".into(),
             session_cwd: None,
             chat_kind: false,
+            no_replay: false,
         };
         assert_eq!(
             take_load_restore_code(&mut app, std::slice::from_ref(&other_load)),
@@ -4751,6 +4755,7 @@ mod tests {
             session_id: "child".into(),
             session_cwd: None,
             chat_kind: false,
+            no_replay: false,
         };
         assert_eq!(
             take_load_restore_code(&mut app, std::slice::from_ref(&load)),

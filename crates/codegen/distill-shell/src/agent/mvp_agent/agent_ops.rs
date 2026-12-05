@@ -3364,6 +3364,16 @@ impl MvpAgent {
                 origin
             })
     }
+    /// The route enabled Auto would pick from cached data, available before any session exists.
+    fn startup_auto_route(&self) -> Option<crate::agent::account_routing::AccountRoute> {
+        crate::agent::account_routing::preview_auto_route(
+            &crate::accounts::AccountStore::default(),
+            &self.models_manager.models(),
+            &self.sampling_config.borrow(),
+        )
+        .ok()
+        .flatten()
+    }
     /// When `session_id` is `Some`, looks up the session's per-session model.
     /// Falls back to `current_model_id` (startup default) when no session is found or `session_id` is `None`.
     /// The `None` case covers `initialize`, before any session exists.
@@ -3404,9 +3414,12 @@ impl MvpAgent {
             );
             info.meta = Some(map);
         }
-        let auto_route = session_id
-            .and_then(|sid| self.resident_handle(sid))
-            .and_then(|handle| crate::agent::account_routing::session_auto_route(&handle.info));
+        let auto_route = match session_id {
+            Some(sid) => self
+                .resident_handle(sid)
+                .and_then(|handle| crate::agent::account_routing::session_auto_route(&handle.info)),
+            None => self.startup_auto_route(),
+        };
         let mut meta = auto_route.map(|route| {
             let mut meta = acp::Meta::new();
             meta.insert("autoRoute".into(), auto_route_meta(&route));

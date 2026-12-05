@@ -181,6 +181,122 @@ pub(crate) fn rank_routes(
     routes.into_iter().map(|(route, _)| route).collect()
 }
 
+/// Auto options whose account is connected and whose models match the provider.
+/// Reads only cached account status and quota; callers decide whether to refresh.
+fn auto_candidates(
+    store: &AccountStore,
+    options: &[AutoOption],
+    models: &IndexMap<String, ModelEntry>,
+    previous: Option<&AccountRoute>,
+    worker: bool,
+) -> Result<Vec<(AccountRoute, Option<QuotaSnapshot>)>> {
+    let mut candidates = Vec::new();
+    for option in options {
+        if previous.is_some_and(|route| route.failed_options.contains(&option.id)) {
+            continue;
+        }
+        let account = store.get(&option.account_id)?;
+        if !store
+            .status(&account.id, grok_for_provider(account.provider)?.as_ref())?
+            .connected
+        {
+            continue;
+        }
+        let main = find_model_by_id(models, &option.main_model).ok_or_else(|| {
+            anyhow!(
+                "Auto option `{}` references unavailable main model",
+                option.id
+            )
+        })?;
+        ensure!(
+            main.info.user_selectable
+                && provider_for_url(&main.info.base_url) == Some(account.provider),
+            "Auto option `{}` has a provider/model mismatch",
+            option.id
+        );
+        let mut route = route_for_option(option, worker);
+        if let Some(previous) = previous {
+            route.operation_id = previous.operation_id.clone();
+            route.failed_options = previous.failed_options.clone();
+        }
+        candidates.push((route, store.quota_snapshot(&account.id)?));
+    }
+    Ok(candidates)
+}
+
+/// Rank evaluated Auto candidates and expand a worker's fallback attempts.
+fn auto_routes(
+    mut candidates: Vec<(AccountRoute, Option<QuotaSnapshot>)>,
+    models: &IndexMap<String, ModelEntry>,
+    strategy: AutoStrategy,
+    worker: bool,
+    previous: Option<&AccountRoute>,
+) -> Vec<AccountRoute> {
+    apply_model_quotas(&mut candidates, models);
+    let mut routes = rank_routes(candidates, strategy);
+    // A delegated worker begins on the pair selected by its parent, then falls back in configured order.
+    if worker
+        && let Some(previous) = previous
+        && let Some(index) = routes.iter().position(|route| {
+            route.option_id == previous.option_id && route.account_id == previous.account_id
+        })
+    {
+        let selected = routes.remove(index);
+        routes.insert(0, selected);
+    }
+    if worker {
+        let mut attempts = Vec::new();
+        for route in routes {
+            let resume_fallback = previous.is_some_and(|old| {
+                old.using_worker_fallback
+                    && old.option_id == route.option_id
+                    && old.account_id == route.account_id
+                    && old.worker_model == route.worker_model
+                    && old.worker_fallback_model == route.worker_fallback_model
+            });
+            if !resume_fallback {
+                attempts.push(route.clone());
+            }
+            if route.worker_fallback_model.is_some() {
+                attempts.push(AccountRoute {
+                    using_worker_fallback: true,
+                    ..route
+                });
+            }
+        }
+        return attempts;
+    }
+    routes
+}
+
+/// The Auto route a launch would choose from cached quota data.
+/// Offline: never refreshes quotas, fetches, or restores credentials.
+pub(crate) fn preview_auto_route(
+    store: &AccountStore,
+    models: &IndexMap<String, ModelEntry>,
+    current: &SamplerConfig,
+) -> Result<Option<AccountRoute>> {
+    let routing = store.load_routing()?;
+    let previous = AccountRoute::read(&current.extra_headers)?;
+    let pinned = current.extra_headers.contains_key(PIN_HEADER)
+        || previous.as_ref().is_some_and(|route| route.pinned);
+    if !routing.enabled || pinned {
+        return Ok(None);
+    }
+    let worker = previous.as_ref().is_some_and(|route| route.worker);
+    let candidates = auto_candidates(store, &routing.options, models, previous.as_ref(), worker)?;
+    Ok(auto_routes(
+        candidates,
+        models,
+        routing.strategy,
+        worker,
+        previous.as_ref(),
+    )
+    .into_iter()
+    .next()
+    .filter(|route| route.option_id.is_some() && !route.pinned))
+}
+
 pub(crate) async fn routes_for_turn(
     store: &AccountStore,
     models: &IndexMap<String, ModelEntry>,
@@ -195,75 +311,15 @@ pub(crate) async fn routes_for_turn(
     let worker = previous.as_ref().is_some_and(|route| route.worker);
     let mut candidates = Vec::new();
     if routing.enabled && !pinned {
-        for option in &routing.options {
-            if previous
-                .as_ref()
-                .is_some_and(|route| route.failed_options.contains(&option.id))
-            {
-                continue;
-            }
-            let account = store.get(&option.account_id)?;
-            if !store
-                .status(&account.id, grok_for_provider(account.provider)?.as_ref())?
-                .connected
-            {
-                continue;
-            }
-            let main = find_model_by_id(models, &option.main_model).ok_or_else(|| {
-                anyhow!(
-                    "Auto option `{}` references unavailable main model",
-                    option.id
-                )
-            })?;
-            ensure!(
-                main.info.user_selectable
-                    && provider_for_url(&main.info.base_url) == Some(account.provider),
-                "Auto option `{}` has a provider/model mismatch",
-                option.id
-            );
-            let mut route = route_for_option(option, worker);
-            if let Some(previous) = previous.as_ref() {
-                route.operation_id = previous.operation_id.clone();
-                route.failed_options = previous.failed_options.clone();
-            }
-            candidates.push((route, store.quota_snapshot(&account.id)?));
-        }
+        candidates = auto_candidates(store, &routing.options, models, previous.as_ref(), worker)?;
         refresh_stale_quotas(store, &mut candidates).await;
-        apply_model_quotas(&mut candidates, models);
-        let mut routes = rank_routes(candidates, routing.strategy);
-        // A delegated worker begins on the pair selected by its parent, then falls back in configured order.
-        if worker
-            && let Some(previous) = &previous
-            && let Some(index) = routes.iter().position(|route| {
-                route.option_id == previous.option_id && route.account_id == previous.account_id
-            })
-        {
-            let selected = routes.remove(index);
-            routes.insert(0, selected);
-        }
-        if worker {
-            let mut attempts = Vec::new();
-            for route in routes {
-                let resume_fallback = previous.as_ref().is_some_and(|old| {
-                    old.using_worker_fallback
-                        && old.option_id == route.option_id
-                        && old.account_id == route.account_id
-                        && old.worker_model == route.worker_model
-                        && old.worker_fallback_model == route.worker_fallback_model
-                });
-                if !resume_fallback {
-                    attempts.push(route.clone());
-                }
-                if route.worker_fallback_model.is_some() {
-                    attempts.push(AccountRoute {
-                        using_worker_fallback: true,
-                        ..route
-                    });
-                }
-            }
-            return Ok(attempts);
-        }
-        return Ok(routes);
+        return Ok(auto_routes(
+            candidates,
+            models,
+            routing.strategy,
+            worker,
+            previous.as_ref(),
+        ));
     }
     // An explicitly inherited Auto worker keeps its credential authority.
     if let Some(mut route) = previous

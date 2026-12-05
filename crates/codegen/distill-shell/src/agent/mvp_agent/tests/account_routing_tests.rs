@@ -1312,3 +1312,71 @@ fn account_routing_explicit_pick_pins_session_and_keeps_global_auto_on() {
         },
     );
 }
+
+/// A launch with Auto enabled reports the route it would pick before any session exists.
+#[test]
+#[serial_test::serial]
+fn initialize_model_state_carries_cached_auto_route() {
+    crate::agent::account_routing::tests::isolated(
+        "agent::mvp_agent::tests::account_routing_tests::initialize_model_state_carries_cached_auto_route",
+        || {
+            run_local_for_bridge_test(|| async {
+                let fixture = NamedAccounts::new("http://127.0.0.1:1/v1");
+                fixture.routing(crate::accounts::AutoStrategy::OrderedFirst, true);
+                let agent = build_minimal_agent_for_tests();
+                for (id, model) in &fixture.models {
+                    agent.models_manager.insert_test_entry(id, model.clone());
+                }
+                let state = agent.model_state(None);
+                let route = state
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.get("autoRoute"))
+                    .expect("initialize state carries the cached Auto route");
+                assert_eq!(route["mainModelId"], "gpt-6.1-sol");
+                assert_eq!(route["workerModelId"], "gpt-6-luna");
+            });
+        },
+    );
+}
+
+/// Auto off plus a saved `[models].default` opens on that model with no Auto route.
+#[test]
+#[serial_test::serial]
+fn initialize_model_state_uses_saved_default_when_auto_is_off() {
+    crate::agent::account_routing::tests::isolated(
+        "agent::mvp_agent::tests::account_routing_tests::initialize_model_state_uses_saved_default_when_auto_is_off",
+        || {
+            use crate::agent::config::Config as AgentConfig;
+            use distill_login::{AuthManager, GrokComConfig};
+            run_local_for_bridge_test(|| async {
+                let fixture = NamedAccounts::new("http://127.0.0.1:1/v1");
+                fixture.routing(crate::accounts::AutoStrategy::OrderedFirst, false);
+                let home = tempfile::tempdir().unwrap();
+                let auth_manager =
+                    std::sync::Arc::new(AuthManager::new(home.path(), GrokComConfig::default()));
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let agent = MvpAgent::new(
+                    GatewaySender::new(tx),
+                    &AgentConfig::default(),
+                    auth_manager,
+                    Some(fixture.models.clone()),
+                    None,
+                )
+                .expect("valid test config");
+                let mut saved = AgentConfig::default();
+                saved.models.default = Some("gpt-6-luna".into());
+                agent.models_manager.apply_config(saved);
+                let state = agent.model_state(None);
+                assert_eq!(state.current_model_id.0.as_ref(), "gpt-6-luna");
+                assert!(
+                    state
+                        .meta
+                        .as_ref()
+                        .is_none_or(|meta| !meta.contains_key("autoRoute")),
+                    "Auto off must not advertise an Auto route"
+                );
+            });
+        },
+    );
+}

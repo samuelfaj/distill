@@ -404,12 +404,10 @@ fn render_model_skill_descriptor_rows_base(skills: &[SkillInfo]) -> String {
 /// instructions therefore remain lossless in the full catalog and on skill
 /// invocation while the request carries only metadata and a recovery path.
 ///
-/// `other_names` lists the omitted skills by name only, so the model still sees
-/// the whole catalog at a fraction of its size; it renders only next to a
-/// recovery path, which is where their descriptions and paths live.
+/// `recovery_path` names the full catalog index (name, description, path) for
+/// omitted skills, which the model can search before reading one.
 pub fn render_model_skill_descriptors(
     skills: &[SkillInfo],
-    other_names: &[String],
     read_tool_name: &str,
     recovery_path: Option<&str>,
 ) -> String {
@@ -422,19 +420,12 @@ pub fn render_model_skill_descriptors(
         "These are the complete available descriptors for this request."
     };
     let recovery_note = recovery.as_ref().map_or_else(String::new, |path| {
-        format!(" Full catalog index for recovery: use the {read_tool} tool on {path}.")
-    });
-    let others = if recovery.is_some() && !other_names.is_empty() {
-        let names: Vec<String> = other_names.iter().map(|name| xml_attribute(name)).collect();
         format!(
-            "\n<other_skills description=\"Also available, listed by name only. Look up a skill's path in the full catalog index before reading it.\">{}</other_skills>",
-            names.join(", ")
+            " Every other installed skill (name, description, path) is in the full catalog index at {path}; search it, for example with grep, before reading a skill."
         )
-    } else {
-        String::new()
-    };
+    });
     format!(
-        "<agent_skills>\n<available_skills description=\"Selected skill descriptors for this request. Use the {read_tool} tool with each absolute path for full instructions. {availability}{recovery_note}\">\n{rows}\n</available_skills>{others}\n</agent_skills>"
+        "<agent_skills>\n<available_skills description=\"Selected skill descriptors for this request. Use the {read_tool} tool with each absolute path for full instructions. {availability}{recovery_note}\">\n{rows}\n</available_skills>\n</agent_skills>"
     )
 }
 
@@ -1951,14 +1942,14 @@ mod tests {
             manual_selected[0].body.as_deref(),
             Some("manual instructions")
         );
-        let rendered_pins = render_model_skill_descriptors(&manual_selected, &[], "Read", None);
+        let rendered_pins = render_model_skill_descriptors(&manual_selected, "Read", None);
         assert!(
             rendered_pins.contains("manual-only"),
             "an explicit manual-only pin remains visible in the compact projection"
         );
 
         assert!(select_model_skills("unmatched capability", &catalog, &[], &[], 8).is_empty());
-        let recovery = render_model_skill_descriptors(&[], &[], "Read", Some("/tmp/skills.json"));
+        let recovery = render_model_skill_descriptors(&[], "Read", Some("/tmp/skills.json"));
         assert!(recovery.contains("normal discovery"));
         assert!(recovery.contains("not disabled"));
         assert!(recovery.contains("/tmp/skills.json"));
@@ -2006,7 +1997,7 @@ mod tests {
         skill.description = "x".repeat(MODEL_SKILL_DESCRIPTION_CHARS + 20);
         skill.when_to_use = Some("y".repeat(MODEL_SKILL_DESCRIPTION_CHARS + 20));
         skill.body = Some("lossless body".to_owned());
-        let rendered = render_model_skill_descriptors(&[skill.clone()], &[], "Read", None);
+        let rendered = render_model_skill_descriptors(&[skill.clone()], "Read", None);
         assert!(rendered.matches('x').count() <= MODEL_SKILL_DESCRIPTION_CHARS + 1);
         assert!(rendered.matches('y').count() <= MODEL_SKILL_DESCRIPTION_CHARS + 1);
         assert!(!rendered.contains("lossless body"));
@@ -2042,22 +2033,15 @@ mod tests {
         assert_eq!(pins_only.len(), 2, "pins are never dropped for the limit");
     }
 
-    /// Omitted skills stay visible by name next to the recovery index, so the
-    /// model knows they exist without paying for their descriptions.
+    /// Omitted skill names stay out of the prompt; the recovery note points at
+    /// the searchable full catalog instead.
     #[test]
-    fn omitted_skills_are_listed_by_name_next_to_the_recovery_index() {
-        let with_index = render_model_skill_descriptors(
-            &[],
-            &["seo-audit".to_owned(), "a<b".to_owned()],
-            "Read",
-            Some("/tmp/skills.json"),
-        );
-        assert!(with_index.contains("<other_skills"));
-        assert!(with_index.contains("seo-audit, a&lt;b"));
-        assert!(with_index.ends_with("</other_skills>\n</agent_skills>"));
-        let without_recovery =
-            render_model_skill_descriptors(&[], &["seo-audit".to_owned()], "Read", None);
-        assert!(!without_recovery.contains("<other_skills"), "names need the recovery index");
+    fn omitted_skills_are_not_listed_but_the_recovery_index_is_named() {
+        let with_index = render_model_skill_descriptors(&[], "Read", Some("/tmp/skills.json"));
+        assert!(!with_index.contains("<other_skills"), "{with_index}");
+        assert!(with_index.contains("full catalog index at /tmp/skills.json; search it"));
+        let without_recovery = render_model_skill_descriptors(&[], "Read", None);
+        assert!(!without_recovery.contains("full catalog index"), "{without_recovery}");
     }
 
     #[test]
@@ -2082,7 +2066,7 @@ mod tests {
             selected.is_empty(),
             "the Portuguese request is intentionally not an English lexical match"
         );
-        let rendered = render_model_skill_descriptors(&selected, &[], "Read", handle.to_str());
+        let rendered = render_model_skill_descriptors(&selected, "Read", handle.to_str());
         assert!(rendered.contains(handle.to_str().unwrap()));
 
         let recovered: Vec<SkillInfo> =

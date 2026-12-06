@@ -3055,6 +3055,10 @@ impl SessionActor {
                     &mut report_budget_sent,
                 )
                 .await;
+                // `loop_index` counts the request about to be sent; the first has no tool results yet.
+                if loop_index > 1 {
+                    self.push_usage_meter(loop_index).await;
+                }
                 self.drain_interjections_at_safe_point().await;
                 self.flush_pending_skill_reminders().await;
                 self.inject_pending_monitor_events().await;

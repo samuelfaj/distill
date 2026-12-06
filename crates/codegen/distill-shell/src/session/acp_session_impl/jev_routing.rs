@@ -1026,8 +1026,8 @@ impl SessionActor {
     }
 
     /// The request-aware skill listing: descriptors for the skills this request
-    /// needs, every other skill by name, and a recovery handle for the full
-    /// catalog. `request` is the incoming human text when the conversation
+    /// needs and a recovery handle for the searchable full catalog.
+    /// `request` is the incoming human text when the conversation
     /// does not hold it yet (the first prompt's prefix); otherwise the latest
     /// human request is read from the conversation.
     pub(super) async fn jev_model_skill_projection(
@@ -1069,18 +1069,10 @@ impl SessionActor {
             self.log_skill_projection_skipped("archive_failed");
             selected = announced.clone();
         }
-        let selected_keys: std::collections::HashSet<String> =
-            selected.iter().map(|skill| skill.dedup_key()).collect();
-        let other_names: Vec<String> = model_invocable_skills(&announced)
-            .into_iter()
-            .filter(|skill| !selected_keys.contains(&skill.dedup_key()))
-            .map(|skill| skill.name)
-            .collect();
         let read_tool = self.jev_read_tool_name().await;
         Some(ModelSkillProjection {
             envelope: distill_agent::prompt::skills::render_model_skill_descriptors(
                 &selected,
-                &other_names,
                 &read_tool,
                 recovery_path.as_deref(),
             ),
@@ -1233,17 +1225,9 @@ impl SessionActor {
             MODEL_SKILL_DESCRIPTOR_LIMIT,
         );
         let recovery_path = archive_skill_catalog(&candidates)?;
-        let selected_keys: std::collections::HashSet<String> =
-            selected.iter().map(|skill| skill.dedup_key()).collect();
-        let other_names: Vec<String> = candidates
-            .iter()
-            .filter(|skill| !selected_keys.contains(&skill.dedup_key()))
-            .map(|skill| skill.name.clone())
-            .collect();
         let read_tool = self.jev_read_tool_name().await;
         Some(render_model_skill_descriptors(
             &selected,
-            &other_names,
             &read_tool,
             Some(&recovery_path),
         ))

@@ -124,17 +124,24 @@ pub fn review_env(
     Ok(env)
 }
 
+fn recorded_pid(record: &Value) -> Option<u32> {
+    record
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+}
+
 fn alive(record: &Value) -> bool {
-    let Some(pid) = record.get("pid").and_then(Value::as_u64) else {
+    let Some(pid) = recorded_pid(record) else {
         return false;
     };
-    if !proc::process_alive(pid as u32) {
+    if !proc::process_alive(pid) {
         return false;
     }
     record
         .get("procStart")
         .and_then(Value::as_str)
-        .is_none_or(|start| proc::process_start(pid as u32).as_deref() == Some(start))
+        .is_none_or(|start| proc::process_start(pid).as_deref() == Some(start))
 }
 
 fn read_record(root: &Path) -> Option<Value> {
@@ -299,9 +306,9 @@ pub fn stop_review(root: &Path, now: DateTime<Utc>) -> Result<Value, Fail> {
     if record.get("stopped") != Some(&Value::Bool(true))
         && !file(root, "run.exit").exists()
         && alive(&record)
-        && let Some(pid) = record.get("pid").and_then(Value::as_u64)
+        && let Some(pid) = recorded_pid(&record)
     {
-        proc::kill_tree(pid as u32);
+        proc::kill_tree(pid);
     }
     let mut stopped = record;
     if let Some(map) = stopped.as_object_mut() {
@@ -330,6 +337,12 @@ mod tests {
             stop_review(temp.path(), Utc::now()).expect("stop"),
             json!({"state": "none"})
         );
+    }
+
+    #[test]
+    fn a_pid_too_large_for_u32_is_not_running() {
+        assert!(!alive(&json!({"pid": 4_294_967_296u64})));
+        assert!(!alive(&json!({"pid": 4_294_967_297u64})));
     }
 
     #[test]

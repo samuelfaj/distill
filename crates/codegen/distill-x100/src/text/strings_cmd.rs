@@ -181,7 +181,7 @@ pub(crate) fn run_strings(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         Some(value) => number_flag(value, "limit", 0.0)? as usize,
         None => listed.editable.len(),
     };
-    let end = (offset + limit).min(listed.editable.len());
+    let end = offset.saturating_add(limit).min(listed.editable.len());
     let start = offset.min(listed.editable.len());
     let part = &listed.editable[start..end];
     let mut object = Map::new();
@@ -196,8 +196,8 @@ pub(crate) fn run_strings(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let range = if part.len() < listed.editable.len() {
         format!(
             " ({} to {} of {})",
-            offset + 1,
-            offset + part.len(),
+            offset.saturating_add(1),
+            offset.saturating_add(part.len()),
             listed.editable.len()
         )
     } else {
@@ -222,4 +222,25 @@ pub(crate) fn run_strings(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cli::tests::run_in;
+
+    #[test]
+    fn a_huge_offset_lists_no_strings_instead_of_panicking() {
+        let temp = tempfile::tempdir().expect("temp");
+        let file = temp.path().join("en.json");
+        std::fs::write(&file, "{\"greeting\":\"Hello\"}\n").expect("write");
+        let file = file.to_str().expect("path");
+        let (code, out, err) = run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "strings", file, "--offset", "1e30", "--limit", "1"],
+        );
+        assert_eq!(code, 0, "stdout: {out} stderr: {err}");
+        assert_eq!(out.trim(), "{}", "{out}");
+        assert!(err.contains("0 strings"), "{err}");
+    }
 }

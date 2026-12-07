@@ -383,6 +383,7 @@ fn covers_hash(root: &Path, covers: &[String]) -> Covers {
     // UTF-16 code units, before hashing them in order.
     let mut unique: Vec<&String> = files.iter().collect();
     unique.sort_by(|left, right| utf16_cmp(left, right));
+    unique.dedup();
     let mut hasher = Sha256::new();
     for file in unique {
         hasher.update(file.as_bytes());
@@ -1918,6 +1919,18 @@ mod tests {
         assert_ne!(covers_hash(temp.path(), &covers).hash, first.hash);
         let gone = covers_hash(temp.path(), &["src/gone.mjs".to_owned()]);
         assert_eq!(gone.missing, vec!["src/gone.mjs"]);
+    }
+
+    #[test]
+    fn covers_hash_hashes_a_file_once_when_a_cover_is_also_under_another() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write(&temp.path().join("src/a.mjs"), "export const a = 1;\n");
+        let once = covers_hash(temp.path(), &["src".to_owned()]);
+        let twice = covers_hash(
+            temp.path(),
+            &["src".to_owned(), "src/a.mjs".to_owned()],
+        );
+        assert_eq!(twice.hash, once.hash);
     }
 
     #[cfg(unix)]

@@ -27,9 +27,14 @@ pub const MIN_DECISIVE: u64 = 6;
 pub const ALPHA: f64 = 0.05;
 
 const JUDGE_ONLY: [(&str, &str); 2] = [
-    ("key.json", r"(?i)\bkey\.(?:json|sha256)\b"),
-    ("the tasks folder", r"\btasks/"),
+    ("key.json", r"(?i)(?-u:\b)key\.(?:json|sha256)(?-u:\b)"),
+    ("the tasks folder", r"(?-u:\b)tasks/"),
 ];
+
+/// The first `count` UTF-16 units, which is what `String.slice(0, count)` keeps.
+fn first_units(text: &str, count: usize) -> String {
+    String::from_utf16_lossy(&text.encode_utf16().take(count).collect::<Vec<_>>())
+}
 
 fn text(value: &Value) -> String {
     match value {
@@ -1664,7 +1669,7 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
         } else {
             format!(
                 " Protocol text hash {}, the hash of evals/PROTOCOL.md when this run was made.",
-                &protocol[..protocol.len().min(16)]
+                first_units(&protocol, 16)
             )
         }
     ));
@@ -1767,6 +1772,34 @@ mod tests {
         assert!(!is_foreign_quote(Some("abc"), "abc"));
         assert!(!is_foreign_quote(None, "abc"));
         assert!(is_foreign_quote(Some("def"), "abc"));
+    }
+
+    #[test]
+    fn a_protocol_hash_cuts_utf16_units_not_bytes() {
+        let protocol = format!("a{}", "é".repeat(20));
+        let cut = first_units(&protocol, 16);
+        assert_eq!(cut.encode_utf16().count(), 16);
+        assert!(protocol.starts_with("aé"));
+    }
+
+    #[test]
+    fn a_judge_reason_beside_a_non_ascii_letter_still_voids_the_verdict() {
+        let taint: Vec<Pattern> = JUDGE_ONLY
+            .iter()
+            .map(|(word, pattern)| Pattern::new(word, pattern))
+            .collect();
+        assert!(
+            taint.iter().any(|entry| entry.matches("我看了key.json")),
+            "an ASCII word boundary sees the k after 了"
+        );
+        assert!(
+            taint.iter().any(|entry| entry.matches("我看了tasks/b-1")),
+            "an ASCII word boundary sees the t after 了"
+        );
+        assert!(
+            !taint.iter().any(|entry| entry.matches("key.jsonx")),
+            "the closing boundary is still a word boundary"
+        );
     }
 
     #[test]

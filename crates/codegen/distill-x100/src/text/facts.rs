@@ -1150,14 +1150,14 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
         r"(?i)\b(?:may|might|could|perhaps|possibly|probably|likely|usually|typically|often|sometimes|generally|roughly|approximately|nearly|almost|appears?\s+to|seems?\s+to|tends?\s+to|in\s+most\s+cases|in\s+some\s+cases)\b",
     )
     .find_iter(&text)
-    .map(|m| m.as_str().to_lowercase())
+    .map(|m| one_line(&m.as_str().to_lowercase()))
     .collect();
     let conditions: Vec<String> = regex(
         &CONDITIONS,
         r"(?i)\b(?:unless|only\s+(?:if|when|after|before|once|while)|as\s+long\s+as|so\s+long\s+as|provided\s+that|otherwise|except\s+(?:when|if))\b",
     )
     .find_iter(&text)
-    .map(|m| m.as_str().to_lowercase())
+    .map(|m| one_line(&m.as_str().to_lowercase()))
     .collect();
     Tone {
         absolutes,
@@ -2064,5 +2064,14 @@ mod tests {
     fn entities_accept_possessive_names_but_not_camel_case() {
         assert_eq!(entities_of("I met Alice's car today."), ["Alice"]);
         assert!(entities_of("I like JavaScript a lot.").is_empty());
+    }
+
+    #[test]
+    fn tone_collapses_whitespace_inside_hedges_and_conditions() {
+        assert_eq!(tone_of("It seems\nto work.").hedge_words, ["seems to"]);
+        assert_eq!(
+            tone_of("Only\nif you try.").conditions,
+            ["only if"]
+        );
     }
 }

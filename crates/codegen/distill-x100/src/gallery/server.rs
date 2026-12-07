@@ -1190,19 +1190,27 @@ pub fn shutdown(global: &Path, server: &mut RunningServer) {
     server.close();
 }
 
-/// Runs until SIGINT or SIGTERM, then shuts the server down. `signals::on_interrupt`
-/// cannot be used here because it exits with 128 plus the signal, and upstream
-/// exits with 0.
+/// Runs until SIGINT or SIGTERM, then shuts the server down and exits 0, as
+/// upstream's `shutdown` does. The cleanup goes through `signals::on_interrupt`
+/// so the signal handler runs it before exiting; quitting must not leave the
+/// prototypes this page started running.
 pub fn wait_for_shutdown(global: &Path, server: &mut RunningServer) {
-    use signal_hook::consts::{SIGINT, SIGTERM};
-    let interrupted = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM] {
-        let _ = signal_hook::flag::register(signal, Arc::clone(&interrupted));
+    let _exit = crate::signals::interrupt_exits_with(0);
+    let global = global.to_path_buf();
+    let controller = Arc::clone(&server.controller);
+    let stopped = Arc::clone(&server.shutdown);
+    let _cleanup = crate::signals::on_interrupt(move || stop_now(&global, &controller, &stopped));
+    loop {
+        sleep(60_000);
     }
-    while !interrupted.load(Ordering::SeqCst) {
-        sleep(100);
-    }
-    shutdown(global, server);
+}
+
+/// Ends the prototypes and removes the record. The signal handler exits the
+/// process right after, so it does not wait for the accept thread.
+fn stop_now(global: &Path, controller: &Controller, stopped: &AtomicBool) {
+    let _ = fs::remove_file(info_file(global));
+    controller.stop_all();
+    stopped.store(true, Ordering::SeqCst);
 }
 
 /// `{pid, port, url, build, startedAt}` in `~/.100x/morning/server.json`.
@@ -1543,6 +1551,18 @@ mod tests {
         shutdown(temp.path(), &mut server);
         assert!(!info.exists());
         assert!(!still_answers(port, &token));
+    }
+
+    #[test]
+    fn the_signal_cleanup_stops_the_server_and_removes_the_record() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let server = server(temp.path());
+        let info = info_file(temp.path());
+        fs::create_dir_all(info.parent().expect("morning folder")).expect("folder");
+        fs::write(&info, info_record(server.port, &server.url).to_string()).expect("record");
+        stop_now(temp.path(), &server.controller, &server.shutdown);
+        assert!(!info.exists());
+        assert!(server.shutdown.load(Ordering::SeqCst));
     }
 
     #[cfg(unix)]

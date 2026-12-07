@@ -33,9 +33,11 @@ thread_local! {
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static INSTALL: Once = Once::new();
-/// The exit code a running command asked for on SIGINT or SIGTERM, or 0 for
-/// the shell convention (128 plus the signal number).
-static INTERRUPT_EXIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// No command asked for an exit code, so the shell convention (128 plus the
+/// signal number) applies. A command can ask for 0, as `morning --serve` does.
+const NO_EXIT_CODE: i32 = i32::MIN;
+static INTERRUPT_EXIT: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(NO_EXIT_CODE);
 
 fn register(id: u64, cleanup: Cleanup) {
     #[cfg(not(test))]
@@ -93,7 +95,7 @@ pub struct ExitGuard;
 
 impl Drop for ExitGuard {
     fn drop(&mut self) {
-        INTERRUPT_EXIT.store(0, Ordering::Relaxed);
+        INTERRUPT_EXIT.store(NO_EXIT_CODE, Ordering::Relaxed);
     }
 }
 
@@ -104,7 +106,7 @@ pub fn interrupt_exits_with(code: i32) -> ExitGuard {
 
 fn interrupt_code() -> Option<i32> {
     match INTERRUPT_EXIT.load(Ordering::Relaxed) {
-        0 => None,
+        NO_EXIT_CODE => None,
         code => Some(code),
     }
 }
@@ -181,6 +183,16 @@ mod tests {
         assert_eq!(interrupt_code(), None);
         let guard = interrupt_exits_with(130);
         assert_eq!(interrupt_code(), Some(130));
+        drop(guard);
+        assert_eq!(interrupt_code(), None);
+    }
+
+    #[test]
+    fn a_command_can_ask_for_exit_zero() {
+        let _serial = serial();
+        assert_eq!(interrupt_code(), None);
+        let guard = interrupt_exits_with(0);
+        assert_eq!(interrupt_code(), Some(0));
         drop(guard);
         assert_eq!(interrupt_code(), None);
     }

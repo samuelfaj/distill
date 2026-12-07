@@ -43,10 +43,9 @@ pub fn engine_version(text: &str) -> Option<u32> {
 fn scripts_of(root: &Path, command: &str) -> Vec<String> {
     let mut out = Vec::new();
     for word in command.split_whitespace() {
-        let name = word
-            .trim_matches(['\'', '"'])
-            .strip_prefix("./")
-            .unwrap_or(word.trim_matches(['\'', '"']));
+        let unquoted = word.strip_prefix(['\'', '"']).unwrap_or(word);
+        let unquoted = unquoted.strip_suffix(['\'', '"']).unwrap_or(unquoted);
+        let name = unquoted.strip_prefix("./").unwrap_or(unquoted);
         if !SCRIPT.is_match(name)
             || name.starts_with('-')
             || name.contains(['$', '*', '?', '<', '>', '|', ';', '&'])
@@ -412,6 +411,22 @@ mod tests {
         let found = drift(root, &rows);
         assert_eq!(found.older.len(), 1, "{found:?}");
         assert_eq!(found.older[0].version, 1);
+    }
+
+    #[test]
+    fn a_command_word_loses_one_quote_pair_as_upstream_does() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("verify")).expect("verify");
+        fs::write(root.join("verify/old.check.mjs"), "// ---- ENGINE.\n").expect("old");
+        assert_eq!(
+            scripts_of(root, "node 'verify/old.check.mjs'"),
+            vec!["verify/old.check.mjs".to_owned()]
+        );
+        assert!(
+            scripts_of(root, r#"sh -c "node 'verify/old.check.mjs'""#).is_empty(),
+            "one quote pair is removed, not every quote"
+        );
     }
 
     #[test]

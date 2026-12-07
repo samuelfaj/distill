@@ -35,8 +35,8 @@ pub fn run(ctx: &mut Ctx<'_>, root: &Path, argv: &[String]) -> CmdResult {
         ],
         true,
     )?;
-    let rows = verify::read_ledger(root);
-    let rest: Vec<String> = parsed.positionals.iter().skip(1).cloned().collect();
+    let rows = verify::read_ledger_checked(root)?;
+    let rest: Vec<String> = parsed.positionals.clone();
     if parsed.flag("all") {
         return all::run(ctx, root, &rows, &parsed, &rest);
     }

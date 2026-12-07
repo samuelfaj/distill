@@ -14,8 +14,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -71,8 +71,11 @@ pub(crate) static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static FAIL_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^FAIL\s+\S").unwrap());
-static BOUNDED_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^BOUNDED\b").unwrap());
+// JavaScript's `^` in multiline mode also follows a lone `\r`, U+2028 and U+2029.
+static FAIL_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])FAIL\s+\S").unwrap());
+static BOUNDED_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])BOUNDED\b").unwrap());
 static WAIVED_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[^a-z0-9]+").unwrap());
 static TRAILING_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d+$").unwrap());
 
@@ -220,16 +223,76 @@ fn short(hash: &str) -> String {
     hash.chars().take(16).collect()
 }
 
+/// `path.relative` as Node writes it: a path outside the project is named with
+/// `..`, and a path inside it is relative. A lexically different root (another
+/// drive) keeps the absolute path, as Node does.
 fn relative(root: &Path, file: &Path) -> String {
-    crate::paths::relative(root, file)
+    let root = normalize(root);
+    let file = normalize(file);
+    let root_parts: Vec<Component> = root.components().collect();
+    let file_parts: Vec<Component> = file.components().collect();
+    if root_parts.first() != file_parts.first() {
+        return file.to_string_lossy().replace('\\', "/");
+    }
+    let common = root_parts
+        .iter()
+        .zip(&file_parts)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut parts: Vec<String> = Vec::new();
+    for _ in common..root_parts.len() {
+        parts.push("..".to_owned());
+    }
+    for part in &file_parts[common..] {
+        parts.push(part.as_os_str().to_string_lossy().into_owned());
+    }
+    parts.join("/")
+}
+
+fn parse_rows(text: &str, columns: &[&str]) -> Vec<Row> {
+    text.split('\n')
+        .filter(|line| !line.is_empty())
+        .skip(1)
+        .map(|line| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            columns
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    (
+                        (*name).to_owned(),
+                        cells.get(index).copied().unwrap_or("").to_owned(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A tab file's rows, decoded the way upstream `readFileSync(file, 'utf8')`
+/// does: invalid bytes become U+FFFD instead of emptying the file. A file that
+/// exists but cannot be read is an error; a missing one has no rows.
+fn read_rows(path: &Path, columns: &[&str]) -> Result<Vec<Row>, Fail> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(parse_rows(&String::from_utf8_lossy(&bytes), columns)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(Fail::new(format!(
+            "{} could not be read: {error}",
+            path.display()
+        ))),
+    }
+}
+
+pub(crate) fn read_ledger_checked(root: &Path) -> Result<Vec<Row>, Fail> {
+    read_rows(&ledger_file(root), LEDGER_COLUMNS)
 }
 
 pub fn read_ledger(root: &Path) -> Vec<Row> {
-    tsv::read(&ledger_file(root), LEDGER_COLUMNS)
+    read_ledger_checked(root).unwrap_or_default()
 }
 
 pub fn read_history(root: &Path) -> Vec<Row> {
-    tsv::read(&history_file(root), HISTORY_COLUMNS)
+    read_rows(&history_file(root), HISTORY_COLUMNS).unwrap_or_default()
 }
 
 pub fn write_ledger(root: &Path, rows: &[Row]) -> std::io::Result<()> {
@@ -255,10 +318,16 @@ pub fn split_covers(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// `path.join(root, entry)` as Node writes it: a leading slash does not
+/// replace the project, it names a path inside it.
+pub(crate) fn inside(root: &Path, entry: &str) -> PathBuf {
+    root.join(entry.trim_start_matches(['/', '\\']))
+}
+
 /// Walks `entry` below `root`, pushing each file's relative path. A link is not
 /// followed; it only counts as present when its target exists.
 pub(crate) fn walk(root: &Path, entry: &str, out: &mut Vec<String>) -> bool {
-    let full = root.join(entry);
+    let full = inside(root, entry);
     let Ok(stat) = fs::symlink_metadata(&full) else {
         return false;
     };
@@ -315,7 +384,7 @@ fn covers_hash(root: &Path, covers: &[String]) -> Covers {
     for file in unique {
         hasher.update(file.as_bytes());
         hasher.update([0]);
-        let bytes = fs::read(root.join(file)).unwrap_or_default();
+        let bytes = fs::read(inside(root, file)).unwrap_or_default();
         hasher.update(&bytes);
         hasher.update([0]);
     }
@@ -539,7 +608,7 @@ fn check_row(root: &Path, row: &Row) -> Vec<String> {
     }
     let gone: Vec<&String> = covers
         .iter()
-        .filter(|entry| !root.join(entry.as_str()).exists())
+        .filter(|entry| !inside(root, entry).exists())
         .collect();
     if !gone.is_empty() {
         let names: Vec<&str> = gone.iter().map(|entry| entry.as_str()).collect();
@@ -562,7 +631,7 @@ fn join_errors(errors: Vec<String>) -> Fail {
 }
 
 pub fn add_row(root: &Path, fields: NewRow<'_>, now: DateTime<Utc>) -> Result<Row, Fail> {
-    let rows = read_ledger(root);
+    let rows = read_ledger_checked(root)?;
     let mut row = Row::new();
     let property = fields.property.unwrap_or_default().trim();
     let covers = split_covers(fields.covers.unwrap_or_default()).join(",");
@@ -618,7 +687,7 @@ pub fn waive(
     why: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<String>, Fail> {
-    let mut rows = read_ledger(root);
+    let mut rows = read_ledger_checked(root)?;
     let reason = why.trim();
     if reason.chars().count() < 12 {
         return Err(join_errors(vec![
@@ -708,76 +777,163 @@ pub fn verdict_of(
     Verdict { ok, note }
 }
 
+/// What one command run found, from `run_row` or a mutant's check (upstream
+/// `spawnSync` in `runRow` and `runCommand` in `lib/mutate.mjs`).
+pub(crate) struct Ran {
+    pub(crate) status: Option<i32>,
+    pub(crate) timed_out: bool,
+    pub(crate) output: String,
+    pub(crate) seconds: f64,
+}
+
+const OUTPUT_CAP: usize = 8_000_000;
+const OUTPUT_KEEP: usize = 4_000_000;
+
+fn take_output(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
+    if let Ok(mut bytes) = shared.lock() {
+        bytes.extend_from_slice(chunk);
+        if bytes.len() > OUTPUT_CAP {
+            let cut = bytes.len() - OUTPUT_KEEP;
+            bytes.drain(..cut);
+        }
+    }
+}
+
+fn read_pipe(mut stream: impl Read, shared: Arc<Mutex<Vec<u8>>>) {
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => take_output(&shared, &buffer[..count]),
+        }
+    }
+}
+
 #[allow(
     clippy::disallowed_methods,
-    reason = "the child is waited on, or killed on timeout, before the function returns"
+    reason = "the child and its process group are waited on, or killed on timeout, before the function returns"
 )]
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Runs `command` with the shell in `cwd`, in its own process group. The
+/// deadline covers the pipes too: a background process that keeps stdout open
+/// is killed with the group, and the run counts as a timeout (upstream
+/// `runCommand`).
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child and its process group are waited on, or killed on timeout, before the function returns"
+)]
+pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Result<Ran, Fail> {
+    let started = Instant::now();
+    let mut process = if cfg!(windows) {
+        let mut process = Command::new("cmd");
+        process.arg("/d").arg("/s").arg("/c").arg(command);
+        process
+    } else {
+        let mut process = Command::new("sh");
+        process.arg("-c").arg(command);
+        process
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        process.process_group(0);
+    }
+    let mut child = process
+        .current_dir(cwd)
+        .env_remove("NODE_TEST_CONTEXT")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pid = child.id();
+    let guard = crate::signals::on_interrupt(move || kill_group(pid));
+    let shared = Arc::new(Mutex::new(Vec::new()));
+    let out_reader = child.stdout.take().map(|stream| {
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || read_pipe(stream, shared))
+    });
+    let err_reader = child.stderr.take().map(|stream| {
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || read_pipe(stream, shared))
+    });
+    let pipes_done = || {
+        out_reader
+            .as_ref()
+            .is_none_or(|reader| reader.is_finished())
+            && err_reader
+                .as_ref()
+                .is_none_or(|reader| reader.is_finished())
+    };
+    let mut timed_out = false;
+    let status = loop {
+        let exited = child.try_wait()?;
+        if exited.is_some() && pipes_done() {
+            break exited;
+        }
+        if started.elapsed() >= timeout {
+            kill_group(pid);
+            let _ = child.kill();
+            let status = child.wait().ok();
+            timed_out = true;
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    for reader in [out_reader, err_reader].into_iter().flatten() {
+        let _ = reader.join();
+    }
+    drop(guard);
+    let bytes = shared.lock().map(|bytes| bytes.clone()).unwrap_or_default();
+    Ok(Ran {
+        status: status.and_then(|status| status.code()),
+        timed_out,
+        output: String::from_utf8_lossy(&bytes).into_owned(),
+        seconds: started.elapsed().as_secs_f64(),
+    })
+}
+
 pub fn run_row(
     root: &Path,
     row: &mut Row,
     timeout: Duration,
     now: DateTime<Utc>,
 ) -> Result<RunResult, Fail> {
-    let started = std::time::Instant::now();
     let command = cell(row, "command").to_owned();
-    let mut process = if cfg!(windows) {
-        let mut process = Command::new("cmd");
-        process.arg("/C").arg(&command);
-        process
-    } else {
-        let mut process = Command::new("sh");
-        process.arg("-c").arg(&command);
-        process
-    };
-    let mut child = process
-        .current_dir(root)
-        .env_remove("NODE_TEST_CONTEXT")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stdout {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stderr {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) => break Some(status),
-            None => {
-                if started.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    timed_out = true;
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    };
-    let mut output = String::from_utf8_lossy(&out_reader.join().unwrap_or_default()).into_owned();
-    output.push_str(&String::from_utf8_lossy(
-        &err_reader.join().unwrap_or_default(),
-    ));
+    if command.trim().is_empty() {
+        let id = cell(row, "id").to_owned();
+        return Err(Fail::new(format!(
+            "the command for {id} is blank, so there is nothing to run. Set one with 100x verify amend {id} --command \"<cmd>\""
+        )));
+    }
+    let ran = run_command(root, &command, timeout)?;
     let verdict = verdict_of(
         row,
-        status.and_then(|status| status.code()),
-        timed_out,
+        ran.status,
+        ran.timed_out,
         timeout.as_secs_f64(),
-        &output,
+        &ran.output,
     );
-    let elapsed = (started.elapsed().as_millis() as f64 / 100.0).round() / 10.0;
+    let elapsed = (ran.seconds * 10.0).round() / 10.0;
     row.insert(
         "status".to_owned(),
         if verdict.ok { "holds" } else { "broken" }.to_owned(),
@@ -803,7 +959,7 @@ pub fn run_row(
     Ok(RunResult {
         ok: verdict.ok,
         note: verdict.note,
-        output,
+        output: ran.output,
     })
 }
 
@@ -911,7 +1067,7 @@ pub fn retire_row(root: &Path, id: &str, why: &str, now: DateTime<Utc>) -> Resul
             "--why must say why this property no longer applies".to_owned(),
         ]));
     }
-    let rows = read_ledger(root);
+    let rows = read_ledger_checked(root)?;
     let keep: Vec<Row> = rows
         .iter()
         .filter(|row| cell(row, "id") != id)
@@ -1278,6 +1434,42 @@ fn history_line(row: &Row) -> String {
     )
 }
 
+/// `verify` parses `--root`, `--base` and `--why` for every subcommand
+/// (upstream parses them all in one `parseArgs` call), so `mutate` accepts them
+/// too even though it uses only the root.
+fn without_verify_options(args: &[String]) -> Vec<String> {
+    const VALUES: &[&str] = &[
+        "file", "lines", "max", "seed", "jobs", "timeout", "edits", "min",
+    ];
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        index += 1;
+        if let Some(body) = arg.strip_prefix("--") {
+            let (name, inline) = match body.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (body, None),
+            };
+            if matches!(name, "root" | "base" | "why") {
+                if inline.is_none() {
+                    index += 1;
+                }
+                continue;
+            }
+            if inline.is_none() && VALUES.contains(&name) {
+                kept.push(arg.clone());
+                if let Some(value) = args.get(index) {
+                    kept.push(value.clone());
+                    index += 1;
+                }
+                continue;
+            }
+        }
+        kept.push(arg.clone());
+    }
+    kept
+}
+
 pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let parsed = crate::args::parse(
         argv,
@@ -1335,10 +1527,10 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             .iter()
             .position(|arg| arg == "mutate")
             .map_or(&[][..], |index| &argv[index + 1..]);
-        return mutate::run(ctx, &root, after);
+        return mutate::run(ctx, &root, &without_verify_options(after));
     }
     let now = Utc::now();
-    let mut rows = read_ledger(&root);
+    let mut rows = read_ledger_checked(&root)?;
 
     match sub {
         Some("add") => {
@@ -1401,7 +1593,12 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             let mut failed = 0;
             for &index in &list {
                 ctx.say(format!("$ {}", cell(&rows[index], "command")));
-                let result = run_row(&root, &mut rows[index], Duration::from_secs(600), now)?;
+                let result = run_row(
+                    &root,
+                    &mut rows[index],
+                    Duration::from_secs(600),
+                    Utc::now(),
+                )?;
                 ctx.say(format!(
                     "{}  {}. {}, {}, {}",
                     if result.ok { "pass" } else { "FAIL" },
@@ -1478,7 +1675,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         }
         Some("history") => {
             let filter = rest.first().copied();
-            let history = read_history(&root);
+            let history = read_rows(&history_file(&root), HISTORY_COLUMNS)?;
             let list: Vec<&Row> = history
                 .iter()
                 .filter(|row| filter.is_none() || Some(cell(row, "id")) == filter)
@@ -1738,6 +1935,14 @@ mod tests {
         assert_eq!(
             verdict_of(&exhaustive, Some(2), false, 0.0, "").note,
             "exit 2"
+        );
+        assert_eq!(
+            verdict_of(&exhaustive, Some(0), false, 0.0, "ok\rFAIL  a. no\n").note,
+            "exit 0 but the output has a FAIL line"
+        );
+        assert_eq!(
+            verdict_of(&exhaustive, Some(0), false, 0.0, "ok\u{2028}FAIL  a. no\n").note,
+            "exit 0 but the output has a FAIL line"
         );
         assert_eq!(
             verdict_of(&exhaustive, None, true, 12.6, "").note,
@@ -2043,5 +2248,181 @@ mod tests {
         let (code, out, _) = crate::cli::tests::run_in(root, &global, &["verify", "history"]);
         assert_eq!(code, 0);
         assert!(out.contains("waive"));
+    }
+
+    #[test]
+    fn a_command_that_reads_stdin_gets_an_empty_one() {
+        let ran = run_command(&std::env::temp_dir(), "cat", Duration::from_secs(5)).expect("runs");
+        assert!(!ran.timed_out);
+        assert_eq!(ran.status, Some(0));
+        assert_eq!(ran.output, "");
+        assert!(ran.seconds < 3.0, "cat ran for {} s", ran.seconds);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_process_that_holds_stdout_is_killed_at_the_deadline() {
+        let ran = run_command(
+            &std::env::temp_dir(),
+            "sleep 30 & echo $!",
+            Duration::from_millis(300),
+        )
+        .expect("runs");
+        assert!(ran.timed_out);
+        assert!(ran.seconds < 5.0, "the run took {} s", ran.seconds);
+        let pid: u32 = ran.output.trim().parse().expect("a pid");
+        let mut gone = false;
+        for _ in 0..100 {
+            let status = Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("kill -0");
+            if !status.success() {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone, "sleep {pid} still runs after the deadline");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdout_and_stderr_arrive_in_one_buffer_in_arrival_order() {
+        let ran = run_command(
+            &std::env::temp_dir(),
+            "printf a; sleep 0.1; printf b >&2; sleep 0.1; printf c",
+            Duration::from_secs(5),
+        )
+        .expect("runs");
+        assert_eq!(ran.output, "abc");
+    }
+
+    #[test]
+    fn a_leading_slash_in_covers_names_a_path_inside_the_project() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        write(&root.join("src/a.mjs"), "export const a = 1;\n");
+        let found = covers_hash(root, &["/src/a.mjs".to_owned()]);
+        assert!(found.missing.is_empty());
+        assert_eq!(found.files, 1);
+    }
+
+    #[test]
+    fn a_path_outside_the_project_is_named_with_dot_dot() {
+        assert_eq!(
+            relative(
+                Path::new("/tmp/study/proj"),
+                Path::new("/tmp/study/other/a.mjs")
+            ),
+            "../other/a.mjs"
+        );
+        assert_eq!(
+            relative(
+                Path::new("/tmp/study/proj"),
+                Path::new("/tmp/study/proj/src/a.mjs")
+            ),
+            "src/a.mjs"
+        );
+    }
+
+    #[test]
+    fn a_ledger_that_is_not_utf8_keeps_its_rows_and_an_unreadable_one_fails() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let mut bytes = LEDGER_COLUMNS.join("\t").into_bytes();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"waived-x\twaived\tlayout \xFF only\n");
+        fs::create_dir_all(ledger_dir(root)).expect("ledger dir");
+        fs::write(ledger_file(root), bytes).expect("ledger");
+        let rows = read_ledger(root);
+        assert_eq!(rows.len(), 1);
+        assert!(cell(&rows[0], "property").contains('\u{FFFD}'));
+        assert_eq!(read_ledger_checked(root).expect("lossy read").len(), 1);
+
+        fs::remove_file(ledger_file(root)).expect("remove");
+        fs::create_dir(ledger_file(root)).expect("a ledger that cannot be read");
+        assert!(read_ledger_checked(root).is_err());
+    }
+
+    #[test]
+    fn a_blank_command_is_refused_before_it_runs() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut value = row(&[
+            ("id", "blank"),
+            ("kind", "state"),
+            ("command", "   "),
+            ("level", "sampled"),
+        ]);
+        let error = run_row(temp.path(), &mut value, Duration::from_secs(1), Utc::now())
+            .expect_err("blank command");
+        assert!(error.message.starts_with("the command for blank is blank"));
+        assert_eq!(cell(&value, "status"), "");
+    }
+
+    #[test]
+    fn verify_options_are_not_passed_to_mutate() {
+        let args: Vec<String> = [
+            "order",
+            "--root",
+            "/tmp/x",
+            "--base",
+            "main",
+            "--why=because",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+        assert_eq!(without_verify_options(&args), vec!["order".to_owned()]);
+        let args: Vec<String> = ["order", "--file", "--root", "--base", "main"]
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect();
+        assert_eq!(
+            without_verify_options(&args),
+            vec!["order".to_owned(), "--file".to_owned(), "--root".to_owned()]
+        );
+    }
+
+    #[test]
+    fn mutate_takes_root_and_refuses_all_with_a_property_id() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        write(&root.join("src/a.mjs"), "export const a = 1;\n");
+        let value = row(&[
+            ("id", "pay-rule"),
+            ("kind", "state"),
+            ("property", "an amount is positive"),
+            ("covers", "./src/a.mjs"),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        write_ledger(root, &[value]).expect("ledger");
+
+        let (_, _, err) =
+            crate::cli::tests::run_in(root, &global, &["verify", "mutate", "pay-rule", "--all"]);
+        assert!(
+            err.contains("--all measures every property as the ledger covers it"),
+            "{err}"
+        );
+
+        fs::remove_file(root.join("src/a.mjs")).expect("remove");
+        let (_, _, err) = crate::cli::tests::run_in(
+            root,
+            &global,
+            &[
+                "verify",
+                "mutate",
+                "pay-rule",
+                "--root",
+                root.to_str().unwrap(),
+            ],
+        );
+        assert!(!err.contains("Unknown option '--root'"), "{err}");
     }
 }

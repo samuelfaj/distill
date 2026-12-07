@@ -84,6 +84,15 @@ struct Seen {
 
 /// The check files of the ledger with an engine older than the shipped one:
 /// the files a property covers, and the script its command runs.
+/// `String.localeCompare`, as close as the standard library gets without ICU:
+/// letters compare without case, and a lower-case letter sorts before the
+/// upper-case one it equals.
+fn locale_name_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    left.to_lowercase()
+        .cmp(&right.to_lowercase())
+        .then_with(|| right.cmp(left))
+}
+
 pub fn drift(root: &Path, rows: &[Row]) -> Drift {
     let Some(shipped) = shipped_engine_file().and_then(engine_version) else {
         return Drift::default();
@@ -132,7 +141,7 @@ pub fn drift(root: &Path, rows: &[Row]) -> Drift {
             })
         })
         .collect();
-    older.sort_by(|a, b| a.file.cmp(&b.file));
+    older.sort_by(|a, b| locale_name_cmp(&a.file, &b.file));
     Drift {
         shipped: Some(shipped),
         older,
@@ -329,5 +338,25 @@ mod tests {
         let seven = drift_note(&drift).expect("note");
         assert!(seven.contains("  and 1 more"));
         assert!(!seven.contains("verify/f6.mjs"));
+    }
+
+    #[test]
+    fn names_sort_as_locale_compare_does() {
+        let mut names = vec![
+            "scripts/B.mjs",
+            "scripts/a.mjs",
+            "scripts/A.mjs",
+            "scripts/c.mjs",
+        ];
+        names.sort_by(|left, right| locale_name_cmp(left, right));
+        assert_eq!(
+            names,
+            vec![
+                "scripts/a.mjs",
+                "scripts/A.mjs",
+                "scripts/B.mjs",
+                "scripts/c.mjs"
+            ]
+        );
     }
 }

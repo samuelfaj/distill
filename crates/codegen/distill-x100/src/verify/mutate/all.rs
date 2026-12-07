@@ -420,7 +420,6 @@ pub fn run(
     };
     let mut written = Vec::new();
     let mut kept = Vec::new();
-    let now = Utc::now();
     for (index, group) in groups.iter().enumerate() {
         if !quiet {
             ctx.warn(format!(
@@ -448,6 +447,7 @@ pub fn run(
         )?;
         if result.errors.is_empty() {
             let first = cell(&group[0], "id").to_owned();
+            let now = Utc::now();
             for (index, row) in group.iter().enumerate() {
                 let shared = (index != 0).then_some(first.as_str());
                 let saved = super::measure::record(

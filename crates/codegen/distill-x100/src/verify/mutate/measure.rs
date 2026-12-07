@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 use super::plan::{self, BIGGEST_FILE, TIMEOUT_MOST};
 use super::tokenizer::{Site, apply, sample, say};
 use crate::tsv::Row;
+use crate::verify::run_command;
 use crate::{Ctx, Fail};
 
 const OUTPUT_KEPT: usize = 20 * 1024;
@@ -206,113 +207,10 @@ pub struct MeasureOptions {
     pub quiet: bool,
 }
 
-#[derive(Debug)]
-struct Ran {
-    status: Option<i32>,
-    timed_out: bool,
-    output: String,
-    seconds: f64,
-}
-
-fn cap_output(output: &mut String) {
-    if output.len() > 8_000_000 {
-        let mut cut = output.len() - 4_000_000;
-        while cut < output.len() && !output.is_char_boundary(cut) {
-            cut += 1;
-        }
-        *output = output[cut..].to_owned();
-    }
-}
-
-#[allow(
-    clippy::disallowed_methods,
-    reason = "each mutant child is waited on or killed on timeout before the function returns"
-)]
-fn run_command(cwd: &Path, command: &str, timeout_ms: u64) -> Result<Ran, Fail> {
-    let started = Instant::now();
-    let mut process = if cfg!(windows) {
-        let mut process = Command::new("cmd");
-        process.arg("/C").arg(command);
-        process
-    } else {
-        let mut process = Command::new("sh");
-        process.arg("-c").arg(command);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            process.process_group(0);
-        }
-        process
-    };
-    let mut child = process
-        .current_dir(cwd)
-        .env_remove("NODE_TEST_CONTEXT")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stdout {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stderr {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) => break Some(status),
-            None => {
-                if started.elapsed() >= Duration::from_millis(timeout_ms) {
-                    let pid = child.id();
-                    #[cfg(unix)]
-                    {
-                        let _ = Command::new("kill")
-                            .args(["-KILL", &format!("-{pid}")])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
-                    #[cfg(windows)]
-                    {
-                        let _ = Command::new("taskkill")
-                            .args(["/pid", &pid.to_string(), "/T", "/F"])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    timed_out = true;
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    };
-    let mut output = String::from_utf8_lossy(&out_reader.join().unwrap_or_default()).into_owned();
-    cap_output(&mut output);
-    output.push_str(&String::from_utf8_lossy(
-        &err_reader.join().unwrap_or_default(),
-    ));
-    cap_output(&mut output);
-    Ok(Ran {
-        status: status.and_then(|status| status.code()),
-        timed_out,
-        output,
-        seconds: started.elapsed().as_millis() as f64 / 1000.0,
-    })
+/// A covered file as upstream reads it: invalid bytes become U+FFFD instead of
+/// stopping the run.
+fn read_source(path: &Path) -> std::io::Result<String> {
+    fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn syntax_problem(file: &Path) -> Option<String> {
@@ -518,7 +416,14 @@ fn make_temp(prefix: &str) -> std::io::Result<PathBuf> {
         let name = format!("{prefix}{:x}{:x}{n:x}", std::process::id(), stamp);
         let path = base.join(name);
         match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+                }
+                return Ok(path);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
@@ -687,7 +592,7 @@ pub fn measure(
             if fs::metadata(&full).map_or(true, |meta| meta.len() > BIGGEST_FILE) {
                 continue;
             }
-            let source = fs::read_to_string(&full)?;
+            let source = read_source(&full)?;
             all.extend(super::tokenizer::sites_of(
                 &source,
                 super::tokenizer::Region { file, from, to },
@@ -715,12 +620,18 @@ pub fn measure(
     let sources: HashMap<String, String> = targets
         .iter()
         .map(|file| {
-            let source = fs::read_to_string(root.join(file)).unwrap_or_default();
+            let source = read_source(&root.join(file)).unwrap_or_default();
             (file.clone(), source)
         })
         .collect();
 
     let base = make_temp("verify-mutate-")?;
+    let _interrupt = crate::signals::on_interrupt({
+        let base = base.clone();
+        move || {
+            let _ = fs::remove_dir_all(&base);
+        }
+    });
     let mut cleanup = Cleanup {
         path: Some(base.clone()),
         keep: options.keep,
@@ -742,7 +653,11 @@ pub fn measure(
         ctx.say(format!("$ {command}"));
     }
     let baseline_timeout = options.timeout_sec.unwrap_or(TIMEOUT_MOST);
-    let first = run_command(&copies[0], &command, u64::from(baseline_timeout) * 1000)?;
+    let first = run_command(
+        &copies[0],
+        &command,
+        Duration::from_secs(u64::from(baseline_timeout)),
+    )?;
     let verdict = crate::verify::verdict_of(
         row,
         first.status,
@@ -790,7 +705,6 @@ pub fn measure(
         began: Instant::now(),
     }));
     let failure: Arc<Mutex<Option<Fail>>> = Arc::new(Mutex::new(None));
-    let progress_out: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let mut handles = Vec::new();
     for copy in copies {
         let queue = Arc::clone(&queue);
@@ -800,7 +714,6 @@ pub fn measure(
         let row = Arc::clone(&row);
         let progress = Arc::clone(&progress);
         let failure = Arc::clone(&failure);
-        let progress_out = Arc::clone(&progress_out);
         let command = command.clone();
         let root = root.to_path_buf();
         let quiet = options.quiet;
@@ -839,15 +752,14 @@ pub fn measure(
                             || now.duration_since(state.said) >= Duration::from_secs(5))
                     {
                         state.said = now;
-                        if let Ok(mut out) = progress_out.lock() {
-                            out.push(format!(
-                                "  {} of {} defects run, {} alive, {} s\n",
-                                state.done,
-                                state.of,
-                                state.alive,
-                                state.began.elapsed().as_secs()
-                            ));
-                        }
+                        let said = format!(
+                            "  {} of {} defects run, {} alive, {} s\n",
+                            state.done,
+                            state.of,
+                            state.alive,
+                            state.began.elapsed().as_secs_f64().round() as u64
+                        );
+                        let _ = std::io::stderr().write_all(said.as_bytes());
                     }
                 }
             }
@@ -855,11 +767,6 @@ pub fn measure(
     }
     for handle in handles {
         let _ = handle.join();
-    }
-    if let Ok(lines) = progress_out.lock() {
-        for line in lines.iter() {
-            let _ = ctx.err.write_all(line.as_bytes());
-        }
     }
     if let Ok(mut failure) = failure.lock()
         && let Some(error) = failure.take()
@@ -936,7 +843,7 @@ fn run_one(
             item.how = problem;
             return Ok(());
         }
-        let ran = run_command(copy, command, u64::from(limit_sec) * 1000)?;
+        let ran = run_command(copy, command, Duration::from_secs(u64::from(limit_sec)))?;
         let verdict = crate::verify::verdict_of(
             row,
             ran.status,
@@ -1456,6 +1363,25 @@ mod tests {
         );
         assert!(said.contains("\n\nverify/red/order.txt now holds the first defect caught."));
         assert!(!said.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn an_invalid_utf8_covered_file_is_read_lossily() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("a.mjs");
+        fs::write(&path, b"const a = 1; \xFF\n").expect("write");
+        let source = read_source(&path).expect("read");
+        assert!(source.contains('\u{FFFD}'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = make_temp("verify-test-").expect("temp");
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+        let _ = fs::remove_dir_all(&path);
+        assert_eq!(mode, 0o700);
     }
 
     #[test]

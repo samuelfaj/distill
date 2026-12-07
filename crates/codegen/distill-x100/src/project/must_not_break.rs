@@ -63,7 +63,8 @@ pub fn must_not_break_file(root: &Path, kind: &str) -> PathBuf {
 }
 
 fn output_text(root: &Path, kind: &str) -> Option<String> {
-    std::fs::read_to_string(must_not_break_file(root, kind)).ok()
+    let bytes = std::fs::read(must_not_break_file(root, kind)).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn field<'a>(check: &'a Value, name: &str) -> Option<&'a Value> {
@@ -675,5 +676,18 @@ mod tests {
             )),
             "screen sizes passed, game economy FAILED"
         );
+    }
+
+    #[test]
+    fn an_output_file_with_a_bad_byte_still_backs_the_check() {
+        let temp = project();
+        std::fs::create_dir_all(temp.path().join(".100x/must-not-break")).expect("folder");
+        let mut output = b"0 broken of 212 elements\n".to_vec();
+        output.push(0xff);
+        std::fs::write(temp.path().join(".100x/must-not-break/numbers.txt"), output)
+            .expect("output");
+        let run = json!({ "mustNotBreak": check("numbers", "pass", "0 broken of 212") });
+        let (errors, _) = check_must_not_break(temp.path(), temp.path(), Some(&run), 0);
+        assert!(errors.is_empty(), "{errors:#?}");
     }
 }

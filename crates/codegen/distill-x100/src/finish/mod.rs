@@ -58,14 +58,31 @@ fn now_iso(now: chrono::DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn hero_rel(run: &Value) -> String {
-    let extension = run
-        .get("hero")
-        .and_then(Value::as_str)
-        .and_then(|hero| Path::new(hero).extension())
-        .map(|extension| extension.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "png".to_owned());
-    format!(".100x/hero.{extension}")
+const WATCHDOG_RECORD: &str = "A watchdog record is in .100x/watchdog.json. Delete its scheduled task, then run `100x watchdog clear`.";
+
+fn watchdog_reminder(text: &str) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(watchdog) if !watchdog.is_null() => {
+            let task = watchdog
+                .get("scheduledTaskId")
+                .and_then(Value::as_str)
+                .filter(|task| !task.is_empty())
+                .map(|task| format!(" as {task}"))
+                .unwrap_or_default();
+            format!(
+                "A watchdog is armed{task}. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
+            )
+        }
+        _ => WATCHDOG_RECORD.to_owned(),
+    }
+}
+
+fn remove_finished_marker(marker: &Path) -> Result<(), Fail> {
+    match fs::remove_file(marker) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Closes the run: copies the hero, writes both reports, registers it, and writes the marker last.
@@ -90,7 +107,7 @@ pub fn finish_run(
     }
     let run = checked.run.clone().unwrap_or(Value::Null);
     let marker = state_file(root, &["finished.json"]);
-    let _ = fs::remove_file(&marker);
+    remove_finished_marker(&marker)?;
     if run
         .get("review")
         .and_then(|review| review.get("status"))
@@ -112,7 +129,7 @@ pub fn finish_run(
     let hero = run.get("hero").and_then(Value::as_str).unwrap_or("");
     let source = dunce::canonicalize(root.join(hero))
         .map_err(|error| Fail::new(format!("hero {hero} does not exist: {error}")))?;
-    let rel = hero_rel(&run);
+    let rel = checks::hero_rel(root, &run);
     let copy = root.join(&rel);
     let same = dunce::canonicalize(&copy).ok().as_deref() == Some(source.as_path());
     if !copy.exists() || !same {
@@ -144,28 +161,10 @@ pub fn finish_run(
     )?;
     let mut reminders = Vec::new();
     match fs::read_to_string(state_file(root, &["watchdog.json"])) {
-        Ok(text) => {
-            if let Ok(watchdog) = serde_json::from_str::<Value>(&text) {
-                let task = watchdog
-                    .get("scheduledTaskId")
-                    .and_then(Value::as_str)
-                    .filter(|task| !task.is_empty())
-                    .map(|task| format!(" as {task}"))
-                    .unwrap_or_default();
-                reminders.push(format!(
-                    "A watchdog is armed{task}. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
-                ));
-            } else {
-                reminders.push(
-                    "A watchdog record is in .100x/watchdog.json. Delete its scheduled task, then run `100x watchdog clear`."
-                        .to_owned(),
-                );
-            }
+        Ok(text) => reminders.push(watchdog_reminder(&text)),
+        Err(_) if state_file(root, &["watchdog.json"]).exists() => {
+            reminders.push(WATCHDOG_RECORD.to_owned())
         }
-        Err(_) if state_file(root, &["watchdog.json"]).exists() => reminders.push(
-            "A watchdog record is in .100x/watchdog.json. Delete its scheduled task, then run `100x watchdog clear`."
-                .to_owned(),
-        ),
         Err(_) => {}
     }
     Ok(Finished {
@@ -243,7 +242,7 @@ pub fn run_finish(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         let mut warnings = checked.warnings;
         if let Some(run) = &checked.run {
             warnings.extend(facts::padded_facts(run));
-            if run.get("lineup").is_none_or(|lineup| lineup.is_null()) {
+            if !checks::truthy(run.get("lineup")) {
                 warnings.push(
                     "no lineup is written, so the closing line names only what 100x recorded and no split. Say who worked, in your own words and only as far as you know it, with `100x run set lineup \"<the models and the rough split>\"`."
                         .to_owned(),
@@ -505,6 +504,110 @@ mod tests {
         let report = report::build_report(temp.path(), &temp.path().join("global"), &run);
         assert!(report.contains("Work: 2.3 h"), "{report}");
     }
+    #[test]
+    fn a_polish_count_written_as_3_0_is_a_whole_number() {
+        let temp = project(r#"{"title":"Glow","polishPasses":3.0}"#);
+        let checked = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())
+            .expect("checked");
+        assert!(
+            checked
+                .errors
+                .iter()
+                .any(|error| error.contains("run.json says 3 polish passes")),
+            "{:?}",
+            checked.errors
+        );
+        assert!(
+            checked
+                .errors
+                .iter()
+                .all(|error| !error.contains("must be a whole number")),
+            "{:?}",
+            checked.errors
+        );
+
+        let temp = project(r#"{"title":"Glow","mode":"mockup","polishPasses":3.0}"#);
+        let checked = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())
+            .expect("checked");
+        assert!(
+            checked
+                .errors
+                .iter()
+                .any(|error| error.contains("this run has polish passes (polishPasses 3)")),
+            "{:?}",
+            checked.errors
+        );
+    }
+
+    #[test]
+    fn the_report_shows_a_polish_count_written_as_3_0() {
+        let temp = project(r#"{"title":"Glow","polishPasses":3.0}"#);
+        let report = report::build_report(
+            temp.path(),
+            &temp.path().join("global"),
+            &json!({ "title": "Glow", "polishPasses": 3.0 }),
+        );
+        assert!(report.contains("Polish passes: 3"), "{report}");
+        assert!(!report.contains("Polish passes: 0"), "{report}");
+    }
+
+    #[test]
+    fn a_null_watchdog_record_is_not_called_armed() {
+        assert_eq!(watchdog_reminder("null"), WATCHDOG_RECORD);
+        assert_eq!(watchdog_reminder("{broken"), WATCHDOG_RECORD);
+        assert_eq!(
+            watchdog_reminder(r#"{"scheduledTaskId":"task-1"}"#),
+            "A watchdog is armed as task-1. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
+        );
+    }
+
+    #[test]
+    fn an_empty_lineup_warns_like_a_missing_one() {
+        let temp = project(r#"{"title":"Glow","lineup":""}"#);
+        let (_, out, _) = crate::cli::tests::run_in(
+            temp.path(),
+            &temp.path().join("global"),
+            &["finish", "--check"],
+        );
+        assert!(out.contains("no lineup is written"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_hero_extension_comes_from_the_file_not_the_name_typed() {
+        let temp = project(r#"{"title":"Glow","hero":"shot.img"}"#);
+        fs::write(temp.path().join("a.png"), "png").expect("hero");
+        std::os::unix::fs::symlink("a.png", temp.path().join("shot.img")).expect("symlink");
+        let run = json!({ "title": "Glow", "hero": "shot.img" });
+        let entry = checks::entry_for(temp.path(), &temp.path().join("global"), &run, Utc::now());
+        assert_eq!(entry["heroRel"], ".100x/hero.png");
+        assert_eq!(checks::hero_rel(temp.path(), &run), ".100x/hero.png");
+    }
+
+    #[test]
+    fn an_unremovable_finished_marker_stops_the_finish() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let marker = temp.path().join("finished.json");
+        remove_finished_marker(&marker).expect("a missing marker is fine");
+        fs::create_dir(&marker).expect("marker folder");
+        assert!(remove_finished_marker(&marker).is_err());
+    }
+
+    #[test]
+    fn an_existing_script_file_returns_before_the_package_json_check() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        fs::write(temp.path().join("index.ts"), "").expect("script");
+        fs::write(temp.path().join("server.js"), "").expect("script");
+        assert_eq!(
+            checks::run_cmd_problem(temp.path(), "bun run index.ts"),
+            None
+        );
+        assert_eq!(
+            checks::run_cmd_problem(temp.path(), "pnpm run server.js"),
+            None
+        );
+    }
+
     #[test]
     fn a_broken_config_is_reported_instead_of_read_as_empty() {
         let temp = project(r#"{"title":"Glow"}"#);

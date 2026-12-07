@@ -47,7 +47,21 @@ fn present(value: Option<&Value>) -> bool {
         .is_some_and(|text| !text.trim().is_empty())
 }
 
-fn truthy(value: Option<&Value>) -> bool {
+/// A whole number the way `Number.isInteger` reads JSON: `3` and `3.0` both count.
+pub(super) fn whole_number(value: &Value) -> Option<i64> {
+    let number = value.as_number()?;
+    if let Some(whole) = number.as_i64() {
+        return Some(whole);
+    }
+    let float = number.as_f64()?;
+    (float.is_finite()
+        && float.fract() == 0.0
+        && float >= i64::MIN as f64
+        && float <= i64::MAX as f64)
+        .then_some(float as i64)
+}
+
+pub(super) fn truthy(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
         Some(Value::Bool(flag)) => *flag,
@@ -353,7 +367,7 @@ const MOCKUP_SET_WITHIN: i64 = 20;
 
 fn check_mockup(root: &Path, run: &Value, passes: &[String]) -> Vec<String> {
     let mut errors = Vec::new();
-    let polish = run.get("polishPasses").and_then(Value::as_i64).unwrap_or(0);
+    let polish = run.get("polishPasses").and_then(whole_number).unwrap_or(0);
     if !passes.is_empty() || polish > 0 {
         errors.push(format!(
             "run.json says mode mockup, but this run has polish passes ({}). A mockup has none. A run that was polished is a normal run: take the flag off with `100x run unset mode`, and a judge looks at it",
@@ -424,11 +438,15 @@ fn is_here(root: &Path, file: &str) -> bool {
     file.contains(['$', '*', '`', ':', '~']) || root.join(file_part(file)).exists()
 }
 
-fn missing_file(root: &Path, file: &str, verb: &str) -> Option<String> {
+fn script_file() -> &'static Regex {
     static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\.(?:[cm]?js|jsx|tsx?|py|rb|php|sh|html?)$").expect("script file")
     });
-    if SCRIPT.is_match(file_part(file)) && !is_here(root, file) {
+    &SCRIPT
+}
+
+fn missing_file(root: &Path, file: &str, verb: &str) -> Option<String> {
+    if script_file().is_match(file_part(file)) && !is_here(root, file) {
         Some(format!(
             "{verb} {file}, and the project folder has no such file"
         ))
@@ -487,8 +505,8 @@ pub fn run_cmd_problem(root: &Path, command: &str) -> Option<String> {
             }
         };
         let script = script.filter(|script| !script.starts_with('-'))?;
-        if let Some(problem) = missing_file(root, script, "runs") {
-            return Some(problem);
+        if script_file().is_match(script) {
+            return missing_file(root, script, "runs");
         }
         let scripts = match scripts_of(root) {
             Ok(Some(scripts)) => scripts,
@@ -715,7 +733,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Result<Va
         &mut errors,
     );
     errors.extend(readable_facts(&run));
-    let polish_passes = run.get("polishPasses").and_then(Value::as_i64);
+    let polish_passes = run.get("polishPasses").and_then(whole_number);
     need(
         polish_passes.is_some_and(|passes| passes >= 0),
         "polishPasses must be a whole number",
@@ -1168,16 +1186,8 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
         "path".to_owned(),
         Value::String(root.to_string_lossy().into_owned()),
     );
-    let hero_rel = run
-        .get("hero")
-        .and_then(Value::as_str)
-        .and_then(|hero| Path::new(hero).extension())
-        .map(|ext| format!("hero.{}", ext.to_string_lossy()))
-        .unwrap_or_else(|| "hero.png".to_owned());
-    entry.insert(
-        "heroRel".to_owned(),
-        Value::String(format!(".100x/{hero_rel}")),
-    );
+    let hero_rel = hero_rel(root, run);
+    entry.insert("heroRel".to_owned(), Value::String(hero_rel));
     entry.insert("startedAt".to_owned(), Value::String(started));
     entry.insert(
         "finishedAt".to_owned(),
@@ -1284,6 +1294,21 @@ fn with_triage_counts(root: &Path, global: &Path, review: &Value) -> Value {
         map.insert("severities".to_owned(), Value::Object(summary.by_severity));
     }
     review
+}
+
+/// The file name the hero is copied to, from the extension of the file it really is.
+pub(super) fn hero_rel(root: &Path, run: &Value) -> String {
+    let extension = run
+        .get("hero")
+        .and_then(Value::as_str)
+        .and_then(|hero| dunce::canonicalize(root.join(hero)).ok())
+        .and_then(|source| {
+            source
+                .extension()
+                .map(|ext| ext.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "png".to_owned());
+    format!(".100x/hero.{extension}")
 }
 
 /// Fails only when the run cannot be read; the report itself says what is missing.

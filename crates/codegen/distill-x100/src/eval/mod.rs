@@ -5,6 +5,7 @@
 use crate::{CmdResult, Ctx, Fail};
 
 pub mod blind;
+pub mod pictures;
 pub mod plan;
 pub mod receipt;
 pub mod screen;

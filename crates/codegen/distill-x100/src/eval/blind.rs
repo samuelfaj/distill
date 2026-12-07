@@ -1631,6 +1631,81 @@ mod tests {
     }
 
     #[test]
+    fn mark_takes_a_receipt_copied_with_its_seal() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let dir = temp.path().join("run");
+        let briefs = [json!({ "id": "b-1", "title": "B", "text": "Make a clock." })];
+        init_bakeoff(
+            &dir,
+            &global,
+            InitOptions {
+                briefs: &briefs,
+                arms: vec!["skill-off".to_owned(), "skill-on".to_owned()],
+                seed: Some(1),
+                notes: &[],
+                minutes: 20,
+                pin: false,
+            },
+        )
+        .expect("init");
+        let source = global.join("receipts/a1.json");
+        write_json(
+            &source,
+            &json!({
+                "version": 1,
+                "requested": { "id": "asked", "params": [] },
+                "ran": { "id": "ran", "params": [{"id": "reasoning_effort", "value": "high"}] },
+                "runId": "r1",
+                "agentId": "a1"
+            }),
+        )
+        .expect("receipt");
+        crate::seal::seal_file(&global, &source).expect("seal");
+        let copy = dir.join("helper-receipts/b-1--skill-on.json");
+        fs::create_dir_all(copy.parent().expect("parent")).expect("copies");
+        fs::copy(&source, &copy).expect("copy");
+        fs::copy(
+            format!("{}.seal", source.display()),
+            format!("{}.seal", copy.display()),
+        )
+        .expect("seal copy");
+        let now = Utc::now();
+        mark_run(
+            &dir,
+            &global,
+            MarkOptions {
+                key: Some("b-1/skill-on"),
+                action: Some("start"),
+                model: None,
+                ran: None,
+                source: None,
+                tokens: None,
+                receipt: None,
+                now,
+            },
+        )
+        .expect("start");
+        let stopped = mark_run(
+            &dir,
+            &global,
+            MarkOptions {
+                key: Some("b-1/skill-on"),
+                action: Some("stop"),
+                model: None,
+                ran: None,
+                source: None,
+                tokens: None,
+                receipt: Some(&copy),
+                now,
+            },
+        )
+        .expect("a receipt copied with its seal is accepted");
+        assert_eq!(stopped["model"]["source"], "sdk");
+        assert!(dir.join("receipts/b-1__skill-on.json.seal").exists());
+    }
+
+    #[test]
     fn an_empty_note_writes_no_method_section() {
         let temp = tempfile::tempdir().expect("tempdir");
         let global = temp.path().join("global");

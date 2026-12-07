@@ -19,7 +19,7 @@ Replay a routing result from one saved file, in under a second:
 
 Run a bake-off, in this order. The skill 100x-bakeoff does it for an agent:
   1. 100x eval bakeoff init <dir> --first 3 --pin     tasks, and an empty folder for each arm and brief
-  2. each arm: 100x eval bakeoff mark <dir> <brief>/<arm> start, then start the helper with the spawn_subagent tool (cwd, model, background: true), and when it finishes copy ~/.distill/x100/receipts/<agent id>.json to <file>, then mark ... stop --receipt <file>
+  2. each arm: 100x eval bakeoff mark <dir> <brief>/<arm> start, then start the helper with the spawn_subagent tool (cwd, model, background: true), and when it finishes copy ~/.distill/x100/receipts/<agent id>.json and its .seal to <file> and <file>.seal, then mark ... stop --receipt <file>
   3. 100x eval bakeoff pairs <dir>                    blind pairs, two controls, a sealed key
   4. one fresh judge for each folder under <dir>/judge, then mark <dir> judge/<folder> stop --receipt <file>
   5. 100x eval bakeoff score <dir>                    the word, the counts and the limits
@@ -52,7 +52,7 @@ bakeoff init
   the pilot's rates, and how many decisive pairs to expect and what "ahead" needs of them.
 bakeoff mark
   Starts and stops the clock for one run, from this machine's clock. Also records the model that ran. Give it --receipt <file> at stop, the copy of
-  ~/.distill/x100/receipts/<agent id>.json that Distill writes when the helper finishes, and it takes the model asked for, the model and settings that ran (reasoning effort and context window) and the tokens
+  ~/.distill/x100/receipts/<agent id>.json and the .seal beside it that Distill writes when the helper finishes, and it takes the model asked for, the model and settings that ran (reasoning effort and context window) and the tokens
   from it, keeps a copy under receipts/, and refuses a receipt that was not signed by this machine's 100x key or that already backs another run.
   --ran, --model and --source record a name typed by hand, which score treats as the helper's word. The key judge/<folder> records the model that judged
   one folder, and the key judge records one model for every folder. A judge key needs no start. score withholds the word unless the model that ran is on
@@ -124,7 +124,7 @@ the pilot's rates, and how many decisive pairs to expect and what "ahead" needs 
         r#"100x eval bakeoff mark <dir> <brief>/<arm>|judge|judge/<folder> start|stop [--receipt <file>] [--model <asked>] [--ran <ran>] [--source sdk|app|self] [--tokens <n>]
 
 Starts and stops the clock for one run, from this machine's clock. Also records the model that ran. Give it --receipt <file> at stop, the copy of
-~/.distill/x100/receipts/<agent id>.json that Distill writes when the helper finishes, and it takes the model asked for, the model and settings that ran (reasoning effort and context window) and the tokens
+~/.distill/x100/receipts/<agent id>.json and the .seal beside it that Distill writes when the helper finishes, and it takes the model asked for, the model and settings that ran (reasoning effort and context window) and the tokens
 from it, keeps a copy under receipts/, and refuses a receipt that was not signed by this machine's 100x key or that already backs another run.
 --ran, --model and --source record a name typed by hand, which score treats as the helper's word. The key judge/<folder> records the model that judged
 one folder, and the key judge records one model for every folder. A judge key needs no start. score withholds the word unless the model that ran is on
@@ -215,7 +215,7 @@ the pilot's rates, and how many decisive pairs to expect and what "ahead" needs 
 100x eval bakeoff mark <dir> <brief>/<arm>|judge|judge/<folder> start|stop [--receipt <file>] [--model <asked>] [--ran <ran>] [--source sdk|app|self] [--tokens <n>]
 
 Starts and stops the clock for one run, from this machine's clock. Also records the model that ran. Give it --receipt <file> at stop, the copy of
-~/.distill/x100/receipts/<agent id>.json that Distill writes when the helper finishes, and it takes the model asked for, the model and settings that ran (reasoning effort and context window) and the tokens
+~/.distill/x100/receipts/<agent id>.json and the .seal beside it that Distill writes when the helper finishes, and it takes the model asked for, the model and settings that ran (reasoning effort and context window) and the tokens
 from it, keeps a copy under receipts/, and refuses a receipt that was not signed by this machine's 100x key or that already backs another run.
 --ran, --model and --source record a name typed by hand, which score treats as the helper's word. The key judge/<folder> records the model that judged
 one folder, and the key judge records one model for every folder. A judge key needs no start. score withholds the word unless the model that ran is on
@@ -266,7 +266,7 @@ Replay a routing result from one saved file, in under a second:
 
 Run a bake-off, in this order. The skill 100x-bakeoff does it for an agent:
   1. 100x eval bakeoff init <dir> --first 3 --pin     tasks, and an empty folder for each arm and brief
-  2. each arm: 100x eval bakeoff mark <dir> <brief>/<arm> start, then start the helper with the spawn_subagent tool (cwd, model, background: true), and when it finishes copy ~/.distill/x100/receipts/<agent id>.json to <file>, then mark ... stop --receipt <file>
+  2. each arm: 100x eval bakeoff mark <dir> <brief>/<arm> start, then start the helper with the spawn_subagent tool (cwd, model, background: true), and when it finishes copy ~/.distill/x100/receipts/<agent id>.json and its .seal to <file> and <file>.seal, then mark ... stop --receipt <file>
   3. 100x eval bakeoff pairs <dir>                    blind pairs, two controls, a sealed key
   4. one fresh judge for each folder under <dir>/judge, then mark <dir> judge/<folder> stop --receipt <file>
   5. 100x eval bakeoff score <dir>                    the word, the counts and the limits

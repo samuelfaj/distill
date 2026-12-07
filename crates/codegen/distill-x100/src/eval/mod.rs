@@ -488,10 +488,12 @@ fn status(ctx: &mut Ctx<'_>, dir: &Path) -> CmdResult {
                 shell_path(folder),
                 shell_path(&task)
             ));
+            let saved = receipt_path(dir, &name);
             lines.push(format!(
-                "  When it finishes, copy {}/receipts/<agent id>.json to {}.",
+                "  When it finishes, copy {}/receipts/<agent id>.json and its .seal to {} and {}.seal.",
                 ctx.global.display(),
-                shell_path(&receipt_path(dir, &name))
+                shell_path(&saved),
+                shell_path(&saved)
             ));
             lines.push(format!("  {}", stop(todo)));
         } else {
@@ -576,10 +578,12 @@ fn status(ctx: &mut Ctx<'_>, dir: &Path) -> CmdResult {
                 "  Start the helper with the spawn_subagent tool: cwd {}, model the one this machine allows, background: true. Its task is \"Open this folder and follow ask.md in it.\".",
                 shell_path(&where_.judge.join(first))
             ));
+            let saved = receipt_path(dir, first);
             lines.push(format!(
-                "  When it finishes, copy {}/receipts/<agent id>.json to {}.",
+                "  When it finishes, copy {}/receipts/<agent id>.json and its .seal to {} and {}.seal.",
                 ctx.global.display(),
-                shell_path(&receipt_path(dir, first))
+                shell_path(&saved),
+                shell_path(&saved)
             ));
             lines.push(format!(
                 "  100x eval bakeoff mark {d} judge/{first} stop --receipt {}",

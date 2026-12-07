@@ -971,7 +971,11 @@ fn visit(path: &Path, explicit: bool, files: &mut Vec<String>) -> Result<(), Fai
             visit(&path.join(&name), false, files)?;
         }
     } else if explicit || prose_path(path) {
-        files.push(display_path(path));
+        files.push(if explicit {
+            path.to_string_lossy().into_owned()
+        } else {
+            display_path(path)
+        });
     }
     Ok(())
 }
@@ -1139,6 +1143,20 @@ mod tests {
             err.contains("lint cannot read stdin twice"),
             "stderr: {err}"
         );
+    }
+
+    #[test]
+    fn an_explicit_dot_slash_path_keeps_its_label() {
+        let temp = tempfile::tempdir().expect("temp");
+        std::fs::write(temp.path().join("a.md"), "Hello there.").expect("write");
+        let dotted = format!("{}/./a.md", temp.path().display());
+        let (code, out, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", &dotted, "--json"],
+        );
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("./a.md"), "{out}");
     }
 
     #[test]

@@ -322,7 +322,9 @@ pub fn covered_files(root: &Path, row: &Row) -> Vec<String> {
         verify::walk(root, &entry, &mut files);
     }
     let unique: BTreeSet<String> = files.into_iter().collect();
-    unique.into_iter().collect()
+    let mut unique: Vec<String> = unique.into_iter().collect();
+    unique.sort_by(|left, right| verify::utf16_cmp(left, right));
+    unique
 }
 
 /// The name without one leading `./`, as upstream's `replace(/^\.\//, '')`.

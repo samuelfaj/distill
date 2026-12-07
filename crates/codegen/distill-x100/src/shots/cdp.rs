@@ -768,16 +768,17 @@ impl<'a> Page<'a> {
         if !self.wait_for_selector(selector, ACTION_TIMEOUT_MS) {
             return Err(Fail::new(format!("no element matches {selector}")));
         }
-        let quoted = self.selector_json(selector)?;
-        let focus = format!(
-            "(() => {{ const el = document.querySelector({quoted}); if (!el) return false; el.focus(); if ('value' in el) el.value = ''; else el.textContent = ''; return true; }})()"
+        let focus = selector_expression(
+            selector,
+            "el.focus(); if ('value' in el) el.value = ''; else el.textContent = ''; return true;",
         );
         if self.evaluate(&focus)? != Value::Bool(true) {
             return Err(Fail::new(format!("no element matches {selector}")));
         }
         self.call("Input.insertText", json!({"text": value}))?;
-        let events = format!(
-            "(() => {{ const el = document.querySelector({quoted}); if (!el) return false; el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return true; }})()"
+        let events = selector_expression(
+            selector,
+            "el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); return true;",
         );
         self.evaluate(&events)?;
         Ok(())
@@ -807,7 +808,8 @@ impl<'a> Page<'a> {
         let Ok(quoted) = serde_json::to_string(selector) else {
             return false;
         };
-        let expression = format!("document.querySelector({quoted}) !== null");
+        let expression =
+            format!("(() => {{ {SELECTOR_JS}\nreturn x100Find(document, {quoted}).length > 0; }})()");
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
             if matches!(self.evaluate(&expression), Ok(Value::Bool(true))) {
@@ -905,17 +907,13 @@ impl<'a> Page<'a> {
         problems
     }
 
-    fn selector_json(&mut self, selector: &str) -> Result<String, Fail> {
-        serde_json::to_string(selector).map_err(|error| Fail::new(error.to_string()))
-    }
-
     fn element_center(&mut self, selector: &str) -> Result<(f64, f64), Fail> {
         if !self.wait_for_selector(selector, ACTION_TIMEOUT_MS) {
             return Err(Fail::new(format!("no element matches {selector}")));
         }
-        let quoted = self.selector_json(selector)?;
-        let expression = format!(
-            "(() => {{ const el = document.querySelector({quoted}); if (!el) return null; el.scrollIntoView({{block: 'center', inline: 'center'}}); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()"
+        let expression = selector_expression(
+            selector,
+            "el.scrollIntoView({block: 'center', inline: 'center'}); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];",
         );
         let value = self.evaluate(&expression)?;
         let x = value
@@ -982,6 +980,116 @@ impl Drop for Page<'_> {
             None,
         );
     }
+}
+
+/// The selector forms the embedded skills use, resolved inside the page because
+/// Playwright's engines are not available here: `text=` (quoted is an exact
+/// match, unquoted a trimmed case-insensitive substring), `css=`, `xpath=`,
+/// `id=`, `data-testid=`, `:has-text(...)` and `>>` chaining. Anything else is
+/// a CSS selector.
+const SELECTOR_JS: &str = r#"function x100Find(root, selector) {
+  const normalize = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+  const unquote = (value) => {
+    const trimmed = String(value).trim();
+    if (trimmed.length >= 2) {
+      const first = trimmed[0];
+      const last = trimmed[trimmed.length - 1];
+      if ((first === '"' && last === '"') || (first === '\'' && last === '\'')) {
+        return { text: trimmed.slice(1, -1), exact: true };
+      }
+    }
+    return { text: trimmed, exact: false };
+  };
+  const textMatches = (element, argument) => {
+    const { text, exact } = unquote(argument);
+    const shown = normalize(
+      element.tagName === 'INPUT' && /^(button|submit|reset)$/i.test(element.type)
+        ? element.value
+        : (element.innerText || element.textContent || '')
+    );
+    return exact ? shown === text : shown.toLowerCase().includes(text.toLowerCase());
+  };
+  const deepest = (elements) =>
+    elements.filter((element) => !Array.from(element.children).some((child) => elements.includes(child)));
+  const within = (root, css) => {
+    try {
+      return Array.from(root.querySelectorAll(css));
+    } catch {
+      return [];
+    }
+  };
+  const byAttribute = (root, name, value) =>
+    within(root, '*').filter((element) => element.getAttribute(name) === value);
+  const byXpath = (root, expression) => {
+    const document_ = root.nodeType === 9 ? root : root.ownerDocument;
+    try {
+      const result = document_.evaluate(expression, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      const nodes = [];
+      for (let index = 0; index < result.snapshotLength; index += 1) {
+        const node = result.snapshotItem(index);
+        if (node && node.nodeType === 1) nodes.push(node);
+      }
+      return nodes;
+    } catch {
+      return [];
+    }
+  };
+  const query = (root, part) => {
+    const raw = part.trim();
+    if (raw === '') return [];
+    if (raw.startsWith('text=')) {
+      const argument = raw.slice(5);
+      return deepest(within(root, '*').filter((element) => textMatches(element, argument)));
+    }
+    if (raw.startsWith('css=')) return within(root, raw.slice(4));
+    if (raw.startsWith('xpath=')) return byXpath(root, raw.slice(6));
+    if (raw.startsWith('id=')) return byAttribute(root, 'id', raw.slice(3));
+    if (raw.startsWith('data-testid=')) return byAttribute(root, 'data-testid', raw.slice('data-testid='.length));
+    const hasText = raw.lastIndexOf(':has-text(');
+    if (hasText !== -1 && raw.endsWith(')')) {
+      const base = raw.slice(0, hasText).trim() || '*';
+      const argument = raw.slice(hasText + ':has-text('.length, -1);
+      return within(root, base).filter((element) => textMatches(element, argument));
+    }
+    return within(root, raw);
+  };
+  const split = (value) => {
+    const parts = [];
+    let depth = 0;
+    let quote = null;
+    let start = 0;
+    for (let index = 0; index < value.length; index += 1) {
+      const character = value[index];
+      if (quote) {
+        if (character === '\\') index += 1;
+        else if (character === quote) quote = null;
+        continue;
+      }
+      if (character === '"' || character === '\'') quote = character;
+      else if (character === '(') depth += 1;
+      else if (character === ')') depth = Math.max(0, depth - 1);
+      else if (character === '>' && value[index + 1] === '>' && depth === 0) {
+        parts.push(value.slice(start, index));
+        index += 1;
+        start = index + 1;
+      }
+    }
+    parts.push(value.slice(start));
+    return parts;
+  };
+  let current = [root];
+  for (const part of split(selector)) {
+    const next = [];
+    for (const base of current) next.push(...query(base, part));
+    current = next;
+    if (current.length === 0) return [];
+  }
+  return current;
+}"#;
+
+fn selector_expression(selector: &str, body: &str) -> String {
+    let quoted = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_owned());
+    format!("(() => {{ {SELECTOR_JS}\nconst el = x100Find(document, {quoted})[0]; if (!el) return null; {body} }})()")
 }
 
 struct KeySpec {
@@ -1200,5 +1308,62 @@ mod tests {
             "browser integration test took {} ms",
             started.elapsed().as_millis()
         );
+    }
+
+    #[test]
+    fn playwright_selectors_click_the_elements_the_skills_name() {
+        let Some(path) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the selector test did not run");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("selectors.html");
+        std::fs::write(
+            &file,
+            r#"<button id="up">Upgrade</button>
+<button id="again" data-testid="shop">Again</button>
+<button id="third">Third</button>
+<button id="fourth">Fourth</button>
+<div id="parent"><span id="chain">Chain Link</span></div>
+<p id="state">none</p>
+<script>
+  for (const button of document.querySelectorAll('button')) {
+    button.addEventListener('click', () => { document.getElementById('state').textContent = button.id; });
+  }
+  document.getElementById('chain').addEventListener('click', () => {
+    document.getElementById('state').textContent = 'chain';
+  });
+</script>"#,
+        )
+        .expect("write page");
+        let url = format!("file://{}", file.display());
+        let mut browser =
+            Browser::launch(&path, &LaunchOptions { sound: true }).expect("launch the browser");
+        let mut page = browser.new_page().expect("open a tab");
+        page.goto(&url, 10_000).expect("open the page");
+
+        let state = |page: &mut Page<'_>| {
+            page.evaluate("document.getElementById('state').textContent")
+                .expect("read the state")
+        };
+        page.click("text=Upgrade").expect("text= click");
+        assert_eq!(state(&mut page), Value::from("up"));
+        page.click("id=again").expect("id= click");
+        assert_eq!(state(&mut page), Value::from("again"));
+        page.click("data-testid=shop").expect("data-testid= click");
+        assert_eq!(state(&mut page), Value::from("again"));
+        page.click("xpath=//button[@id='third']").expect("xpath= click");
+        assert_eq!(state(&mut page), Value::from("third"));
+        page.click("css=#fourth").expect("css= click");
+        assert_eq!(state(&mut page), Value::from("fourth"));
+        page.click("button:has-text(\"Fourth\")")
+            .expect(":has-text click");
+        assert_eq!(state(&mut page), Value::from("fourth"));
+        page.click("#parent >> text=Chain")
+            .expect("chained text= click");
+        assert_eq!(state(&mut page), Value::from("chain"));
+        assert!(!page.wait_for_selector("text=Nowhere", 100));
+        let error = page.click("text=Nowhere").expect_err("missing element");
+        assert!(error.message.contains("text=Nowhere"), "{error:?}");
     }
 }

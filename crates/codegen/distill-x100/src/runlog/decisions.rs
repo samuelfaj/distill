@@ -185,19 +185,20 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     )?;
     let root = paths::find_project_root(&ctx.cwd, &ctx.global);
     let env_file = std::env::var_os("X100_DECISIONS");
-    let file = match parsed.value("file") {
-        Some(file) => PathBuf::from(file),
-        None => match env_file.as_ref() {
-            Some(file) => PathBuf::from(file),
-            None => match &root {
-                Some(root) => paths::project_file(root, &["decisions.tsv"]),
-                None => {
-                    return Err(Fail::new(
-                        "No .100x folder found here. Run `100x init` in the project, or pass --file.",
-                    ));
-                }
-            },
+    // An empty --file or $X100_DECISIONS is no path at all, not a reason to fall back to the project.
+    let chosen = match parsed.value("file") {
+        Some(file) => Some(PathBuf::from(file)),
+        None => match &env_file {
+            Some(file) => Some(PathBuf::from(file)),
+            None => root
+                .as_ref()
+                .map(|root| paths::project_file(root, &["decisions.tsv"])),
         },
+    };
+    let Some(file) = chosen.filter(|file| !file.as_os_str().is_empty()) else {
+        return Err(Fail::new(
+            "No .100x folder found here. Run `100x init` in the project, or pass --file.",
+        ));
     };
 
     if let Some(tail) = parsed.value("tail") {
@@ -392,6 +393,26 @@ mod tests {
         assert_eq!(code, 0, "{err}");
         assert!(out.contains("Chose the card layout"));
         assert!(out.contains("It scans fastest on a phone"));
+    }
+
+    #[test]
+    fn an_empty_file_value_is_a_missing_file_for_tail_and_append() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (code, out, err) = run_in(
+            temp.path(),
+            temp.path(),
+            &["log", "--file", "", "--tail", "5"],
+        );
+        assert_ne!(code, 0);
+        assert!(err.contains("No .100x folder found here"), "{err}");
+        assert!(!out.contains("no rows yet"));
+        let (code, _, err) = run_in(
+            temp.path(),
+            temp.path(),
+            &["log", "--file", "", "build", "x", "y"],
+        );
+        assert_ne!(code, 0);
+        assert!(err.contains("No .100x folder found here"), "{err}");
     }
 
     #[test]

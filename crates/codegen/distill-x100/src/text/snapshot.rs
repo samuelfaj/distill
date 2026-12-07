@@ -445,7 +445,7 @@ pub(crate) fn finish(
                             .unwrap_or_else(|| "auto".to_owned()),
                     ),
                     file: Some(path.clone()),
-                    max_growth: None,
+                    ..Default::default()
                 },
             );
         let status = if check.identical {

@@ -583,9 +583,6 @@ fn run_check(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let before_path = &parsed.positionals[0];
     let after_path = &parsed.positionals[1];
     let max_growth = number_option(parsed.value("max-growth"), "max-growth", None, 0.01)?;
-    if let Some(fail) = structured_failure("check", &parsed.positionals) {
-        return Err(fail);
-    }
     let common = common_options(&parsed)?;
     let file = if before_path == "-" {
         after_path.clone()
@@ -601,6 +598,7 @@ fn run_check(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             level: common.level.clone(),
             format: common.format.clone(),
             file: Some(file),
+            column: common.column.clone(),
             max_growth,
         },
     );

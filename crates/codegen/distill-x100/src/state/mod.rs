@@ -617,7 +617,12 @@ pub fn run_init(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ctx.say(said);
         if let Some(watchdog) = earlier
             .get("watchdog")
-            .and_then(Value::as_str)
+            .and_then(|value| match value {
+                Value::String(text) if !text.is_empty() => Some(text.clone()),
+                Value::Number(number) => (number.as_f64() != Some(0.0)).then(|| number.to_string()),
+                Value::Bool(true) => Some("true".to_owned()),
+                _ => None,
+            })
             .filter(|_| archived.is_some())
         {
             ctx.say(format!(
@@ -869,6 +874,28 @@ mod tests {
                 .expect("pattern")
                 .is_match(&text),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn fresh_names_a_numeric_watchdog_id() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).expect("project");
+        let global = temp.path().join("global");
+        earlier_run_in(&root, &global);
+        std::fs::write(
+            root.join(".100x/watchdog.json"),
+            r#"{"scheduledTaskId":42}"#,
+        )
+        .expect("watchdog");
+        let (code, out, err) = init(&root, &global, &["--fresh"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(
+            out.contains(
+                "watchdog  the earlier run armed 42. Delete that scheduled task if it is still there."
+            ),
+            "{out}"
         );
     }
 

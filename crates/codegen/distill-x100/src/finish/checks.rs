@@ -303,14 +303,14 @@ const SUMMARY_MAX: usize = 400;
 
 pub fn readable_facts(run: &Value) -> Vec<String> {
     let mut errors = Vec::new();
-    let title = text(run, "title").trim().chars().count();
+    let title = text(run, "title").trim().encode_utf16().count();
     if title > TITLE_MAX {
         errors.push(format!(
             "title is {title} characters, {TITLE_MAX} at most. It is a name: it heads the card and the page, and on a phone it wraps over several lines. Put the rest in the pitch. Cut it with `100x run set title \"<shorter>\"`"
         ));
     }
     for (key, max) in READABLE {
-        let length = text(run, key).trim().chars().count();
+        let length = text(run, key).trim().encode_utf16().count();
         if length > max {
             errors.push(format!(
                 "{key} is {length} characters, {max} at most. The owner reads it first, on the report page and in the final message. Say it in one or two plain sentences and keep the numbers for the report. Cut it with `100x run set {key} \"<shorter>\"`"
@@ -327,7 +327,7 @@ pub fn readable_facts(run: &Value) -> Vec<String> {
         .map(|(index, step)| {
             (
                 index + 1,
-                step.as_str().unwrap_or("").trim().chars().count(),
+                step.as_str().unwrap_or("").trim().encode_utf16().count(),
             )
         })
         .filter(|(_, length)| *length > STEP_MAX)
@@ -347,7 +347,7 @@ pub fn readable_facts(run: &Value) -> Vec<String> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
-            .chars()
+            .encode_utf16()
             .count();
         if length > SUMMARY_MAX {
             let kind = check

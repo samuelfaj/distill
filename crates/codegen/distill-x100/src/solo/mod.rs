@@ -893,8 +893,10 @@ fn finding_count(text: &str) -> usize {
 
 // Upstream `spend.helperRunsSince`: a line whose time cannot be read counts.
 fn helper_runs_since(root: &Path, since: Option<i64>) -> usize {
-    let text =
-        fs::read_to_string(project::state_file(root, &["helpers.jsonl"])).unwrap_or_default();
+    let Ok(bytes) = fs::read(project::state_file(root, &["helpers.jsonl"])) else {
+        return 0;
+    };
+    let text = String::from_utf8_lossy(&bytes);
     text.split('\n')
         .filter(|line| {
             let line = line.trim();

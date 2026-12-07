@@ -345,6 +345,8 @@ fn set_plan_mode_mutates_only_active_agent_not_others() {
 // The drain ALSO runs on a duplicate YOLO=ON dispatch (any permission queued between dispatches must be drained on the second)
 // Only telemetry and the "setting changed" tracing log are gated on transitions
 
+
+
 #[test]
 fn set_yolo_mode_off_to_on_emits_persist_with_rollback() {
     let mut app = test_app_with_agent();

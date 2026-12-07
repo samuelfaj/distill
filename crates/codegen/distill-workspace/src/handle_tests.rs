@@ -8,11 +8,11 @@ use crate::error::WorkspaceError;
 use crate::session::tool_config::resolve_session_toolset;
 use crate::session::tool_config::test_support::{TestSessionContextFactory, baseline_config, tc};
 use axum::response::IntoResponse;
-use distill_tool_runtime::ToolCallContext;
+use std::sync::Arc;
 use distill_tools::registry::types::ToolServerConfig;
 use distill_tools::types::tool::ToolKind;
 use distill_workspace_types::WorkspaceEvent;
-use std::sync::Arc;
+use distill_tool_runtime::ToolCallContext;
 /// Create a test workspace handle with a "main" session pre-created.
 pub(crate) fn make_handle() -> WorkspaceHandle {
     make_handle_with_rewind_all_outcomes(false)
@@ -170,9 +170,10 @@ impl distill_tool_runtime::Tool for BashCcoStub {
         Ok(distill_tools::types::output::ToolOutput::Bash(
             distill_tools::types::output::BashOutput {
                 output: output.to_vec(),
-                output_for_prompt: distill_tools::types::output::BashOutput::make_output_for_prompt(
-                    BASH_CCO_STUB_STDOUT,
-                ),
+                output_for_prompt:
+                    distill_tools::types::output::BashOutput::make_output_for_prompt(
+                        BASH_CCO_STUB_STDOUT,
+                    ),
                 exit_code: 0,
                 command: format!("echo {BASH_CCO_STUB_STDOUT}"),
                 truncated: false,
@@ -221,8 +222,8 @@ pub(crate) async fn drain_terminal_ok(
         Item = distill_tool_runtime::ToolStreamItem<distill_tool_runtime::TypedToolOutput>,
     > + Unpin,
 ) -> distill_tool_runtime::TypedToolOutput {
-    use distill_tool_runtime::ToolStreamItem;
     use futures::StreamExt;
+    use distill_tool_runtime::ToolStreamItem;
     while let Some(item) = stream.next().await {
         match item {
             ToolStreamItem::Terminal(Ok(t)) => return t,
@@ -4384,12 +4385,9 @@ async fn bind_with_no_configured_mcp_still_joins_the_configured_set() {
     let handle = WorkspaceHandle::new(config).unwrap();
     handle.create_session("main").unwrap();
     let resolver = bind_resolver_fixture(&handle);
-    resolver(
-        distill_tool_protocol::SessionId::new("empty").unwrap(),
-        None,
-    )
-    .await
-    .expect("bind must succeed with no MCP servers configured");
+    resolver(distill_tool_protocol::SessionId::new("empty").unwrap(), None)
+        .await
+        .expect("bind must succeed with no MCP servers configured");
     assert_eq!(live_mcp_servers(&handle, "empty").await, Some(Vec::new()));
 }
 /// A reload unregisters exactly the ids a server contributed, so those ids
@@ -4435,12 +4433,9 @@ async fn a_shadowed_mcp_tool_is_not_attributed_to_its_server() {
     let handle = WorkspaceHandle::new(config).unwrap();
     handle.create_session("main").unwrap();
     let resolver = bind_resolver_fixture(&handle);
-    resolver(
-        distill_tool_protocol::SessionId::new("shadowed").unwrap(),
-        None,
-    )
-    .await
-    .expect("bind must succeed");
+    resolver(distill_tool_protocol::SessionId::new("shadowed").unwrap(), None)
+        .await
+        .expect("bind must succeed");
     let hub = FakeHubRegistry::default();
     converge_with(&handle, "shadowed", &hub, crate::mcp::McpReclaim::Always).await;
     assert_eq!(
@@ -5075,11 +5070,9 @@ impl crate::mcp::HubToolRegistry for FakeHubRegistry {
             match ledger {
                 Some(existing) if existing == life => continue,
                 Some(existing) if existing > life => {
-                    return Err(distill_computer_hub_sdk::ClientError::InvalidConfig(
-                        format!(
-                            "tool_id {tool_id} is registered for session {sid} by a newer life"
-                        ),
-                    ));
+                    return Err(distill_computer_hub_sdk::ClientError::InvalidConfig(format!(
+                        "tool_id {tool_id} is registered for session {sid} by a newer life"
+                    )));
                 }
                 Some(_) => {}
                 None => {
@@ -5087,9 +5080,9 @@ impl crate::mcp::HubToolRegistry for FakeHubRegistry {
                         .get(&sid)
                         .is_some_and(|handlers| handlers.iter().any(|h| h.tool_id() == tool_id))
                     {
-                        return Err(distill_computer_hub_sdk::ClientError::InvalidConfig(
-                            format!("tool_id {tool_id} is already registered for session {sid}"),
-                        ));
+                        return Err(distill_computer_hub_sdk::ClientError::InvalidConfig(format!(
+                            "tool_id {tool_id} is already registered for session {sid}"
+                        )));
                     }
                 }
             }

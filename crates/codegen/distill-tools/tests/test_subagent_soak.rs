@@ -312,7 +312,8 @@ struct SoakRunner {
 
 impl ChildRunner for SoakRunner {
     type Control = SoakControl;
-    type RootControl = distill_tools::implementations::distill::task::root_control::NoRootControl;
+    type RootControl =
+        distill_tools::implementations::distill::task::root_control::NoRootControl;
     type CompletionData = ();
     type RunFuture = LocalBoxFuture<ChildRunOutput<()>>;
     type ValidateFuture = LocalBoxFuture<SubagentValidateTypeOutcome>;

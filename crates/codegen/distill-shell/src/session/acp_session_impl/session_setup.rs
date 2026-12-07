@@ -168,7 +168,9 @@ impl SessionActor {
         // SkillManager and continues to back slash commands/discovery.
         let model_skill_projection = self.jev_model_skill_projection(incoming).await;
         let trusted_skill_listing = if model_skill_projection.is_some() {
-            self.tool_bridge_handle().skill_listing_snapshot().await
+            self.tool_bridge_handle()
+                .skill_listing_snapshot()
+                .await
         } else {
             None
         };
@@ -209,23 +211,23 @@ impl SessionActor {
         ) {
             for item in &mut conversation {
                 if matches!(
-                item,
-                ConversationItem::User(user)
-                    if user.synthetic_reason
-                        == distill_sampling_types::SyntheticReason::SystemReminder
-                ) {
-                    let existing = item.text_content();
-                    if let Some(narrowed) = distill_agent::prompt::context::replace_skill_projection(
-                        &existing,
-                        original,
-                        &projection.envelope,
+                    item,
+                    ConversationItem::User(user)
+                        if user.synthetic_reason
+                            == distill_sampling_types::SyntheticReason::SystemReminder
                     ) {
-                        *item = ConversationItem::system_reminder(narrowed);
-                        skill_projection_applied = true;
+                        let existing = item.text_content();
+                        if let Some(narrowed) =
+                            distill_agent::prompt::context::replace_skill_projection(
+                                &existing, original, &projection.envelope,
+                            )
+                        {
+                            *item = ConversationItem::system_reminder(narrowed);
+                            skill_projection_applied = true;
+                        }
                     }
                 }
             }
-        }
         if model_skill_projection.is_some() && !skill_projection_applied {
             self.log_skill_projection_skipped("listing_not_found");
         }

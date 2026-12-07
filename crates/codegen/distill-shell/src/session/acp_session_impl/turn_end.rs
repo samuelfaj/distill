@@ -623,11 +623,7 @@ impl SessionActor {
         generation: u64,
         completion_tx: mpsc::UnboundedSender<super::turn_task::TurnCompletionMsg>,
     ) {
-        if !self
-            .goal_tracker
-            .lock()
-            .infra_retry_matches(&goal_id, generation)
-        {
+        if !self.goal_tracker.lock().infra_retry_matches(&goal_id, generation) {
             return;
         }
         // Synthetic prompts are `SlashAuthority::Inert`, so resume directly instead of sending `/goal resume`

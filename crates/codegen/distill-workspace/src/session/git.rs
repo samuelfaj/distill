@@ -3,13 +3,6 @@
 #![allow(dead_code)]
 pub use crate::restore_fetch::git_object_exists;
 use anyhow::Result;
-pub use distill_workspace_types::rpc::git::{
-    ChangeType, CheckoutCommitResponse, CommitData, CommitOutcome, CommitResult, DiscardScope,
-    GitBranchEntry, GitBranchListData, GitCommitReq, GitDiffsData, GitEnsureBindingResult,
-    GitError, GitFileChange, GitInfoData, GitMergeToMainOutcome, GitMergeToMainResult,
-    GitPushResult, GitReadFile, GitReadFilesData, GitStatusData, GitSyncBaseOutcome,
-    GitSyncBaseResult, PushStatus, StageData, VcsKind,
-};
 use git2::{DiffOptions, Reference, Repository, StatusOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -17,6 +10,13 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use url::Url;
+pub use distill_workspace_types::rpc::git::{
+    ChangeType, CheckoutCommitResponse, CommitData, CommitOutcome, CommitResult, DiscardScope,
+    GitBranchEntry, GitBranchListData, GitCommitReq, GitDiffsData, GitEnsureBindingResult,
+    GitError, GitFileChange, GitInfoData, GitMergeToMainOutcome, GitMergeToMainResult,
+    GitPushResult, GitReadFile, GitReadFilesData, GitStatusData, GitSyncBaseOutcome,
+    GitSyncBaseResult, PushStatus, StageData, VcsKind,
+};
 pub const ERROR_CODE_DIFF_SIZE_EXCEEDED: &str = "DIFF_SIZE_EXCEEDED";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

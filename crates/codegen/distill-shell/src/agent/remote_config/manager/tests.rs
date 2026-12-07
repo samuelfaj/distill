@@ -732,10 +732,7 @@ fn validate_selectable_ignores_a_campaign_default_the_allowlist_excludes() {
             "#,
     );
     let catalog = resolve_model_catalog(&cfg, None);
-    assert!(
-        validate_selectable(&cfg, &catalog).is_err(),
-        "setup: an explicit default is rejected"
-    );
+    assert!(validate_selectable(&cfg, &catalog).is_err(), "setup: an explicit default is rejected");
 
     cfg.models.default_is_campaign_driven = true;
     assert!(validate_selectable(&cfg, &catalog).is_ok());
@@ -747,26 +744,19 @@ fn from_config_waits_for_a_signed_in_subscription_catalog_before_rejecting_the_a
     // fetched, which happens after startup. Rejecting it at startup would make
     // a chatgpt-only setup impossible to launch.
     let cfg = config_from_toml("[models]\nallowed_models = [\"chatgpt/*\"]");
-    let auth = || {
-        Arc::new(AuthManager::new(
-            tempfile::TempDir::new().unwrap().path(),
-            GrokComConfig::default(),
-        ))
-    };
+    let auth = || Arc::new(AuthManager::new(tempfile::TempDir::new().unwrap().path(), GrokComConfig::default()));
 
-    let mgr =
-        ModelsManager::from_config_with(&cfg, Some(make_prefetched(&["grok-4"])), auth(), true)
-            .expect("a pending subscription catalog defers the check");
+    let mgr = ModelsManager::from_config_with(&cfg, Some(make_prefetched(&["grok-4"])), auth(), true)
+        .expect("a pending subscription catalog defers the check");
     assert!(
         mgr.allowlist_excludes_all(),
         "prompts stay blocked until the catalog lands and apply_config re-checks"
     );
 
     // With nothing left to arrive, the same setup is a real misconfiguration.
-    let error =
-        ModelsManager::from_config_with(&cfg, Some(make_prefetched(&["grok-4"])), auth(), false)
-            .err()
-            .expect("no pending catalog means the allowlist is checked now");
+    let error = ModelsManager::from_config_with(&cfg, Some(make_prefetched(&["grok-4"])), auth(), false)
+        .err()
+        .expect("no pending catalog means the allowlist is checked now");
     assert!(error.contains("allowed_models"), "{error}");
 }
 

@@ -136,22 +136,15 @@ async fn tier_efforts_persist_auto_or_a_level_where_their_readers_look() {
         toml::from_str(&std::fs::read_to_string(&path).expect("read back")).expect("valid TOML")
     };
 
-    set_worker_effort(Some(ReasoningEffort::Medium))
-        .await
-        .expect("pin the worker");
+    set_worker_effort(Some(ReasoningEffort::Medium)).await.expect("pin the worker");
     assert_eq!(read()["models"]["worker_effort"].as_str(), Some("medium"));
     set_worker_effort(None).await.expect("worker back to auto");
     assert_eq!(read()["models"]["worker_effort"].as_str(), Some("auto"));
 
-    set_main_effort(Some(ReasoningEffort::High))
-        .await
-        .expect("pin the main model");
+    set_main_effort(Some(ReasoningEffort::High)).await.expect("pin the main model");
     let pinned = read();
     assert_eq!(pinned["jev"]["effort_auto"].as_bool(), Some(false));
-    assert_eq!(
-        pinned["models"]["default_reasoning_effort"].as_str(),
-        Some("high")
-    );
+    assert_eq!(pinned["models"]["default_reasoning_effort"].as_str(), Some("high"));
     assert_eq!(
         pinned["jev"]["provider"].as_str(),
         Some("openrouter_decisions"),
@@ -165,11 +158,7 @@ async fn tier_efforts_persist_auto_or_a_level_where_their_readers_look() {
         Some("high"),
         "the last level stays as the fallback"
     );
-    assert_eq!(
-        auto["models"]["worker"].as_str(),
-        Some("luna"),
-        "the tiers are untouched"
-    );
+    assert_eq!(auto["models"]["worker"].as_str(), Some("luna"), "the tiers are untouched");
 }
 
 /// "Don't ask again" on the cold-return compaction offer writes `[compaction] cold_return =

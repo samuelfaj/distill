@@ -57,7 +57,8 @@ const CLAUDE_ACCOUNT_ANCHOR_HEADER: &str = "x-distill-claude-account-anchor";
 const CLAUDE_RESERVED_AUTH_HEADERS: &[&str] =
     &[CLAUDE_AUTH_ANCHOR_HEADER, CLAUDE_ACCOUNT_ANCHOR_HEADER];
 
-pub const CLAUDE_AUTH_REQUIRED_MESSAGE: &str = "Claude authentication required; run `distill login --claude` or configure an API key for this model";
+pub const CLAUDE_AUTH_REQUIRED_MESSAGE: &str =
+    "Claude authentication required; run `distill login --claude` or configure an API key for this model";
 
 fn env_or(name: &str, default: &str) -> String {
     std::env::var(name)
@@ -1087,11 +1088,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(
-                mode & 0o777,
-                0o600,
-                "tokens must not be group/world readable"
-            );
+            assert_eq!(mode & 0o777, 0o600, "tokens must not be group/world readable");
         }
     }
 
@@ -1104,9 +1101,7 @@ mod tests {
         };
         let resolver = ClaudeBearerResolver::from_credentials(Some(&session_account));
         assert_eq!(
-            resolver
-                .resolve_credentials(session_account.clone())
-                .map(|a| a.bearer),
+            resolver.resolve_credentials(session_account.clone()).map(|a| a.bearer),
             Some("token-a".to_owned())
         );
         // A re-login as someone else must not silently bill another account.
@@ -1131,20 +1126,13 @@ mod tests {
             email: None,
         };
         let mut headers = IndexMap::new();
-        headers.insert(
-            "X-Distill-Claude-Account-Anchor".to_owned(),
-            "forged".to_owned(),
-        );
+        headers.insert("X-Distill-Claude-Account-Anchor".to_owned(), "forged".to_owned());
         set_identity_anchor(&mut headers, Some(&credentials));
         assert_eq!(
             ClaudeBearerResolver::from_headers(&headers).expected_identity,
             Some(credentials.identity())
         );
-        assert_eq!(
-            headers.len(),
-            2,
-            "the forged casing variant must be replaced"
-        );
+        assert_eq!(headers.len(), 2, "the forged casing variant must be replaced");
     }
 
     #[tokio::test]
@@ -1200,11 +1188,7 @@ mod tests {
 
         save_store_at(&path, &store(-10)).unwrap();
         let _ = refresh_at(&path, &endpoints(&url)).await;
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            2,
-            "a fresh login clears the verdict"
-        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "a fresh login clears the verdict");
         server.abort();
     }
 

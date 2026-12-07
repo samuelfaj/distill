@@ -76,21 +76,21 @@ use super::session::load::{
 };
 use super::session::modal::{dispatch_rename_session, dispatch_reset_session_title};
 use super::settings::setters::{
-    clear_default_model, clear_fork_secondary_model, clear_worker_model, preview_auto_dark_theme,
-    preview_auto_light_theme, preview_theme, set_ask_user_question_timeout_enabled,
-    set_auto_dark_theme, set_auto_light_theme, set_auto_update, set_cheap_model,
-    set_collapsed_edit_blocks, set_combine_queued_prompts, set_compact_mode,
-    set_confirm_before_rewind, set_contextual_hint_export_copy, set_contextual_hint_image_input,
-    set_contextual_hint_plan_mode, set_contextual_hint_send_now, set_contextual_hint_small_screen,
-    set_contextual_hint_ssh_wrap, set_contextual_hint_undo, set_contextual_hint_word_select,
-    set_default_model, set_default_selected_permission, set_display_refresh_auto_cadence,
-    set_follow_up_behavior, set_fork_secondary_model, set_group_tool_verbs, set_hunk_tracker_mode,
-    set_invert_scroll, set_keep_text_selection, set_max_thoughts_width, set_multiline_mode,
-    set_openrouter_variant, set_page_flip_on_send, set_prompt_suggestions,
-    set_remember_tool_approvals, set_render_mermaid, set_respect_manual_folds, set_screen_mode,
-    set_scroll_lines, set_scroll_mode, set_scroll_speed, set_show_thinking_blocks, set_show_tips,
-    set_simple_mode, set_theme, set_tier_editor, set_timeline, set_timestamps, set_vim_mode,
-    set_voice_capture_mode, set_voice_keybind_enabled, set_voice_stt_language, set_worker_model,
+    clear_default_model, clear_fork_secondary_model, clear_worker_model,
+    preview_auto_dark_theme, preview_auto_light_theme, preview_theme,
+    set_ask_user_question_timeout_enabled, set_auto_dark_theme, set_auto_light_theme,
+    set_auto_update, set_cheap_model, set_collapsed_edit_blocks, set_combine_queued_prompts,
+    set_compact_mode, set_confirm_before_rewind, set_contextual_hint_export_copy,
+    set_contextual_hint_image_input, set_contextual_hint_plan_mode, set_contextual_hint_send_now,
+    set_contextual_hint_small_screen, set_contextual_hint_ssh_wrap, set_contextual_hint_undo,
+    set_contextual_hint_word_select, set_default_model, set_default_selected_permission,
+    set_display_refresh_auto_cadence, set_follow_up_behavior, set_fork_secondary_model,
+    set_group_tool_verbs, set_hunk_tracker_mode, set_invert_scroll, set_keep_text_selection,
+    set_max_thoughts_width, set_multiline_mode, set_page_flip_on_send, set_prompt_suggestions,
+    set_openrouter_variant, set_worker_model, set_remember_tool_approvals, set_render_mermaid, set_respect_manual_folds,
+    set_screen_mode, set_scroll_lines, set_scroll_mode, set_scroll_speed, set_show_thinking_blocks,
+    set_show_tips, set_simple_mode, set_theme, set_tier_editor, set_timeline, set_timestamps,
+    set_vim_mode, set_voice_capture_mode, set_voice_keybind_enabled, set_voice_stt_language,
 };
 use super::settings::ui::{
     dispatch_confirm_reset_setting, dispatch_open_command_palette, dispatch_open_howto_guides,
@@ -158,16 +158,9 @@ pub(in crate::app::dispatch) fn confirmed_quit(app: &mut AppView) -> Vec<Effect>
 /// global Auto setting stays on: other sessions and other Distill clients
 /// sharing `accounts.json` keep routing. A Worker pick also pins the Main the
 /// route was running, so Main stays put.
-fn leave_auto_routing(
-    app: &mut AppView,
-    mut effects: Vec<Effect>,
-    worker_pick: bool,
-) -> Vec<Effect> {
+fn leave_auto_routing(app: &mut AppView, mut effects: Vec<Effect>, worker_pick: bool) -> Vec<Effect> {
     let route = match app.active_view {
-        ActiveView::Agent(id) => app
-            .agents
-            .get_mut(&id)
-            .map(|agent| &mut agent.session.models.auto_route),
+        ActiveView::Agent(id) => app.agents.get_mut(&id).map(|agent| &mut agent.session.models.auto_route),
         _ => Some(&mut app.models.auto_route),
     };
     let Some(route) = route.filter(|route| route.is_some()) else {
@@ -1167,13 +1160,7 @@ fn dispatch_action(action: Action, app: &mut AppView) -> Vec<Effect> {
             app.agents
                 .get(&id)
                 .and_then(|agent| agent.session.session_id.clone())
-                .map(|session_id| {
-                    vec![Effect::SetExecutionMode {
-                        session_id,
-                        mode,
-                        operation,
-                    }]
-                })
+                .map(|session_id| vec![Effect::SetExecutionMode { session_id, mode, operation }])
                 .unwrap_or_default()
         }
         Action::OpenFeedbackModal(open) => dispatch_open_feedback_modal(app, open),

@@ -3,13 +3,13 @@
 use crate::capability::CapabilityMode;
 use crate::hub::HubConfig;
 use crate::permission::ToolApprovalGate;
-use distill_hooks::discovery::HookSource;
-use distill_tool_runtime::ToolApprovalPolicy;
-use distill_tools::registry::types::{SessionContext, ToolRegistryBuilder, ToolServerConfig};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use distill_hooks::discovery::HookSource;
+use distill_tools::registry::types::{SessionContext, ToolRegistryBuilder, ToolServerConfig};
+use distill_tool_runtime::ToolApprovalPolicy;
 /// Default capacity for the workspace event broadcast channel.
 pub const DEFAULT_EVENT_BUFFER_CAPACITY: usize = 64;
 /// A session-lifetime terminal backend (background-task registry and persistent shell) paired with its explicit shutdown hook.
@@ -1193,11 +1193,8 @@ mod tests {
         );
         let scalar = serde_json::json!("opaque");
         assert_eq!(
-            merge_host_identity_metadata(
-                Some(scalar.clone()),
-                distill_tool_protocol::HOST_KIND_DAEMON
-            )
-            .unwrap(),
+            merge_host_identity_metadata(Some(scalar.clone()), distill_tool_protocol::HOST_KIND_DAEMON)
+                .unwrap(),
             scalar
         );
     }

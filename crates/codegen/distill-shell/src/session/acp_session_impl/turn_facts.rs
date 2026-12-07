@@ -308,48 +308,18 @@ pub(crate) fn looks_like_check_command(command: &str) -> bool {
         ("maestro", "test"),
     ];
     // `xcodebuild -list` or `-showBuildSettings` name no action.
-    const XCODEBUILD_ACTIONS: &[&str] = &[
-        "build",
-        "test",
-        "build-for-testing",
-        "test-without-building",
-        "analyze",
-    ];
+    const XCODEBUILD_ACTIONS: &[&str] =
+        &["build", "test", "build-for-testing", "test-without-building", "analyze"];
     const RUNNERS: &[&str] = &[
-        "cargo",
-        "npm",
-        "pnpm",
-        "yarn",
-        "bun",
-        "go",
-        "make",
-        "mix",
-        "dotnet",
-        "deno",
-        "swift",
-        "flutter",
-        "gradle",
-        "./gradlew",
-        "mvn",
-        "uv",
-        "poetry",
+        "cargo", "npm", "pnpm", "yarn", "bun", "go", "make", "mix", "dotnet", "deno", "swift",
+        "flutter", "gradle", "./gradlew", "mvn", "uv", "poetry",
     ];
     const VERBS: &[&str] = &[
-        "test",
-        "tests",
-        "check",
-        "build",
-        "lint",
-        "typecheck",
-        "vet",
-        "clippy",
-        "nextest",
+        "test", "tests", "check", "build", "lint", "typecheck", "vet", "clippy", "nextest",
     ];
     // A package script such as `e2e`, `test:e2e` or `ios:build`.
-    let is_check_script = |word: &str| {
-        word.split(':')
-            .any(|part| part == "e2e" || VERBS.contains(&part))
-    };
+    let is_check_script =
+        |word: &str| word.split(':').any(|part| part == "e2e" || VERBS.contains(&part));
     let lowered = command.to_ascii_lowercase();
     let words: Vec<&str> = lowered
         .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
@@ -390,9 +360,7 @@ pub(crate) fn is_delivery_command(command: &str) -> bool {
         let mut words = stage
             .split_whitespace()
             .skip_while(|word| word.contains('=') && !word.starts_with('-'));
-        let program = words
-            .next()
-            .map(|word| word.rsplit('/').next().unwrap_or(word));
+        let program = words.next().map(|word| word.rsplit('/').next().unwrap_or(word));
         match program {
             Some("git") => {
                 while let Some(word) = words.next() {
@@ -758,16 +726,11 @@ fn check_output_hash(output: &str, failed: bool) -> String {
     for line in output.lines() {
         // Cargo/pytest append execution time as "in 0.12s". Keep every
         // other byte, including evidence outside the displayed tail.
-        let stable = line
-            .rsplit_once(" in ")
-            .filter(|(_, duration)| {
-                duration.strip_suffix('s').is_some_and(|seconds| {
-                    seconds
-                        .parse::<f64>()
-                        .is_ok_and(|value| value.is_finite() && value >= 0.0)
-                })
+        let stable = line.rsplit_once(" in ").filter(|(_, duration)| {
+            duration.strip_suffix('s').is_some_and(|seconds| {
+                seconds.parse::<f64>().is_ok_and(|value| value.is_finite() && value >= 0.0)
             })
-            .map_or(line, |(prefix, _)| prefix);
+        }).map_or(line, |(prefix, _)| prefix);
         hash.update(stable.as_bytes());
         hash.update(b"\n");
     }
@@ -910,10 +873,7 @@ mod tests {
         facts.note_tool_result("", &task("completed", Some(0)));
         let checks = facts.recorded_checks();
         assert_eq!(checks.len(), 1);
-        assert_eq!(
-            checks[0].command,
-            "npx playwright test e2e/web/zz-goal-proof.spec.ts"
-        );
+        assert_eq!(checks[0].command, "npx playwright test e2e/web/zz-goal-proof.spec.ts");
         assert_eq!(checks[0].outcome, CheckOutcome::Passed);
         facts.note_tool_result("", &task("completed", Some(1)));
         assert!(

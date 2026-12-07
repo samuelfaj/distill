@@ -153,8 +153,13 @@ impl SessionActor {
         parent_prompt_id: Option<&str>,
         incomplete: bool,
     ) -> Result<SubagentUsageApply, ()> {
-        self.record_subagent_usage_with_attributions(by_model, &[], parent_prompt_id, incomplete)
-            .await
+        self.record_subagent_usage_with_attributions(
+            by_model,
+            &[],
+            parent_prompt_id,
+            incomplete,
+        )
+        .await
     }
 
     pub(super) async fn record_subagent_usage_with_attributions(
@@ -204,10 +209,7 @@ impl SessionActor {
     ) -> Result<
         (
             SubagentUsageApply,
-            Option<(
-                distill_chat_state::UsageLedger,
-                distill_chat_state::UsageLedger,
-            )>,
+            Option<(distill_chat_state::UsageLedger, distill_chat_state::UsageLedger)>,
         ),
         (),
     > {
@@ -259,10 +261,7 @@ impl SessionActor {
     async fn persist_session_only_subagent_usage(
         &self,
         parent_prompt_id: Option<&str>,
-        late: Option<(
-            distill_chat_state::UsageLedger,
-            distill_chat_state::UsageLedger,
-        )>,
+        late: Option<(distill_chat_state::UsageLedger, distill_chat_state::UsageLedger)>,
     ) {
         let (Some(prompt_id), Some((slice, session))) = (parent_prompt_id, late) else {
             self.persist_live_usage().await;

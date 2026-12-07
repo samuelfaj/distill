@@ -872,9 +872,9 @@ mod tests {
     }
     #[test]
     fn write_scoped_and_dynamic_inputs_map_to_edit_not_read() {
-        use distill_tool_types::TaskToolInput;
         use distill_tools::implementations::opencode::edit::EditInput;
         use distill_tools::types::ToolInput;
+        use distill_tool_types::TaskToolInput;
         let edit = ToolInput::from(EditInput {
             file_path: "/tmp/denied.txt".into(),
             old_string: "ORIGINAL".into(),

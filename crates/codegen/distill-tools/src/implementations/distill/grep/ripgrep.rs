@@ -1,7 +1,7 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
-use distill_tool_runtime::{ToolError, ToolErrorKind};
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use distill_tool_runtime::{ToolError, ToolErrorKind};
 
 #[cfg(bundle_rg)]
 const RG_BYTES: &[u8] = include_bytes!(concat!(

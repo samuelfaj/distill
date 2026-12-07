@@ -1,8 +1,5 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 //! [`WorkspaceHandle`] -- public handle to a workspace instance.
-use distill_hunk_tracker::{HunkTrackerActor, HunkTrackerHandle, TrackingMode};
-use distill_tool_protocol::turn_hook::TurnHookOutcome;
-use distill_tool_protocol::{SessionId, ToolId, ToolServerStatusPayload};
 use fastrace::future::FutureExt as _;
 use fastrace::local::LocalSpan;
 use prometheus::{
@@ -12,6 +9,9 @@ use prometheus::{
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use distill_hunk_tracker::{HunkTrackerActor, HunkTrackerHandle, TrackingMode};
+use distill_tool_protocol::turn_hook::TurnHookOutcome;
+use distill_tool_protocol::{SessionId, ToolId, ToolServerStatusPayload};
 /// Default SIGTERM drain budget (ms); override via `GROK_WORKSPACE_TERMINATION_GRACE_MS`.
 /// 45s fits under the K8s grace period.
 const DEFAULT_TERMINATION_GRACE_MS: u64 = 45_000;
@@ -195,8 +195,8 @@ use crate::telemetry::dc_log;
 use crate::workspace_ops::{
     GetFileEntry, GetFileResult, GetFilesRes, PutFileEntry, PutFileResult, PutFilesRes,
 };
-use distill_diag_server::DiagHandle;
 use distill_file_utils::queue::EnqueueOutcome;
+use distill_diag_server::DiagHandle;
 use distill_session_events::types::CancellationCategory;
 use distill_session_events::{Event, SessionRelationship, TurnOutcomeLabel};
 use distill_tool_protocol::turn_hook::{AfterTurnAckPayload, AfterTurnAckStatus};
@@ -421,7 +421,9 @@ pub struct WorkspaceHandle {
 }
 type AcknowledgedNotifyChannel = (
     distill_tools::notification::types::ToolNotificationHandle,
-    tokio::sync::mpsc::UnboundedReceiver<distill_tools::notification::AcknowledgedToolNotification>,
+    tokio::sync::mpsc::UnboundedReceiver<
+        distill_tools::notification::AcknowledgedToolNotification,
+    >,
 );
 /// Builds with no forwarder. They must not open the channel, because an unread one blocks every delete.
 fn acknowledged_notify_channel(_enabled: bool) -> Option<AcknowledgedNotifyChannel> {
@@ -2780,10 +2782,9 @@ impl WorkspaceHandle {
             let hub_guard = self.shared.hub_handle.lock().await;
             hub_guard.as_ref().map(|hub| hub.server.clone())
         };
-        if let (Some(tool_server), Ok(sid)) = (
-            tool_server,
-            distill_tool_protocol::SessionId::new(session_id),
-        ) {
+        if let (Some(tool_server), Ok(sid)) =
+            (tool_server, distill_tool_protocol::SessionId::new(session_id))
+        {
             for server in servers.values() {
                 for tool_id in &server.tool_ids {
                     let _ = crate::mcp::HubToolRegistry::unregister_tool_dynamic(
@@ -3999,8 +4000,9 @@ fn build_session_routed_handlers(
             Some(def.function.parameters.clone()),
             ws.clone(),
         ) {
-            Ok(handler) => handlers
-                .push(Arc::new(handler) as Arc<dyn distill_computer_hub_sdk::ToolServerHandler>),
+            Ok(handler) => {
+                handlers.push(Arc::new(handler) as Arc<dyn distill_computer_hub_sdk::ToolServerHandler>)
+            }
             Err(e) => {
                 tracing::warn!(
                     tool = %def.function.name,
@@ -4554,9 +4556,7 @@ async fn enqueue_workspace_tool_definitions(
 }
 /// Single source of truth for mapping a turn-hook outcome to the `events.jsonl` [`TurnOutcomeLabel`].
 /// Kept as one `match` so the two enums cannot drift and the mapping is never duplicated across call sites.
-fn turn_outcome_label(
-    outcome: distill_tool_protocol::turn_hook::TurnHookOutcome,
-) -> TurnOutcomeLabel {
+fn turn_outcome_label(outcome: distill_tool_protocol::turn_hook::TurnHookOutcome) -> TurnOutcomeLabel {
     use distill_tool_protocol::turn_hook::TurnHookOutcome;
     match outcome {
         TurnHookOutcome::Completed => TurnOutcomeLabel::Completed,

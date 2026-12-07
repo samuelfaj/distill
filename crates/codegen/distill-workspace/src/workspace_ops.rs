@@ -20,6 +20,12 @@ use crate::handle::WorkspaceHandle;
 use crate::worktree::{ApplyWorktreeRequest, CreateWorktreeRequest, RemoveWorktreeRequest};
 use async_trait::async_trait;
 use base64::Engine;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use distill_computer_hub_sdk::ToolHarness;
 use distill_tools::types::output::ToolRunResult;
 use distill_tools::types::resources::SessionFolder;
@@ -70,12 +76,6 @@ pub use distill_workspace_types::rpc::worktree::{
     WorktreeGcReq, WorktreeListReq, WorktreeSalvageReq, WorktreeShowReq,
 };
 pub use distill_workspace_types::rpc::{RpcActivityClass, WorkspaceRpc};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::io::Write;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 /// Implements [`WorkspaceRpc`] for request types whose responses reference crate-internal types and so cannot live in the types crate.
 /// The activity class is a required argument for the same reason the trait const has no default: every method's author must decide.
 macro_rules! workspace_rpc {
@@ -193,9 +193,7 @@ fn file_content_view_to_wire(
         content: view.content,
     }
 }
-fn file_content_entry_to_wire(
-    entry: distill_hunk_tracker::FileContentEntry,
-) -> FileContentEntryWire {
+fn file_content_entry_to_wire(entry: distill_hunk_tracker::FileContentEntry) -> FileContentEntryWire {
     FileContentEntryWire {
         path: entry.path,
         baseline: file_content_view_to_wire(entry.baseline),
@@ -1784,8 +1782,8 @@ impl WorkspaceOps {
                     )
                 })?;
                 let mut ctx = distill_tool_runtime::ToolCallContext::default();
-                ctx.call_id = distill_tool_protocol::ToolCallId::new(call_id.to_owned())
-                    .unwrap_or(ctx.call_id);
+                ctx.call_id =
+                    distill_tool_protocol::ToolCallId::new(call_id.to_owned()).unwrap_or(ctx.call_id);
                 let mut stream = client.harness().call(tool_id, args, ctx).await;
                 let typed = crate::hub_channel::consume_stream_terminal(&mut stream)
                     .await
@@ -2021,8 +2019,9 @@ mod tests {
             unreachable!("for_test builds a local handle");
         };
         let sid = "sess-teardown";
-        let toolset =
-            std::sync::Arc::new(distill_tools::registry::types::FinalizedToolset::empty_for_test());
+        let toolset = std::sync::Arc::new(
+            distill_tools::registry::types::FinalizedToolset::empty_for_test(),
+        );
         let weak = std::sync::Arc::downgrade(&toolset);
         ops.bind_local_session(
             sid,
@@ -2218,9 +2217,9 @@ mod tests {
     /// A `SessionSummary` (with a turn carrying a hunk) mirrors identically.
     #[test]
     fn session_summary_to_wire_serializes_identically() {
+        use std::sync::Arc;
         use distill_hunk_tracker::SessionSummary;
         use distill_hunk_tracker::types::{Hunk, HunkSource, TurnSummary};
-        use std::sync::Arc;
         let hunk = Hunk::file_created(
             std::path::PathBuf::from("/repo/a.rs"),
             "x\n".to_string(),

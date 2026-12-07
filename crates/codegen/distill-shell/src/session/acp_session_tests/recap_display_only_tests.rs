@@ -73,11 +73,9 @@ fn install_display_catalog(
 }
 
 fn set_utility_review_choices(choices: &[&str]) {
-    crate::jev::set_test_decision_answers(
-        choices
-            .iter()
-            .map(|choice| Some(crate::jev_cheap::test_utility_review_answer(choice))),
-    );
+    crate::jev::set_test_decision_answers(choices.iter().map(|choice| {
+        Some(crate::jev_cheap::test_utility_review_answer(choice))
+    }));
 }
 
 /// Review choices for a turn summary (one source line) followed by a title

@@ -3023,7 +3023,8 @@ fn dashboard_worker_model_keeps_main_selection() {
     app.models.set_current(acp::ModelId::new("main"), None);
     open_dashboard(&mut app);
 
-    let effects = dispatch_dashboard_dispatch_slash(&mut app, "/worker-model worker".into());
+    let effects =
+        dispatch_dashboard_dispatch_slash(&mut app, "/worker-model worker".into());
 
     assert!(matches!(
         effects.as_slice(),
@@ -3034,17 +3035,16 @@ fn dashboard_worker_model_keeps_main_selection() {
     ));
     assert_eq!(app.models.current_model_id_str(), Some("main"));
     assert_eq!(
-        app.models.worker_model.as_ref().map(|id| id.0.as_ref()),
+        app.models
+            .worker_model
+            .as_ref()
+            .map(|id| id.0.as_ref()),
         Some("worker")
     );
     let dashboard = app.dashboard.as_ref().unwrap();
     assert!(dashboard.pending_model.is_none());
     assert_eq!(
-        dashboard
-            .models
-            .worker_model
-            .as_ref()
-            .map(|id| id.0.as_ref()),
+        dashboard.models.worker_model.as_ref().map(|id| id.0.as_ref()),
         Some("worker"),
         "the dashboard snapshot shows the saved worker model"
     );
@@ -3229,21 +3229,15 @@ fn dashboard_slash_usage_remains_visible_for_external_auth() {
     open_dashboard(&mut app);
     let before = app.agents.len();
     let effects = dispatch_dashboard_dispatch_slash(&mut app, "/usage".into());
-    assert_eq!(
-        effects.len(),
-        2,
-        "independent providers remain fetchable: {effects:?}"
-    );
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::FetchChatGptUsage { agent_id: None, .. }))
-    );
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::FetchOpenRouterUsage { agent_id: None, .. }))
-    );
+    assert_eq!(effects.len(), 2, "independent providers remain fetchable: {effects:?}");
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::FetchChatGptUsage { agent_id: None, .. }
+    )));
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::FetchOpenRouterUsage { agent_id: None, .. }
+    )));
     assert_eq!(app.agents.len(), before, "must not add an agent");
     assert_eq!(app.dashboard.as_ref().unwrap().dispatch.text(), "");
     assert!(app.dashboard.as_ref().unwrap().error_toast.is_none());
@@ -3267,12 +3261,7 @@ fn dashboard_slash_usage_opens_dashboard_modal() {
     open_dashboard(&mut app);
     let before = app.agents.len();
     let effects = dispatch_dashboard_dispatch_slash(&mut app, "/usage".into());
-    let [
-        Effect::FetchAppBilling { nonce },
-        Effect::FetchChatGptUsage { .. },
-        Effect::FetchOpenRouterUsage { .. },
-    ] = effects.as_slice()
-    else {
+    let [Effect::FetchAppBilling { nonce }, Effect::FetchChatGptUsage { .. }, Effect::FetchOpenRouterUsage { .. }] = effects.as_slice() else {
         panic!("session-less open refreshes Grok and independent providers, got: {effects:?}");
     };
     assert_ne!(
@@ -3420,11 +3409,7 @@ fn dashboard_slash_usage_redirect_url_fetches_independent_providers_without_bill
     app.usage_billing_redirect_url = Some("https://billing.example.com/me".to_string());
     open_dashboard(&mut app);
     let effects = dispatch_dashboard_dispatch_slash(&mut app, "/usage".into());
-    assert_eq!(
-        effects.len(),
-        2,
-        "Grok redirect skips only billing fetch: {effects:?}"
-    );
+    assert_eq!(effects.len(), 2, "Grok redirect skips only billing fetch: {effects:?}");
     let modal = dashboard_usage_modal(&app);
     assert!(!modal.billing_loading);
     assert_ne!(modal.fetch_nonce, 0);
@@ -3442,11 +3427,7 @@ fn dashboard_slash_usage_team_account_skips_billing_fetch() {
     app.sync_billing_surface_to_agents();
     open_dashboard(&mut app);
     let effects = dispatch_dashboard_dispatch_slash(&mut app, "/usage".into());
-    assert_eq!(
-        effects.len(),
-        2,
-        "independent providers remain fetchable: {effects:?}"
-    );
+    assert_eq!(effects.len(), 2, "independent providers remain fetchable: {effects:?}");
     let modal = dashboard_usage_modal(&app);
     assert!(!modal.ctx.usage_visible);
     assert!(!modal.billing_loading);
@@ -3460,11 +3441,7 @@ fn dashboard_slash_usage_in_chat_mode_marks_modal_chat_kind() {
     app.chat_mode = true;
     open_dashboard(&mut app);
     let effects = dispatch_dashboard_dispatch_slash(&mut app, "/usage".into());
-    assert_eq!(
-        effects.len(),
-        2,
-        "chat kind skips Grok billing only: {effects:?}"
-    );
+    assert_eq!(effects.len(), 2, "chat kind skips Grok billing only: {effects:?}");
     let modal = dashboard_usage_modal(&app);
     assert!(modal.ctx.chat_kind);
     assert!(!modal.billing_loading);

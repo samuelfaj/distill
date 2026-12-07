@@ -67,8 +67,8 @@ pub(super) fn dispatch_cancel_turn(app: &mut AppView) -> Vec<Effect> {
             && agent.cancel_turn_view.is_none()
             && agent.active_modal.is_none()
             && agent.feedback_modal.is_none())
-        .then_some(agent.side_parent)
-        .flatten()
+            .then_some(agent.side_parent)
+            .flatten()
     });
     if let Some(parent_id) = side_return
         && app.agents.contains_key(&parent_id)

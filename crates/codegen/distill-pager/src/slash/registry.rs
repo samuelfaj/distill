@@ -363,6 +363,7 @@ impl CommandRegistry {
         self.set_command_visible("voice", visible);
     }
 
+
     /// Test-only: put `name` in (or out of) the menu-only hide set so unit tests can cover [`Self::get`] vs [`Self::get_for_dispatch`].
     #[cfg(test)]
     pub(crate) fn set_menu_hidden_for_test(&mut self, name: &str, hidden: bool) {
@@ -1272,6 +1273,7 @@ mod tests {
                 .any(|t| t.canonical == "always-approve")
         );
     }
+
 
     /// `get_for_dispatch` only bypasses the menu-only hide.
     /// Hard-hidden (feature-gated), tier-restricted, and tool-gated commands stay unresolvable for dispatch, exactly like `get()`.

@@ -66,10 +66,7 @@ enum DetachedAnswer {
 type FailureMarks = (u64, usize);
 
 fn failure_marks(facts: &super::turn_facts::TurnFacts) -> FailureMarks {
-    (
-        facts.failed_tool_count(),
-        checks_with(facts, CheckOutcome::Failed),
-    )
+    (facts.failed_tool_count(), checks_with(facts, CheckOutcome::Failed))
 }
 
 fn checks_with(facts: &super::turn_facts::TurnFacts, outcome: CheckOutcome) -> usize {
@@ -286,8 +283,8 @@ fn mode_question_v2(
 }
 
 /// The first wording: one sentence per mode, judged on the next action.
-fn mode_question_v1() -> Option<std::collections::BTreeMap<String, distill_workspace::jev::Question>>
-{
+fn mode_question_v1()
+-> Option<std::collections::BTreeMap<String, distill_workspace::jev::Question>> {
     let criteria = MODES
         .iter()
         .map(|mode| {
@@ -407,8 +404,7 @@ impl SessionActor {
     /// this session: `tier_routing_allowed` without its mode check, since the
     /// pick decides the mode.
     fn tier_routing_available(&self) -> bool {
-        self.jev_effort_auto
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.jev_effort_auto.load(std::sync::atomic::Ordering::Relaxed)
             && !self.child_model_routing_locked()
             && !self.child_jev_routing_locked()
             && !self.jev_ledger.borrow().tier_route_off
@@ -1052,10 +1048,7 @@ mod tests {
                 assert_eq!(next["current_mode"], "ultrasave");
                 assert_eq!(next["previous_turn"]["mode"], "ultrasave");
                 assert_eq!(next["previous_turn"]["failed_tool_calls"], 1);
-                assert_eq!(
-                    next["micro_action"]["step"], "first_step",
-                    "still a new request"
-                );
+                assert_eq!(next["micro_action"]["step"], "first_step", "still a new request");
                 assert!(next["worker_model_configured"].is_boolean(), "kept: {next}");
                 // UltraSave is current here, so the mode-free gate must agree
                 // with the gate the tier route itself applies.
@@ -1075,10 +1068,7 @@ mod tests {
         use ExecutionMode::{Normal, Ultrasave};
         assert_eq!(request_start_mode(Normal, 0.4, Ultrasave, 0.5), Ultrasave);
         assert_eq!(request_start_mode(Normal, 0.5, Ultrasave, 0.5), Normal);
-        assert_eq!(
-            REQUEST_START_PROBABILITY_FLOOR, 0.0,
-            "fit it from decision data first"
-        );
+        assert_eq!(REQUEST_START_PROBABILITY_FLOOR, 0.0, "fit it from decision data first");
         tokio::task::LocalSet::new()
             .run_until(async {
                 let actor = super::super::support::plain_actor().await;
@@ -1112,11 +1102,7 @@ mod tests {
     async fn review(actor: &SessionActor, mode: &str, round: usize) -> bool {
         crate::jev::set_test_decision_answers([Some(answer(mode, 0.9))]);
         let switched = actor.jev_auto_review_mode("rename a variable", round).await;
-        assert_eq!(
-            crate::jev::test_decision_answers_remaining(),
-            0,
-            "round {round} was reviewed"
-        );
+        assert_eq!(crate::jev::test_decision_answers_remaining(), 0, "round {round} was reviewed");
         switched
     }
 
@@ -1145,43 +1131,25 @@ mod tests {
                 actor.execution_mode.store_auto(Normal);
                 report_prompt_tokens(&actor, LARGE);
 
-                assert!(
-                    review(&actor, "ultrasave", 1).await,
-                    "Normal is left at round 1"
-                );
+                assert!(review(&actor, "ultrasave", 1).await, "Normal is left at round 1");
                 assert!(!review(&actor, "ultracode", 2).await, "inside the dwell");
                 assert!(!review(&actor, "ultracode", 3).await, "inside the dwell");
-                assert!(
-                    !review(&actor, "normal", 4).await,
-                    "no return without a new failure"
-                );
+                assert!(!review(&actor, "normal", 4).await, "no return without a new failure");
                 assert_eq!(actor.execution_mode.load(), Ultrasave);
-                assert!(
-                    review(&actor, "ultracode", 5).await,
-                    "a mode never left is free after the dwell"
-                );
+                assert!(review(&actor, "ultracode", 5).await, "a mode never left is free after the dwell");
                 assert_eq!(actor.execution_mode.load(), Ultracode);
 
-                assert!(
-                    !review(&actor, "ultrasave", 8).await,
-                    "UltraSave was left at round 5"
-                );
+                assert!(!review(&actor, "ultrasave", 8).await, "UltraSave was left at round 5");
                 actor
                     .jev_ledger
                     .borrow_mut()
                     .facts
                     .note_tool_result("call-1", &failed_command());
-                assert!(
-                    review(&actor, "ultrasave", 9).await,
-                    "a new failure reopens a left mode"
-                );
+                assert!(review(&actor, "ultrasave", 9).await, "a new failure reopens a left mode");
 
                 // A small prompt: a miss is cheap, so the rules step aside.
                 report_prompt_tokens(&actor, LARGE - 1);
-                assert!(
-                    review(&actor, "ultracode", 10).await,
-                    "return inside the dwell"
-                );
+                assert!(review(&actor, "ultracode", 10).await, "return inside the dwell");
                 assert_eq!(actor.execution_mode.load(), Ultracode);
                 crate::jev::clear_test_decision_answers();
                 crate::jev::clear_test_flags();

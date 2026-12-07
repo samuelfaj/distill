@@ -521,10 +521,7 @@ pub enum Action {
     /// Payload is the registry's canonical string (`default` | `allow_once` | `allow_always` | `reject`).
     SetDefaultSelectedPermission(String),
     /// Set `[models].main_variant` / `worker_variant` (`key`), value one of floor|nitro|exacto|none.
-    SetOpenrouterVariant {
-        key: &'static str,
-        value: String,
-    },
+    SetOpenrouterVariant { key: &'static str, value: String },
     /// Run `then` (a model selection), then persist the OpenRouter variant for `key` (`main_variant` / `worker_variant`).
     WithOpenrouterVariant {
         key: &'static str,
@@ -2553,9 +2550,7 @@ pub enum WorkspaceWriteCompletion {
 #[allow(clippy::large_enum_variant)]
 pub enum TaskResult {
     AccountsLoginFeedback {
-        agent_id: AgentId,
-        instance: u64,
-        seq: u64,
+        agent_id: AgentId, instance: u64, seq: u64,
         feedback: Option<distill_shell::accounts::AccountLoginFeedback>,
     },
     AccountsFinished {
@@ -2597,10 +2592,7 @@ pub enum TaskResult {
         agent_id: AgentId,
         memory_mode: Option<distill_shell::config::MemoryMode>,
         /// Actual session mode and choice from ACP; older responses default to Normal.
-        execution_mode: Option<(
-            distill_tool_types::ExecutionMode,
-            distill_tool_types::ExecutionModeChoice,
-        )>,
+        execution_mode: Option<(distill_tool_types::ExecutionMode, distill_tool_types::ExecutionModeChoice)>,
         result: Box<TaskResult>,
     },
     /// A `command` status line finished.

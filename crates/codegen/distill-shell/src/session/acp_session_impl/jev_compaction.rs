@@ -127,11 +127,8 @@ pub(crate) async fn digest_cold_compaction_items(
     let mut chunks_left = COLD_DIGEST_MAX_CHUNKS;
     let mut work = Vec::new();
     for candidate in distill_chat_state::cold_compaction_candidates(&items) {
-        let Some(stored) = store(
-            &candidate.tool_name,
-            &candidate.arguments,
-            &candidate.payload,
-        ) else {
+        let Some(stored) = store(&candidate.tool_name, &candidate.arguments, &candidate.payload)
+        else {
             stats.unstored += 1;
             continue;
         };
@@ -141,16 +138,15 @@ pub(crate) async fn digest_cold_compaction_items(
         work.push((candidate, stored, plan));
     }
     let deadline = tokio::time::Instant::now() + timeout;
-    let selections =
-        futures::future::join_all(work.iter().map(|(candidate, stored, plan)| async move {
-            match (lane, plan) {
-                (Some(lane), Some(plan)) => {
-                    run_cold_selection(lane, plan, &candidate.payload, stored, deadline).await
-                }
-                _ => None,
+    let selections = futures::future::join_all(work.iter().map(|(candidate, stored, plan)| async move {
+        match (lane, plan) {
+            (Some(lane), Some(plan)) => {
+                run_cold_selection(lane, plan, &candidate.payload, stored, deadline).await
             }
-        }))
-        .await;
+            _ => None,
+        }
+    }))
+    .await;
     for ((candidate, stored, _), selection) in work.into_iter().zip(selections) {
         let selected = selection.is_some();
         let text = selection.unwrap_or_else(|| {
@@ -418,30 +414,29 @@ pub(crate) async fn working_set_excerpts(
         work.push((read, units, cap, stored));
     }
     let deadline = tokio::time::Instant::now() + timeout;
-    let selections =
-        futures::future::join_all(work.iter().map(|(_, units, cap, stored)| async move {
-            let required = vec![false; units.len()];
-            tokio::time::timeout_at(
-                deadline,
-                select_units_with_lane(
-                    lane,
-                    &UnitSelection {
-                        units,
-                        required: &required,
-                        kind: UnitKind::Lines,
-                        question: WORKING_SET_QUESTION,
-                        source_kind: WORKING_SET_SOURCE,
-                        handle: stored,
-                        cap: *cap,
-                        review: SelectionReview::Selected,
-                        attribute_to_prompt: false,
-                    },
-                ),
-            )
-            .await
-            .ok()
-        }))
-        .await;
+    let selections = futures::future::join_all(work.iter().map(|(_, units, cap, stored)| async move {
+        let required = vec![false; units.len()];
+        tokio::time::timeout_at(
+            deadline,
+            select_units_with_lane(
+                lane,
+                &UnitSelection {
+                    units,
+                    required: &required,
+                    kind: UnitKind::Lines,
+                    question: WORKING_SET_QUESTION,
+                    source_kind: WORKING_SET_SOURCE,
+                    handle: stored,
+                    cap: *cap,
+                    review: SelectionReview::Selected,
+                    attribute_to_prompt: false,
+                },
+            ),
+        )
+        .await
+        .ok()
+    }))
+    .await;
     let mut section = String::new();
     for ((read, units, _, stored), selected) in work.iter().zip(selections) {
         let Some(kept) = selected.and_then(|selected| selected.kept) else {
@@ -486,9 +481,7 @@ impl SessionActor {
             items,
             lane.as_ref(),
             |tool, args, payload| {
-                crate::session::chat_persistence::archive_evicted_text_at(
-                    tool, args, payload, &store_dir,
-                )
+                crate::session::chat_persistence::archive_evicted_text_at(tool, args, payload, &store_dir)
             },
             COLD_DIGEST_TIMEOUT,
         )
@@ -497,11 +490,7 @@ impl SessionActor {
         if stats.selected + stats.head_tail > 0 {
             usage.record_utility_outcome(
                 COLD_DIGEST_SOURCE,
-                if stats.selected > 0 {
-                    "digest:selected"
-                } else {
-                    "digest:head-tail"
-                },
+                if stats.selected > 0 { "digest:selected" } else { "digest:head-tail" },
                 stats.chunks as u64,
                 stats.bytes_in as u64,
                 stats.bytes_out as u64,
@@ -551,9 +540,7 @@ impl SessionActor {
             edited,
             lane.as_ref(),
             |tool, args, payload| {
-                crate::session::chat_persistence::archive_evicted_text_at(
-                    tool, args, payload, &store_dir,
-                )
+                crate::session::chat_persistence::archive_evicted_text_at(tool, args, payload, &store_dir)
             },
             |decision, chunks, bytes_in, bytes_out| {
                 usage.record_utility_outcome(
@@ -752,9 +739,7 @@ mod tests {
         items
             .iter()
             .find_map(|item| match item {
-                ConversationItem::ToolResult(tr) if tr.tool_call_id == id => {
-                    Some(tr.content.as_ref())
-                }
+                ConversationItem::ToolResult(tr) if tr.tool_call_id == id => Some(tr.content.as_ref()),
                 _ => None,
             })
             .expect("result present")
@@ -767,18 +752,10 @@ mod tests {
         let items = vec![
             ConversationItem::system("sys"),
             user("first"),
-            call(
-                "old",
-                "run_terminal_command",
-                serde_json::json!({"command": "cargo build"}),
-            ),
+            call("old", "run_terminal_command", serde_json::json!({"command": "cargo build"})),
             ConversationItem::tool_result("old", old.clone()),
             user("second"),
-            call(
-                "cur",
-                "run_terminal_command",
-                serde_json::json!({"command": "cargo test"}),
-            ),
+            call("cur", "run_terminal_command", serde_json::json!({"command": "cargo test"})),
             ConversationItem::tool_result("cur", current.clone()),
         ];
         (items, old, current)
@@ -787,10 +764,7 @@ mod tests {
     /// A utility lane on a mock endpoint that answers `answers` in order.
     async fn answering_lane(
         answers: &[&str],
-    ) -> (
-        distill_test_support::MockInferenceServer,
-        crate::jev_cheap::CheapLane,
-    ) {
+    ) -> (distill_test_support::MockInferenceServer, crate::jev_cheap::CheapLane) {
         use distill_test_support::{MockInferenceServer, MockModelEntry, ScriptedResponse};
         let server = MockInferenceServer::start_with_models(vec![
             MockModelEntry::new("utility-model").with_api_backend("chat_completions"),
@@ -842,15 +816,9 @@ mod tests {
         let (items, stats) =
             digest_cold_compaction_items(items, None, stored, COLD_DIGEST_TIMEOUT).await;
         let digest = result_text(&items, "old");
-        assert!(
-            digest.starts_with(distill_chat_state::COMPACTION_DIGEST_MARKER),
-            "{digest}"
-        );
+        assert!(digest.starts_with(distill_chat_state::COMPACTION_DIGEST_MARKER), "{digest}");
         assert!(digest.contains("/store/original.txt"), "{digest}");
-        assert!(
-            digest.contains(old.lines().next().expect("head")),
-            "{digest}"
-        );
+        assert!(digest.contains(old.lines().next().expect("head")), "{digest}");
         assert_eq!(result_text(&items, "cur"), current);
         assert_eq!((stats.selected, stats.head_tail, stats.unstored), (0, 1, 0));
     }
@@ -879,10 +847,7 @@ mod tests {
         crate::jev::clear_test_flags();
         let digest = result_text(&items, "old");
         assert_eq!(stats.selected, 1, "{digest}");
-        assert!(
-            digest.contains("selected line 60:"),
-            "a picked line stays verbatim: {digest}"
-        );
+        assert!(digest.contains("selected line 60:"), "a picked line stays verbatim: {digest}");
         assert!(!digest.contains("selected line 120:"), "{digest}");
         assert!(digest.contains("/store/original.txt"), "{digest}");
         assert!(digest.len() < old.len() * 70 / 100);
@@ -946,29 +911,18 @@ mod tests {
         let mut items = vec![ConversationItem::system("sys"), user("first")];
         for i in 0..3 {
             let id = format!("old{i}");
-            items.push(call(
-                &id,
-                "run_terminal_command",
-                serde_json::json!({"command": format!("make {i}")}),
-            ));
-            items.push(ConversationItem::tool_result(
-                id,
-                numbered(&format!("stalled{i}"), 200),
-            ));
+            items.push(call(&id, "run_terminal_command", serde_json::json!({"command": format!("make {i}")})));
+            items.push(ConversationItem::tool_result(id, numbered(&format!("stalled{i}"), 200)));
         }
         items.push(user("second"));
         let timeout = std::time::Duration::from_millis(400);
         let started = std::time::Instant::now();
-        let (items, stats) =
-            digest_cold_compaction_items(items, Some(&lane), stored, timeout).await;
+        let (items, stats) = digest_cold_compaction_items(items, Some(&lane), stored, timeout).await;
         let elapsed = started.elapsed();
         crate::jev::clear_test_flags();
         assert_eq!((stats.selected, stats.head_tail), (0, 3));
         assert!(result_text(&items, "old2").contains("stalled2 line 0:"));
-        assert!(
-            elapsed < timeout * 2,
-            "three stalled selections waited {elapsed:?}"
-        );
+        assert!(elapsed < timeout * 2, "three stalled selections waited {elapsed:?}");
     }
 
     /// The same for the post-compaction excerpts: a stalled lane costs one
@@ -981,15 +935,8 @@ mod tests {
         let mut conversation = vec![ConversationItem::system("sys"), user("fix the parser")];
         for name in ["a", "b", "c"] {
             let id = format!("r{name}");
-            conversation.push(call(
-                &id,
-                "read_file",
-                serde_json::json!({"target_file": format!("src/{name}.rs")}),
-            ));
-            conversation.push(ConversationItem::tool_result(
-                id,
-                numbered(&format!("stalled-ws-{name}"), 60),
-            ));
+            conversation.push(call(&id, "read_file", serde_json::json!({"target_file": format!("src/{name}.rs")})));
+            conversation.push(ConversationItem::tool_result(id, numbered(&format!("stalled-ws-{name}"), 60)));
         }
         let timeout = std::time::Duration::from_millis(400);
         let mut decisions = Vec::new();
@@ -1007,10 +954,7 @@ mod tests {
         crate::jev::clear_test_flags();
         assert!(excerpt.is_none());
         assert_eq!(decisions, vec!["excerpt:failed"; 3]);
-        assert!(
-            elapsed < timeout * 2,
-            "three stalled selections waited {elapsed:?}"
-        );
+        assert!(elapsed < timeout * 2, "three stalled selections waited {elapsed:?}");
     }
 
     fn edited(paths: &[&str]) -> std::collections::BTreeSet<String> {
@@ -1025,29 +969,13 @@ mod tests {
         let conversation = vec![
             ConversationItem::system("sys"),
             user("fix the parser"),
-            call(
-                "r1",
-                "read_file",
-                serde_json::json!({"target_file": "src/parser.rs"}),
-            ),
+            call("r1", "read_file", serde_json::json!({"target_file": "src/parser.rs"})),
             ConversationItem::tool_result("r1", numbered("parser", 20)),
-            call(
-                "r2",
-                "read_file",
-                serde_json::json!({"target_file": "/repo/src/lexer.rs"}),
-            ),
+            call("r2", "read_file", serde_json::json!({"target_file": "/repo/src/lexer.rs"})),
             ConversationItem::tool_result("r2", numbered("lexer", 20)),
-            call(
-                "e1",
-                "edit_file",
-                serde_json::json!({"target_file": "/repo/src/lexer.rs"}),
-            ),
+            call("e1", "edit_file", serde_json::json!({"target_file": "/repo/src/lexer.rs"})),
             ConversationItem::tool_result("e1", "ok"),
-            call(
-                "r3",
-                "read_file",
-                serde_json::json!({"target_file": "README.md"}),
-            ),
+            call("r3", "read_file", serde_json::json!({"target_file": "README.md"})),
             ConversationItem::tool_result("r3", numbered("readme", 20)),
         ];
         let reads = working_set_reads(
@@ -1062,11 +990,7 @@ mod tests {
         vec![
             ConversationItem::system("sys"),
             user("fix the parser"),
-            call(
-                "r1",
-                "read_file",
-                serde_json::json!({"target_file": "src/parser.rs"}),
-            ),
+            call("r1", "read_file", serde_json::json!({"target_file": "src/parser.rs"})),
             ConversationItem::tool_result("r1", numbered(tag, 60)),
         ]
     }

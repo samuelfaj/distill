@@ -1,9 +1,9 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 use crate::implementations::distill::send_subagent_message::SendSubagentMessageOutput;
-use distill_tool_types::SubagentCompletedOutput;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use strip_ansi_escapes::strip_str;
+use distill_tool_types::SubagentCompletedOutput;
 /// `(added, removed)` line counts for the `edit.lines` telemetry counter.
 pub fn line_diff(old: &str, new: &str) -> (i64, i64) {
     let mut added = 0i64;
@@ -168,8 +168,7 @@ pub(crate) fn typed_tool_output_preserving_cco(
 ) -> distill_tool_runtime::TypedToolOutput {
     let cco = source.chat_completion_output();
     let value = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
-    distill_tool_runtime::TypedToolOutput::from_value(tool_id, value)
-        .with_chat_completion_output(cco)
+    distill_tool_runtime::TypedToolOutput::from_value(tool_id, value).with_chat_completion_output(cco)
 }
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ListDirContent {
@@ -1201,9 +1200,7 @@ impl distill_tool_runtime::ToolOutput for ToolOutput {
     fn chat_completion_output(&self) -> Option<distill_tool_runtime::ToolChatCompletionResponse> {
         match self {
             Self::Bash(bash) => distill_tool_runtime::ToolOutput::chat_completion_output(bash),
-            Self::SearchReplace(edit) => {
-                distill_tool_runtime::ToolOutput::chat_completion_output(edit)
-            }
+            Self::SearchReplace(edit) => distill_tool_runtime::ToolOutput::chat_completion_output(edit),
             _ => None,
         }
     }
@@ -1233,9 +1230,7 @@ impl distill_tool_runtime::ToolOutput for SearchReplaceEditsApplied {
             result: Some(distill_tool_runtime::ToolChatCompletion {
                 sender: "assistant".into(),
                 message_tag: Some("raw_function_result".into()),
-                code_execution_result: Some(
-                    distill_tool_runtime::ToolCodeExecutionResult::default(),
-                ),
+                code_execution_result: Some(distill_tool_runtime::ToolCodeExecutionResult::default()),
                 edit_file_result: self.edit_file_anchor(),
                 ..Default::default()
             }),
@@ -1309,9 +1304,9 @@ impl distill_tool_runtime::ToolOutput for MCPOutput {}
 mod tests {
     use super::*;
     use crate::implementations::distill::todo::{TodoPriority, TodoStatus};
+    use serde_json::json;
     use distill_tool_types::KillTaskResult;
     use distill_tool_types::{MultiTaskOutputResult, TaskOutputOutput, TaskOutputResult};
-    use serde_json::json;
     /// A reviewer reads the change, not two whole files: the diff keeps the
     /// changed lines and only the requested context around them.
     #[test]
@@ -2056,15 +2051,17 @@ mod tests {
             },
             raw_output_bytes: 123,
         };
-        let out = ToolOutput::TaskOutput(TaskOutputOutput::MultiResult(MultiTaskOutputResult {
-            mode: "wait_any".to_owned(),
-            results: vec![
-                child("done", "completed", "/tmp/done.log"),
-                child("running", "running", "/tmp/running.log"),
-                child("missing", "not_found", ""),
-            ],
-            summary: "1/3 tasks completed (wait_any)".to_owned(),
-        }));
+        let out = ToolOutput::TaskOutput(TaskOutputOutput::MultiResult(
+            MultiTaskOutputResult {
+                mode: "wait_any".to_owned(),
+                results: vec![
+                    child("done", "completed", "/tmp/done.log"),
+                    child("running", "running", "/tmp/running.log"),
+                    child("missing", "not_found", ""),
+                ],
+                summary: "1/3 tasks completed (wait_any)".to_owned(),
+            },
+        ));
         let prompt = out.to_prompt_format();
         for field in [
             "=== Multi-wait (wait_any) ===",
@@ -3042,8 +3039,7 @@ mod tests {
             0,
             false,
         );
-        let dropped =
-            distill_tool_runtime::TypedToolOutput::from_value(typed.tool_id, expected_value);
+        let dropped = distill_tool_runtime::TypedToolOutput::from_value(typed.tool_id, expected_value);
         assert!(dropped.chat_completion_output.is_none());
     }
     #[test]

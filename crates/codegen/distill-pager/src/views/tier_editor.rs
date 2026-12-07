@@ -8,9 +8,7 @@
 use crate::acp::ModelState;
 use crate::input::line_editor::{LineEditOutcome, LineEditor};
 use crate::theme::Theme;
-use crossterm::event::{
-    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use distill_pager_render::render::color::blend_color;
 use distill_shell::accounts::AutoStrategy;
 use distill_shell::sampling::types::{ReasoningEffort, ReasoningEffortOption};
@@ -159,12 +157,7 @@ impl AutoSummary {
     }
 }
 
-type Submission = (
-    String,
-    String,
-    String,
-    distill_tool_types::ExecutionModeChoice,
-);
+type Submission = (String, String, String, distill_tool_types::ExecutionModeChoice);
 
 #[derive(Debug)]
 pub struct TierEditorState {
@@ -488,11 +481,9 @@ impl TierEditorState {
             return TierEditorOutcome::Changed;
         }
         let offset = usize::from(tier == Tier::Worker);
-        let Some(choice) = self
-            .filtered()
-            .get(self.selected - offset)
-            .map(|model| (model.id.clone(), model.efforts.is_empty()))
-        else {
+        let Some(choice) = self.filtered().get(self.selected - offset).map(|model| {
+            (model.id.clone(), model.efforts.is_empty())
+        }) else {
             return TierEditorOutcome::Unchanged;
         };
         let (id, no_efforts) = choice;
@@ -676,12 +667,7 @@ impl TierEditorState {
         }
     }
 
-    pub fn handle_mouse(
-        &mut self,
-        kind: MouseEventKind,
-        column: u16,
-        row: u16,
-    ) -> TierEditorOutcome {
+    pub fn handle_mouse(&mut self, kind: MouseEventKind, column: u16, row: u16) -> TierEditorOutcome {
         match kind {
             MouseEventKind::ScrollUp => {
                 self.navigate(KeyCode::Up, false);
@@ -780,10 +766,7 @@ fn editor_spans(editor: &LineEditor, theme: &Theme) -> Vec<Span<'static>> {
                 .fg(theme.text_primary)
                 .add_modifier(Modifier::REVERSED),
         ),
-        Span::styled(
-            chars.as_str().to_owned(),
-            Style::default().fg(theme.text_primary),
-        ),
+        Span::styled(chars.as_str().to_owned(), Style::default().fg(theme.text_primary)),
     ]
 }
 
@@ -841,8 +824,7 @@ fn intro(state: &TierEditorState, theme: &Theme) -> (&'static str, Vec<Line<'sta
                     },
                     theme,
                 )));
-                for (number, (account, main, worker)) in
-                    state.auto.routes.iter().take(3).enumerate()
+                for (number, (account, main, worker)) in state.auto.routes.iter().take(3).enumerate()
                 {
                     lines.push(Line::from(vec![
                         Span::styled(
@@ -934,10 +916,7 @@ fn intro(state: &TierEditorState, theme: &Theme) -> (&'static str, Vec<Line<'sta
             "✦"
         }
         Step::Utility => {
-            lines.push(strong(
-                "Choose the Utility model".into(),
-                theme.text_primary,
-            ));
+            lines.push(strong("Choose the Utility model".into(), theme.text_primary));
             lines.push(Line::from(
                 "A low-cost model for short or fallback work, such as summaries.",
             ));
@@ -1050,10 +1029,7 @@ fn list(state: &TierEditorState, theme: &Theme) -> (String, Vec<ListLine>) {
                 row(
                     HOME_SAVE,
                     "Save changes",
-                    vec![Span::styled(
-                        "• unsaved",
-                        Style::default().fg(theme.running),
-                    )],
+                    vec![Span::styled("• unsaved", Style::default().fg(theme.running))],
                 )
             } else {
                 row(HOME_SAVE, "Close", vec![dim("no changes", theme)])
@@ -1069,10 +1045,7 @@ fn list(state: &TierEditorState, theme: &Theme) -> (String, Vec<ListLine>) {
             if *tier == Tier::Worker {
                 let mut value = vec![dim("Main does all the work", theme)];
                 if current.is_none() {
-                    value.push(Span::styled(
-                        " ✓",
-                        Style::default().fg(theme.accent_success),
-                    ));
+                    value.push(Span::styled(" ✓", Style::default().fg(theme.accent_success)));
                 }
                 lines.push(row(0, "None", value));
             }
@@ -1089,10 +1062,7 @@ fn list(state: &TierEditorState, theme: &Theme) -> (String, Vec<ListLine>) {
             for (index, model) in filtered.iter().enumerate() {
                 let mut value = vec![tag(model.id.clone(), theme)];
                 if current == Some(model.id.as_str()) {
-                    value.push(Span::styled(
-                        " ✓",
-                        Style::default().fg(theme.accent_success),
-                    ));
+                    value.push(Span::styled(" ✓", Style::default().fg(theme.accent_success)));
                 }
                 lines.push(row(index + offset, model.name.clone(), value));
             }
@@ -1210,11 +1180,7 @@ pub fn render_tier_editor_overlay(
     // Fit the frame to the current step so short lists do not leave an empty panel.
     let (_, intro_estimate) = intro(state, theme);
     let (_, list_estimate) = list(state, theme);
-    let min_list = if matches!(state.step, Step::Model(_)) {
-        12
-    } else {
-        6
-    };
+    let min_list = if matches!(state.step, Step::Model(_)) { 12 } else { 6 };
     let wanted = intro_estimate.len().max(3) + list_estimate.len().max(min_list) + 11;
     let popup = popup_area(area, compact, wanted.min(u16::MAX as usize) as u16);
     Clear.render(popup, buf);
@@ -1299,9 +1265,9 @@ pub fn render_tier_editor_overlay(
         )))
         .wrap(Wrap { trim: true })
     });
-    let status_height = status_paragraph.as_ref().map_or(0, |paragraph| {
-        paragraph.line_count(content.width).clamp(1, 2) as u16
-    });
+    let status_height = status_paragraph
+        .as_ref()
+        .map_or(0, |paragraph| paragraph.line_count(content.width).clamp(1, 2) as u16);
     if let Some(paragraph) = status_paragraph {
         paragraph.render(
             Rect {
@@ -1323,10 +1289,7 @@ pub fn render_tier_editor_overlay(
     // Explanation card with the step icon, as in onboarding.
     let (icon, intro_lines) = intro(state, theme);
     let show_icon = body.width >= 60;
-    let text_width = body
-        .width
-        .saturating_sub(if show_icon { 12 } else { 4 })
-        .max(1);
+    let text_width = body.width.saturating_sub(if show_icon { 12 } else { 4 }).max(1);
     let intro_paragraph = Paragraph::new(intro_lines)
         .style(Style::default().fg(theme.text_secondary))
         .wrap(Wrap { trim: false });
@@ -1408,13 +1371,7 @@ pub fn render_tier_editor_overlay(
         let y = rows_area.y + offset as u16;
         let rect = Rect::new(rows_area.x, y, rows_area.width, 1);
         let Some(index) = line.index else {
-            Line::from(line.label.clone()).render(
-                Rect {
-                    x: rect.x + 1,
-                    ..rect
-                },
-                buf,
-            );
+            Line::from(line.label.clone()).render(Rect { x: rect.x + 1, ..rect }, buf);
             continue;
         };
         let selected = index == state.selected;
@@ -1534,10 +1491,9 @@ mod tests {
     fn auto_session_edits_the_configured_main_not_the_auto_placeholder() {
         let mut models = models();
         models.current = Some(agent_client_protocol::ModelId::new("auto"));
-        let state =
-            TierEditorState::from_parts(&models, routes(true, 1), String::new(), vec![], || {
-                Some("claude/claude-opus-5-5".to_owned())
-            });
+        let state = TierEditorState::from_parts(&models, routes(true, 1), String::new(), vec![], || {
+            Some("claude/claude-opus-5-5".to_owned())
+        });
         assert_eq!(state.main.as_deref(), Some("claude/claude-opus-5-5"));
     }
 
@@ -1587,26 +1543,17 @@ mod tests {
             Choice::X100,
             Choice::Auto,
         ] {
-            assert_eq!(
-                state.handle_key(&key(KeyCode::Enter)),
-                TierEditorOutcome::Changed
-            );
+            assert_eq!(state.handle_key(&key(KeyCode::Enter)), TierEditorOutcome::Changed);
             assert_eq!(state.execution_mode, expected);
         }
-        assert!(
-            !state.dirty(),
-            "cycling back to Auto restores the initial selection"
-        );
+        assert!(!state.dirty(), "cycling back to Auto restores the initial selection");
         for _ in 0..4 {
             state.handle_key(&key(KeyCode::Enter));
         }
         let outcome = state.handle_key(&key(KeyCode::Char('s')));
         assert!(matches!(
             outcome,
-            TierEditorOutcome::Submitted {
-                execution_mode: Choice::Ultrasave,
-                ..
-            }
+            TierEditorOutcome::Submitted { execution_mode: Choice::Ultrasave, .. }
         ));
     }
 
@@ -1685,13 +1632,7 @@ mod tests {
         let mut buf = Buffer::empty(area);
         super::render_tier_editor_overlay(&mut buf, area, &mut window, &mut state, false, &theme);
         let text: String = buf.content().iter().map(|cell| cell.symbol()).collect();
-        for expected in [
-            "Auto routing is on",
-            "Accounts & routes",
-            "+2 more",
-            "Execution",
-            "Auto",
-        ] {
+        for expected in ["Auto routing is on", "Accounts & routes", "+2 more", "Execution", "Auto"] {
             assert!(text.contains(expected), "missing {expected}");
         }
         assert_eq!(state.hit_rows.len(), super::HOME_ROWS);

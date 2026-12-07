@@ -33,13 +33,8 @@ pub(crate) const SNAPSHOT_BUDGET: Duration = super::GIT_BASELINE_CAPTURE_TIMEOUT
 /// Whether `root`, an effective config, sets `[modes.ultracode] contract = "v2"`
 /// or lists `ultracode` in `[modes] v2`.
 pub(crate) fn contract_v2_in(root: Option<&toml::Value>) -> bool {
-    root.and_then(|root| {
-        root.get("modes")?
-            .get("ultracode")?
-            .get("contract")?
-            .as_str()
-    })
-    .is_some_and(|contract| contract.trim() == "v2")
+    root.and_then(|root| root.get("modes")?.get("ultracode")?.get("contract")?.as_str())
+        .is_some_and(|contract| contract.trim() == "v2")
         || crate::agent::config::modes_v2(root)
             .contains(distill_tool_types::ExecutionMode::Ultracode)
 }
@@ -125,9 +120,7 @@ pub(crate) fn latest_check_blocker(
         CheckOutcome::Unknown => Some(format!("latest check `{command}` has an unknown outcome")),
         CheckOutcome::Passed => match (latest.worktree.as_deref(), current_tree) {
             (Some(then), Some(now)) if then == now => None,
-            _ => Some(format!(
-                "latest check `{command}` ran before the last change"
-            )),
+            _ => Some(format!("latest check `{command}` ran before the last change")),
         },
     }
 }
@@ -136,18 +129,11 @@ pub(crate) fn latest_check_blocker(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TurnReviewVerdict {
     NotRefuted,
-    Refuted {
-        gaps: String,
-        fingerprint: String,
-    },
+    Refuted { gaps: String, fingerprint: String },
     /// Every refuter says the gap needs the user, not another round.
-    Blocked {
-        gaps: String,
-    },
+    Blocked { gaps: String },
     /// No reviewer judged the patch.
-    Unavailable {
-        reason: String,
-    },
+    Unavailable { reason: String },
 }
 
 impl TurnReviewVerdict {
@@ -367,8 +353,7 @@ impl TurnReviewState {
     }
 
     pub(crate) fn gate_elapsed(&self) -> Duration {
-        self.gate_started
-            .map_or(Duration::ZERO, |started| started.elapsed())
+        self.gate_started.map_or(Duration::ZERO, |started| started.elapsed())
     }
 
     fn finish(&mut self, status: TurnStatus, gaps: Option<String>) -> NextStep {
@@ -504,10 +489,7 @@ pub(crate) fn final_text_with(status: &TurnStatus, gaps: Option<&str>, extra: &[
 /// Text appended to the turn's final message; the status is its last line.
 pub(crate) fn final_text(status: &TurnStatus, gaps: Option<&str>) -> String {
     let mut out = String::from("\n\n");
-    if let Some(gaps) = gaps
-        .map(str::trim_end)
-        .filter(|gaps| !gaps.trim().is_empty())
-    {
+    if let Some(gaps) = gaps.map(str::trim_end).filter(|gaps| !gaps.trim().is_empty()) {
         out.push_str("Open review gaps:\n");
         out.push_str(gaps);
         out.push_str(

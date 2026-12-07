@@ -685,8 +685,7 @@ mod tests {
     /// when reasoning would spend the same budget.
     #[tokio::test]
     async fn a_task_ceiling_lowers_max_tokens_only_with_reasoning_off() {
-        let spec =
-            crate::jev::tasks::spec(crate::jev::tasks::SELECT_UNITS_TASK).expect("select_units");
+        let spec = crate::jev::tasks::spec(crate::jev::tasks::SELECT_UNITS_TASK).expect("select_units");
         let task = crate::jev::tasks::task_for(spec, "[U1] line", "keep what matters");
         let max_tokens_sent = |stub: &Stub| {
             let sent: Json = serde_json::from_str(&stub.bodies()[0]).expect("json body");
@@ -705,10 +704,7 @@ mod tests {
         })
         .await;
         client.ask(&task).await.expect("the call succeeds");
-        assert_eq!(
-            max_tokens_sent(&stub),
-            Some(u64::from(DEFAULT_MAX_COMPLETION_TOKENS))
-        );
+        assert_eq!(max_tokens_sent(&stub), Some(u64::from(DEFAULT_MAX_COMPLETION_TOKENS)));
     }
 
     #[tokio::test]
@@ -826,14 +822,8 @@ mod tests {
         assert_eq!(records_snapshot.len(), 1);
         assert_eq!(records_snapshot[0].status, super::AttemptStatus::Rejected);
         assert!(records_snapshot[0].attempt_id.len() > 8);
-        assert_eq!(
-            records_snapshot[0].requested_effort.as_deref(),
-            Some("none")
-        );
-        assert_eq!(
-            records_snapshot[0].applied_effort.as_deref(),
-            Some("disabled")
-        );
+        assert_eq!(records_snapshot[0].requested_effort.as_deref(), Some("none"));
+        assert_eq!(records_snapshot[0].applied_effort.as_deref(), Some("disabled"));
         assert!(records_snapshot[0].endpoint.ends_with("/chat/completions"));
         assert_eq!(
             records_snapshot[0]

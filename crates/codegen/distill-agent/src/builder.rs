@@ -7,15 +7,15 @@ use crate::discovery::{SubagentEntry, SubagentSource};
 use crate::error::AgentBuildError;
 use crate::prompt::context::{PromptAudience, PromptContext};
 use crate::system_reminder::ReminderPolicy;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tracing::Instrument;
 use distill_tools::bridge::ToolBridge;
 use distill_tools::computer::types::{AsyncFileSystem, TerminalBackend};
 use distill_tools::notification::ToolNotificationHandle;
 use distill_tools::registry::types::SessionContext;
 use distill_tools::types::tool::ToolKind;
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Arc;
-use tracing::Instrument;
 /// The Grok [`ToolKind`] a vendor-compat `tools:` allowlist entry resolves to, so a plugin's upstream allowlist still binds.
 /// Backed by the shared vendor-to-Grok tool registry in `distill-tools` (also used by the hook matcher).
 fn claude_tool_kind(name: &str) -> Option<ToolKind> {
@@ -118,10 +118,14 @@ fn ensure_plan_mode_tools(tool_config: &mut distill_tools::registry::types::Tool
     let missing_ask = !existing.contains("Distill:ask_user_question");
     drop(existing);
     if missing_enter {
-        tool_config.tools.push((&distill::EnterPlanModeTool).into());
+        tool_config
+            .tools
+            .push((&distill::EnterPlanModeTool).into());
     }
     if missing_exit {
-        tool_config.tools.push((&distill::ExitPlanModeTool).into());
+        tool_config
+            .tools
+            .push((&distill::ExitPlanModeTool).into());
     }
     if missing_ask {
         tool_config
@@ -651,8 +655,7 @@ impl AgentBuilder {
         )
         .await?;
         let bridge = agent.tool_bridge();
-        let read_only_kinds =
-            distill_tool_types::SubagentCapabilityMode::ReadOnly.allowed_tool_kinds();
+        let read_only_kinds = distill_tool_types::SubagentCapabilityMode::ReadOnly.allowed_tool_kinds();
         let mut names = Vec::new();
         let mut read_only = true;
         for tool in bridge.tool_definitions_builtins_only().await {
@@ -802,9 +805,9 @@ impl AgentBuilder {
                 tool_config
                     .tools
                     .push((&distill_tools::implementations::distill::ImageToVideoTool).into());
-                tool_config
-                    .tools
-                    .push((&distill_tools::implementations::distill::ReferenceToVideoTool).into());
+                tool_config.tools.push(
+                    (&distill_tools::implementations::distill::ReferenceToVideoTool).into(),
+                );
             }
             if self.write_file_enabled && !has_write_tool && has_edit_tool {
                 tool_config
@@ -857,7 +860,8 @@ impl AgentBuilder {
                 distill_tools::implementations::distill::SendFeedbackTool,
             >()
             .id;
-            let feedback_name = distill_tools::implementations::distill::SEND_FEEDBACK_TOOL_NAME;
+            let feedback_name =
+                distill_tools::implementations::distill::SEND_FEEDBACK_TOOL_NAME;
             tool_config.tools.retain(|tool| {
                 !matches!(
                     tool.kind,
@@ -975,7 +979,11 @@ impl AgentBuilder {
             );
         }
         if let Some(ref ask_params) = self.ask_user_question_params_json {
-            merge_tool_params(&mut tool_config, &["Distill:ask_user_question"], ask_params);
+            merge_tool_params(
+                &mut tool_config,
+                &["Distill:ask_user_question"],
+                ask_params,
+            );
         }
         if self.is_non_interactive {
             let mut ni = serde_json::Map::new();
@@ -1362,15 +1370,14 @@ impl AgentBuilder {
     }
 }
 /// CLI naming for the shared [`distill_tool_types::build_task_description`] builder.
-const TASK_TOOL_NAMING: distill_tool_types::TaskToolNaming<'static> =
-    distill_tool_types::TaskToolNaming {
-        task_tool: "${{ tools.by_kind.task }}",
-        subagent_type_param: "${{ params.task.subagent_type }}",
-        run_in_background_param: "${{ params.task.run_in_background }}",
-        resume_from_param: "${{ params.task.resume_from }}",
-        background_retrieval_tool: "${{ tools.by_kind.background_task_action }}",
-        isolation_param: "${{ params.task.isolation }}",
-    };
+const TASK_TOOL_NAMING: distill_tool_types::TaskToolNaming<'static> = distill_tool_types::TaskToolNaming {
+    task_tool: "${{ tools.by_kind.task }}",
+    subagent_type_param: "${{ params.task.subagent_type }}",
+    run_in_background_param: "${{ params.task.run_in_background }}",
+    resume_from_param: "${{ params.task.resume_from }}",
+    background_retrieval_tool: "${{ tools.by_kind.background_task_action }}",
+    isolation_param: "${{ params.task.isolation }}",
+};
 /// Child sessions get a concise description that discourages recursive delegation. Hardcodes the built-in type names;
 /// if custom child-visible subagent types become common, generate this like the parent description.
 const CHILD_TASK_DESCRIPTION: &str = "\
@@ -1497,8 +1504,7 @@ pub(crate) fn build_task_description(
             }
         })
         .collect();
-    let mut description =
-        distill_tool_types::build_task_description(&descriptors, &TASK_TOOL_NAMING);
+    let mut description = distill_tool_types::build_task_description(&descriptors, &TASK_TOOL_NAMING);
     description.push_str(&task_model_guidance(model_slugs));
     if subagents.iter().any(|entry| entry.name == "code-reviewer") {
         description.push_str(
@@ -1532,26 +1538,11 @@ mod tests {
     /// other tool, unknown ones included, stays listed.
     #[test]
     fn the_child_roster_leaves_out_optional_family_tools() {
-        assert!(is_optional_family_tool(
-            Some(ToolKind::ImageGen),
-            "image_edit"
-        ));
-        assert!(is_optional_family_tool(
-            Some(ToolKind::ReferenceToVideo),
-            "reference_to_video"
-        ));
-        assert!(is_optional_family_tool(
-            Some(ToolKind::Other),
-            "scheduler_create"
-        ));
-        assert!(is_optional_family_tool(
-            Some(ToolKind::Feedback),
-            "send_feedback"
-        ));
-        assert!(!is_optional_family_tool(
-            Some(ToolKind::Execute),
-            "run_terminal_command"
-        ));
+        assert!(is_optional_family_tool(Some(ToolKind::ImageGen), "image_edit"));
+        assert!(is_optional_family_tool(Some(ToolKind::ReferenceToVideo), "reference_to_video"));
+        assert!(is_optional_family_tool(Some(ToolKind::Other), "scheduler_create"));
+        assert!(is_optional_family_tool(Some(ToolKind::Feedback), "send_feedback"));
+        assert!(!is_optional_family_tool(Some(ToolKind::Execute), "run_terminal_command"));
         assert!(!is_optional_family_tool(Some(ToolKind::Monitor), "monitor"));
         assert!(!is_optional_family_tool(None, "brand_new_tool"));
     }
@@ -1594,13 +1585,14 @@ mod tests {
     #[tokio::test]
     async fn memory_v2_access_sets_prompt_roots_from_policy() {
         use distill_tools::computer::local::LocalTerminalBackend;
-        let access =
-            distill_tools::types::memory_v2::MemoryV2AccessResource(Arc::new(TestMemoryV2Access {
+        let access = distill_tools::types::memory_v2::MemoryV2AccessResource(Arc::new(
+            TestMemoryV2Access {
                 roots: [
                     PathBuf::from("/memory/global"),
                     PathBuf::from("/memory/workspace"),
                 ],
-            }));
+            },
+        ));
         let builder = AgentBuilder::new(
             std::env::temp_dir(),
             Arc::new(LocalTerminalBackend::new()),
@@ -1787,10 +1779,7 @@ mod tests {
         );
         let mut denied = crate::config::AgentDefinition::default_distill();
         denied.disallowed_tools = vec!["code".to_owned()];
-        assert_eq!(
-            code_tool_count(denied, true, PromptAudience::Primary).await,
-            0
-        );
+        assert_eq!(code_tool_count(denied, true, PromptAudience::Primary).await, 0);
     }
     /// A read-only child keeps `code`: batching its reads is the point, and its scripts cannot
     /// call a tool the capability filter removed.
@@ -1807,10 +1796,7 @@ mod tests {
         }
         let mut child = crate::config::AgentDefinition::explore();
         child.capability_mode = Some(SubagentCapabilityMode::ReadOnly);
-        assert_eq!(
-            code_tool_count(child, true, PromptAudience::Subagent).await,
-            1
-        );
+        assert_eq!(code_tool_count(child, true, PromptAudience::Subagent).await, 1);
     }
     #[tokio::test]
     async fn active_agent_messages_default_and_false_are_absent() {
@@ -2116,37 +2102,15 @@ mod tests {
     fn build_task_description_shortens_user_level_agents_only() {
         let long = "Budget and bidding specialist. Audits budget allocation, bidding strategies, learning phase health and campaign structure.";
         let subagents = vec![
-            entry(
-                "audit-budget",
-                long,
-                SubagentSource::UserDefined {
-                    scope: AgentScope::User,
-                },
-            ),
-            entry(
-                "repo-agent",
-                long,
-                SubagentSource::UserDefined {
-                    scope: AgentScope::Project,
-                },
-            ),
+            entry("audit-budget", long, SubagentSource::UserDefined { scope: AgentScope::User }),
+            entry("repo-agent", long, SubagentSource::UserDefined { scope: AgentScope::Project }),
         ];
         let desc = build_task_description(&subagents, &[], &ChildToolNames::new());
         assert!(desc.contains("Budget and bidding specialist."));
-        assert_eq!(
-            desc.matches("Audits budget allocation").count(),
-            1,
-            "{desc}"
-        );
+        assert_eq!(desc.matches("Audits budget allocation").count(), 1, "{desc}");
         assert_eq!(first_sentence("One. Two.", 100), "One.");
-        assert_eq!(
-            first_sentence(&"x".repeat(150), 10),
-            format!("{}…", "x".repeat(10))
-        );
-        assert_eq!(
-            first_sentence("v1.2 parser: fast", 100),
-            "v1.2 parser: fast"
-        );
+        assert_eq!(first_sentence(&"x".repeat(150), 10), format!("{}…", "x".repeat(10)));
+        assert_eq!(first_sentence("v1.2 parser: fast", 100), "v1.2 parser: fast");
     }
     #[test]
     fn build_task_description_handles_empty_model_catalog() {
@@ -2608,14 +2572,8 @@ mod tests {
         .await;
         let general_purpose = task_type_line(&defs, "general-purpose");
         assert!(!general_purpose.contains("image_gen"), "{general_purpose}");
-        assert!(
-            !general_purpose.contains("scheduler_create"),
-            "{general_purpose}"
-        );
-        assert!(
-            general_purpose.contains("run_terminal_command"),
-            "{general_purpose}"
-        );
+        assert!(!general_purpose.contains("scheduler_create"), "{general_purpose}");
+        assert!(general_purpose.contains("run_terminal_command"), "{general_purpose}");
     }
     /// Write follows the edit tool and plan mode never reaches a child, whatever the built-in type's toolset.
     /// Children are built at the default depth, so nested subagents stay disabled as in production.
@@ -2678,7 +2636,8 @@ mod tests {
         use distill_tools::notification::ToolNotificationHandle;
         use distill_tools::registry::types::ToolConfig;
         let feedback_id =
-            ToolConfig::for_tool::<distill_tools::implementations::distill::SendFeedbackTool>().id;
+            ToolConfig::for_tool::<distill_tools::implementations::distill::SendFeedbackTool>()
+                .id;
         let mut kindless_feedback_id = crate::config::AgentDefinition::default_distill();
         kindless_feedback_id.tool_config.tools = vec![ToolConfig::from_id(&feedback_id)];
         kindless_feedback_id.inject_default_tools = false;

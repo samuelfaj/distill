@@ -49,9 +49,7 @@ impl JevDecideInput {
             return Err("questions or fields must contain at least one entry".into());
         }
         if !self.fields.is_empty() && self.sources.is_empty() {
-            return Err(
-                "fields read stored outputs: provide at least one source identifier".into(),
-            );
+            return Err("fields read stored outputs: provide at least one source identifier".into());
         }
         for (id, field) in &self.fields {
             let valid = field.as_object().is_some_and(|object| {
@@ -277,27 +275,14 @@ mod tests {
             input(serde_json::json!({"state": null, "fields": fields, "sources": sources}))
         };
         let failed = serde_json::json!({"failed": {"type": "number", "instructions": "How many tests failed"}});
-        assert!(
-            fields_only(failed.clone(), serde_json::json!(["tool-output:1"])).is_ok(),
-            "no questions needed"
-        );
-        assert!(
-            fields_only(failed, serde_json::json!([]))
-                .unwrap_err()
-                .contains("source")
-        );
+        assert!(fields_only(failed.clone(), serde_json::json!(["tool-output:1"])).is_ok(), "no questions needed");
+        assert!(fields_only(failed, serde_json::json!([])).unwrap_err().contains("source"));
         for field in [
             serde_json::json!({"type": "list"}),
             serde_json::json!({"type": "table", "instructions": "x"}),
             serde_json::json!({"type": "estimate", "instructions": "x", "min": 5, "max": 1}),
         ] {
-            assert!(
-                fields_only(
-                    serde_json::json!({"f": field}),
-                    serde_json::json!(["tool-output:1"])
-                )
-                .is_err()
-            );
+            assert!(fields_only(serde_json::json!({"f": field}), serde_json::json!(["tool-output:1"])).is_err());
         }
     }
 

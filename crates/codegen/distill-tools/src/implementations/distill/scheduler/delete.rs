@@ -107,10 +107,7 @@ impl distill_tool_runtime::Tool for SchedulerDeleteTool {
                 reply: reply_tx,
             })
             .map_err(|_| {
-                distill_tool_runtime::ToolError::custom(
-                    "process_manager",
-                    "Scheduler actor stopped",
-                )
+                distill_tool_runtime::ToolError::custom("process_manager", "Scheduler actor stopped")
             })?;
 
         let removed = reply_rx

@@ -3,7 +3,9 @@ use agent_client_protocol as acp;
 use distill_test_support::EnvGuard;
 use serial_test::serial;
 
-use super::{ExplicitSessionIdentity, Summary, default_model_id, new_with_explicit_dir};
+use super::{
+    ExplicitSessionIdentity, Summary, default_model_id, new_with_explicit_dir,
+};
 use crate::session::info::Info;
 
 fn worktree_cwd_under(home: &std::path::Path) -> String {
@@ -166,10 +168,7 @@ async fn a_subagent_session_is_titled_by_its_description_without_a_model() {
     .await
     .unwrap();
     let summary = flushed_summary(&persistence, &target_dir).await;
-    assert_eq!(
-        summary.generated_title.as_deref(),
-        Some("Audit the recap path")
-    );
+    assert_eq!(summary.generated_title.as_deref(), Some("Audit the recap path"));
     assert!(!summary.title_is_manual);
     drop(persistence);
 
@@ -183,8 +182,5 @@ async fn a_subagent_session_is_titled_by_its_description_without_a_model() {
     .await
     .unwrap();
     let summary = flushed_summary(&woken, &target_dir).await;
-    assert_eq!(
-        summary.generated_title.as_deref(),
-        Some("Audit the recap path")
-    );
+    assert_eq!(summary.generated_title.as_deref(), Some("Audit the recap path"));
 }

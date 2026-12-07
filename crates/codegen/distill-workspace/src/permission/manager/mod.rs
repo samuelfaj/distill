@@ -6,8 +6,8 @@ use parking_lot::Mutex;
 
 use agent_client_protocol as acp;
 use chrono::Utc;
-use distill_acp_lib::AcpAgentGatewaySender as GatewaySender;
 use tokio::sync::{mpsc, oneshot};
+use distill_acp_lib::AcpAgentGatewaySender as GatewaySender;
 
 use crate::permission::auto_mode::{
     BashSecurityAssessment, ClassifierSecurityFinding, ClassifierVerdict,

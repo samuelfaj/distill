@@ -46,16 +46,8 @@ fn build_state(
 ) -> (serde_json::Value, Vec<SourceCoverage>, bool) {
     let total_source_bytes: usize = sources.iter().map(|(_, _, text)| text.len()).sum();
     let long_context = total_source_bytes > STANDARD_STATE_BUDGET;
-    let budget = if long_context {
-        LONG_SOURCE_BUDGET
-    } else {
-        usize::MAX
-    };
-    let mut remaining = budget.saturating_sub(if long_context {
-        CONTEXT_METADATA_RESERVE
-    } else {
-        0
-    });
+    let budget = if long_context { LONG_SOURCE_BUDGET } else { usize::MAX };
+    let mut remaining = budget.saturating_sub(if long_context { CONTEXT_METADATA_RESERVE } else { 0 });
     let mut coverage = Vec::with_capacity(sources.len());
     let mut source_values = Vec::with_capacity(sources.len());
     for (id, path, text) in sources {
@@ -64,8 +56,7 @@ fn build_state(
         let mut sent_lines = 0;
         for (line_index, line) in lines.iter().enumerate() {
             let formatted = format!("{}: {}\n", line_index + 1, line);
-            let escaped_len = serde_json::to_string(&formatted)
-                .map_or(usize::MAX, |value| value.len().saturating_sub(2));
+            let escaped_len = serde_json::to_string(&formatted).map_or(usize::MAX, |value| value.len().saturating_sub(2));
             if escaped_len > remaining {
                 break;
             }
@@ -146,11 +137,7 @@ fn build_extraction_text(
             complete: sent_lines == all.len(),
         });
     }
-    ExtractionText {
-        text,
-        lines,
-        coverage,
-    }
+    ExtractionText { text, lines, coverage }
 }
 
 impl ExtractionText {
@@ -167,17 +154,10 @@ impl ExtractionText {
     /// not hold; a value read from the caller's own context or from a source
     /// header is not from a source either, so it is dropped here and counted
     /// with them.
-    fn render(
-        &self,
-        extracted: &distill_workspace::jev::extractions::Extracted,
-    ) -> serde_json::Value {
+    fn render(&self, extracted: &distill_workspace::jev::extractions::Extracted) -> serde_json::Value {
         use distill_workspace::jev::extractions::Extracted;
         match extracted {
-            Extracted::Text {
-                value,
-                p_null,
-                dropped,
-            } => {
+            Extracted::Text { value, p_null, dropped } => {
                 let found = value
                     .as_ref()
                     .and_then(|p| Some((p.text.clone(), self.locate(p.start)?)));
@@ -189,12 +169,7 @@ impl ExtractionText {
                     "dropped_unverified": *dropped || (value.is_some() && found.is_none()),
                 })
             }
-            Extracted::Number {
-                value,
-                passage,
-                p_null,
-                dropped,
-            } => {
+            Extracted::Number { value, passage, p_null, dropped } => {
                 let at = passage.as_ref().and_then(|p| self.locate(p.start));
                 serde_json::json!({
                     "type": "number",
@@ -204,11 +179,7 @@ impl ExtractionText {
                     "dropped_unverified": *dropped || (value.is_some() && at.is_none()),
                 })
             }
-            Extracted::TextList {
-                items,
-                p_null,
-                dropped,
-            } => {
+            Extracted::TextList { items, p_null, dropped } => {
                 let found: Vec<serde_json::Value> = items
                     .iter()
                     .filter_map(|p| {
@@ -223,12 +194,7 @@ impl ExtractionText {
                     "p_null": p_null,
                 })
             }
-            Extracted::Estimate {
-                value,
-                median,
-                p10,
-                p90,
-            } => serde_json::json!({
+            Extracted::Estimate { value, median, p10, p90 } => serde_json::json!({
                 "type": "estimate", "value": value, "median": median, "p10": p10, "p90": p90,
             }),
         }
@@ -247,14 +213,8 @@ fn parse_fields(
             let instructions = spec["instructions"].as_str().unwrap_or_default().to_owned();
             let null_threshold = spec["null_threshold"].as_f64().unwrap_or(0.5);
             let field = match spec["type"].as_str() {
-                Some("text") => Field::Text {
-                    instructions,
-                    null_threshold,
-                },
-                Some("number") => Field::Number {
-                    instructions,
-                    null_threshold,
-                },
+                Some("text") => Field::Text { instructions, null_threshold },
+                Some("number") => Field::Number { instructions, null_threshold },
                 Some("list") => Field::TextList { instructions },
                 Some("estimate") => Field::Estimate {
                     instructions,
@@ -264,9 +224,7 @@ fn parse_fields(
                 },
                 _ => return Err(format!("field `{id}` has an unknown type")),
             };
-            field
-                .validate()
-                .map_err(|e| format!("field `{id}`: {}", e.detail()))?;
+            field.validate().map_err(|e| format!("field `{id}`: {}", e.detail()))?;
             Ok((id, field))
         })
         .collect()
@@ -285,18 +243,14 @@ impl ShellJevDecider {
         let built = build_extraction_text(context, sources);
         let client = crate::jev::client_for("jev_decide_fields")
             .filter(|client| client.credential_present())
-            .ok_or_else(|| {
-                distill_tool_runtime::ToolError::custom(
-                    "jev_unavailable",
-                    "extraction client or OpenRouter credential unavailable",
-                )
-            })?;
+            .ok_or_else(|| distill_tool_runtime::ToolError::custom("jev_unavailable", "extraction client or OpenRouter credential unavailable"))?;
         let observed = crate::jev::observed_client(client, "jev_decide_fields");
         let client = observed.as_ref().unwrap_or(client);
         tracing::debug!(session_id = %self.session_id, fields = fields.len(), "jev_decide extraction");
-        let answer = client.extract(&built.text, &fields).await.map_err(|e| {
-            distill_tool_runtime::ToolError::custom("jev_extraction_failed", e.to_string())
-        })?;
+        let answer = client
+            .extract(&built.text, &fields)
+            .await
+            .map_err(|e| distill_tool_runtime::ToolError::custom("jev_extraction_failed", e.to_string()))?;
         Ok(serde_json::json!({
             "model": answer.model,
             "fields": answer.answers.iter().map(|(id, extracted)| (id.clone(), built.render(extracted))).collect::<serde_json::Map<_, _>>(),
@@ -332,10 +286,7 @@ impl distill_tools::types::resources::JevDecider for ShellJevDecider {
             || source_has_secret(&questions_text)
             || source_has_secret(&fields_text)
         {
-            return Err(distill_tool_runtime::ToolError::custom(
-                "jev_source_secret",
-                "state or question appears to contain a secret",
-            ));
+            return Err(distill_tool_runtime::ToolError::custom("jev_source_secret", "state or question appears to contain a secret"));
         }
         if !input.images.is_empty() {
             return Err(distill_tool_runtime::ToolError::custom(
@@ -370,78 +321,44 @@ impl distill_tools::types::resources::JevDecider for ShellJevDecider {
             let resolved = crate::stored_output_ask::resolve_stored_original(path)
                 .map_err(|e| distill_tool_runtime::ToolError::custom("jev_source_invalid", e))?;
             let text = tokio::fs::read_to_string(&resolved).await.map_err(|e| {
-                distill_tool_runtime::ToolError::custom(
-                    "jev_source_invalid",
-                    format!("cannot read stored source: {e}"),
-                )
+                distill_tool_runtime::ToolError::custom("jev_source_invalid", format!("cannot read stored source: {e}"))
             })?;
             if source_has_secret(&text) {
-                return Err(distill_tool_runtime::ToolError::custom(
-                    "jev_source_secret",
-                    "stored source appears to contain a secret",
-                ));
+                return Err(distill_tool_runtime::ToolError::custom("jev_source_secret", "stored source appears to contain a secret"));
             }
-            sources.push((
-                format!("S{}", index + 1),
-                resolved.display().to_string(),
-                text,
-            ));
+            sources.push((format!("S{}", index + 1), resolved.display().to_string(), text));
         }
         let cfg = crate::jev::resolve_config_from_disk();
         let flags = crate::jev::flags_from(&cfg);
         if !flags.enabled || flags.shadow {
-            return Err(distill_tool_runtime::ToolError::custom(
-                "jev_unavailable",
-                "Jev decisions are disabled or shadow-only",
-            ));
+            return Err(distill_tool_runtime::ToolError::custom("jev_unavailable", "Jev decisions are disabled or shadow-only"));
         }
         let fields = if input.fields.is_empty() {
             None
         } else {
             Some(
-                self.extract_fields(
-                    input.state.as_ref(),
-                    std::mem::take(&mut input.fields),
-                    &sources,
-                )
-                .await?,
+                self.extract_fields(input.state.as_ref(), std::mem::take(&mut input.fields), &sources)
+                    .await?,
             )
         };
         if questions.is_empty() {
             return fields.ok_or_else(|| {
-                distill_tool_runtime::ToolError::custom(
-                    "invalid_jev_decide_input",
-                    "nothing to ask",
-                )
+                distill_tool_runtime::ToolError::custom("invalid_jev_decide_input", "nothing to ask")
             });
         }
         let (state, coverage, long_context) = build_state(input.state, &sources);
-        let serialized_len = serde_json::to_vec(&state)
-            .map_err(|e| distill_tool_runtime::ToolError::custom("jev_state_error", e.to_string()))?
-            .len();
+        let serialized_len = serde_json::to_vec(&state).map_err(|e| {
+            distill_tool_runtime::ToolError::custom("jev_state_error", e.to_string())
+        })?.len();
         let use_long = long_context || serialized_len > STANDARD_STATE_BUDGET;
-        let client = crate::jev::client_cached()
-            .filter(|client| client.credential_present())
-            .ok_or_else(|| {
-                distill_tool_runtime::ToolError::custom(
-                    "jev_unavailable",
-                    "Jev client or OpenRouter credential unavailable",
-                )
-            })?;
+        let client = crate::jev::client_cached().filter(|client| client.credential_present())
+            .ok_or_else(|| distill_tool_runtime::ToolError::custom("jev_unavailable", "Jev client or OpenRouter credential unavailable"))?;
         let observed = crate::jev::observed_client(client, "jev_decide");
         let client = observed.as_ref().unwrap_or(client);
         tracing::debug!(session_id = %self.session_id, long_context = use_long, "jev_decide request");
-        let answer = if use_long {
-            client.ask_long(&state, &questions).await
-        } else {
-            client.ask(&state, &questions).await
-        }
-        .map_err(|e| {
-            distill_tool_runtime::ToolError::custom("jev_decision_failed", e.to_string())
-        })?;
-        let answers = serde_json::to_value(&answer.answers).map_err(|e| {
-            distill_tool_runtime::ToolError::custom("jev_result_error", e.to_string())
-        })?;
+        let answer = if use_long { client.ask_long(&state, &questions).await } else { client.ask(&state, &questions).await }
+            .map_err(|e| distill_tool_runtime::ToolError::custom("jev_decision_failed", e.to_string()))?;
+        let answers = serde_json::to_value(&answer.answers).map_err(|e| distill_tool_runtime::ToolError::custom("jev_result_error", e.to_string()))?;
         let mut result = serde_json::json!({
             "model": answer.model,
             "answers": answers,
@@ -467,11 +384,7 @@ mod tests {
 
     #[test]
     fn state_builder_numbers_verbatim_lines_and_reports_coverage() {
-        let source = (
-            "S1".into(),
-            "/store/item.txt".into(),
-            "alpha\nbeta\n".into(),
-        );
+        let source = ("S1".into(), "/store/item.txt".into(), "alpha\nbeta\n".into());
         let (state, coverage, long) = build_state(None, &[source]);
         assert!(!long);
         assert_eq!(state["sources"][0]["lines"], "1: alpha\n2: beta\n");
@@ -497,10 +410,7 @@ mod tests {
         let source = ("S1".into(), "/store/quotes.txt".into(), text);
         let (state, coverage, long) = build_state(None, &[source]);
         assert!(long);
-        assert!(
-            serde_json::to_vec(&state).unwrap().len()
-                <= distill_workspace::jev::client::LONG_CONTEXT_MAX_STATE_BYTES
-        );
+        assert!(serde_json::to_vec(&state).unwrap().len() <= distill_workspace::jev::client::LONG_CONTEXT_MAX_STATE_BYTES);
         assert!(!coverage[0].complete);
     }
 
@@ -509,16 +419,8 @@ mod tests {
     #[test]
     fn extraction_text_maps_spans_back_to_source_lines() {
         let sources = vec![
-            (
-                "S1".to_owned(),
-                "/store/a.txt".to_owned(),
-                "ok\nerror: São José falhou\n".to_owned(),
-            ),
-            (
-                "S2".to_owned(),
-                "/store/b.txt".to_owned(),
-                "x\ny\nz\n".to_owned(),
-            ),
+            ("S1".to_owned(), "/store/a.txt".to_owned(), "ok\nerror: São José falhou\n".to_owned()),
+            ("S2".to_owned(), "/store/b.txt".to_owned(), "x\ny\nz\n".to_owned()),
         ];
         let built = build_extraction_text(Some(&serde_json::json!("find the failure")), &sources);
         assert!(built.text.starts_with("Context: find the failure"));
@@ -529,16 +431,8 @@ mod tests {
         };
         assert_eq!(built.locate(at("José")).as_deref(), Some("S1:2"));
         assert_eq!(built.locate(at("z\n")).as_deref(), Some("S2:3"));
-        assert_eq!(
-            built.locate(at("=== S2")),
-            None,
-            "a header is not a source line"
-        );
-        assert_eq!(
-            built.locate(at("find the failure")),
-            None,
-            "nor is the context"
-        );
+        assert_eq!(built.locate(at("=== S2")), None, "a header is not a source line");
+        assert_eq!(built.locate(at("find the failure")), None, "nor is the context");
         assert!(built.coverage.iter().all(|entry| entry.complete));
     }
 
@@ -548,34 +442,17 @@ mod tests {
     #[test]
     fn a_value_read_outside_the_source_lines_is_dropped() {
         use distill_workspace::jev::extractions::{Extracted, Passage};
-        let sources = vec![(
-            "S1".to_owned(),
-            "/store/a.txt".to_owned(),
-            "error: disk full\n".to_owned(),
-        )];
+        let sources = vec![("S1".to_owned(), "/store/a.txt".to_owned(), "error: disk full\n".to_owned())];
         let built = build_extraction_text(Some(&serde_json::json!("look for req-73")), &sources);
         let passage = |needle: &str| {
             let byte = built.text.find(needle).expect("needle");
             let start = built.text[..byte].chars().count();
-            Passage {
-                text: needle.to_owned(),
-                start,
-                end: start + needle.chars().count(),
-                confidence: None,
-            }
+            Passage { text: needle.to_owned(), start, end: start + needle.chars().count(), confidence: None }
         };
-        let from_context = built.render(&Extracted::Text {
-            value: Some(passage("req-73")),
-            p_null: None,
-            dropped: false,
-        });
+        let from_context = built.render(&Extracted::Text { value: Some(passage("req-73")), p_null: None, dropped: false });
         assert_eq!(from_context["value"], serde_json::Value::Null);
         assert_eq!(from_context["dropped_unverified"], true);
-        let from_source = built.render(&Extracted::Text {
-            value: Some(passage("disk full")),
-            p_null: None,
-            dropped: false,
-        });
+        let from_source = built.render(&Extracted::Text { value: Some(passage("disk full")), p_null: None, dropped: false });
         assert_eq!(from_source["value"], "disk full");
         assert_eq!(from_source["at"], "S1:1");
         let list = built.render(&Extracted::TextList {
@@ -595,17 +472,9 @@ mod tests {
         let header = "=== S1 (/store/big.txt) ===\n".len();
         // The first line ends exactly where the old bound let the closing newline overflow.
         let first = "a".repeat(budget - header - 1);
-        let sources = vec![(
-            "S1".to_owned(),
-            "/store/big.txt".to_owned(),
-            format!("{first}\nrest\n"),
-        )];
+        let sources = vec![("S1".to_owned(), "/store/big.txt".to_owned(), format!("{first}\nrest\n"))];
         let built = build_extraction_text(None, &sources);
-        assert!(
-            built.text.len() <= budget,
-            "{} > {budget}",
-            built.text.len()
-        );
+        assert!(built.text.len() <= budget, "{} > {budget}", built.text.len());
         assert!(!built.coverage[0].complete);
     }
 
@@ -616,16 +485,8 @@ mod tests {
             ("e".to_owned(), serde_json::json!({"type": "estimate", "instructions": "rounds", "min": 0, "max": 30})),
         ]))
         .expect("fields parse");
-        assert!(
-            matches!(parsed["n"], distill_workspace::jev::extractions::Field::Number { null_threshold, .. } if null_threshold == 0.5)
-        );
-        assert!(
-            parse_fields(BTreeMap::from([(
-                "bad".to_owned(),
-                serde_json::json!({"type": "table", "instructions": "x"})
-            )]))
-            .is_err()
-        );
+        assert!(matches!(parsed["n"], distill_workspace::jev::extractions::Field::Number { null_threshold, .. } if null_threshold == 0.5));
+        assert!(parse_fields(BTreeMap::from([("bad".to_owned(), serde_json::json!({"type": "table", "instructions": "x"}))])).is_err());
     }
 
     #[test]
@@ -636,26 +497,19 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_secret_in_caller_state_before_network() {
-        let error = ShellJevDecider {
-            session_id: "test".into(),
-        }
-        .decide(serde_json::json!({
-            "state": {"env": "OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789"},
-            "questions": {"q": {"type": "noul", "instructions": "Is it set?"}}
-        }))
-        .await
-        .expect_err("secret-bearing state must be refused");
-        assert_eq!(
-            error.details.as_ref().and_then(|d| d["code"].as_str()),
-            Some("jev_source_secret")
-        );
+        let error = ShellJevDecider { session_id: "test".into() }
+            .decide(serde_json::json!({
+                "state": {"env": "OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789"},
+                "questions": {"q": {"type": "noul", "instructions": "Is it set?"}}
+            }))
+            .await
+            .expect_err("secret-bearing state must be refused");
+        assert_eq!(error.details.as_ref().and_then(|d| d["code"].as_str()), Some("jev_source_secret"));
     }
 
     #[test]
     fn rejects_secret_bearing_source_text() {
-        assert!(source_has_secret(
-            "OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789"
-        ));
+        assert!(source_has_secret("OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789"));
     }
 
     #[tokio::test]
@@ -675,10 +529,7 @@ mod tests {
         assert_eq!(read, payload);
         let source = ("S1".into(), path.display().to_string(), read);
         let (state, coverage, _) = build_state(None, &[source]);
-        assert_eq!(
-            state["sources"][0]["lines"],
-            "1: literal original\n2: second line\n"
-        );
+        assert_eq!(state["sources"][0]["lines"], "1: literal original\n2: second line\n");
         assert!(coverage[0].complete);
     }
 }

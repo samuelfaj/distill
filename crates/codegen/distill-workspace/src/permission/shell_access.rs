@@ -564,8 +564,7 @@ fn protected_grok_config_file_with_home(
     };
     let in_dot_grok =
         components.len() >= 2 && components.get(components.len() - 2) == Some(&".grok");
-    let in_distill_home =
-        || distill_home_matches(user_distill_home, |home| path.parent() == Some(home));
+    let in_distill_home = || distill_home_matches(user_distill_home, |home| path.parent() == Some(home));
     (in_dot_grok || in_distill_home()).then_some(reason)
 }
 

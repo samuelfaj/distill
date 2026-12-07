@@ -1333,22 +1333,13 @@ mod tests {
     fn goal_texts_grant_autonomy_but_keep_the_irreversible_production_stop() {
         use crate::session::goal_autonomy::with_goal_autonomy;
         for (name, text) in [
-            (
-                "rules",
-                with_goal_autonomy(include_str!("templates/goal_rules.md")),
-            ),
+            ("rules", with_goal_autonomy(include_str!("templates/goal_rules.md"))),
             (
                 "legacy rules",
                 with_goal_autonomy(include_str!("templates/goal_rules_legacy.md")),
             ),
-            (
-                "planner",
-                with_goal_autonomy(include_str!("templates/goal_planner_prompt.md")),
-            ),
-            (
-                "verifier",
-                with_goal_autonomy(include_str!("templates/goal_verifier_prompt.md")),
-            ),
+            ("planner", with_goal_autonomy(include_str!("templates/goal_planner_prompt.md"))),
+            ("verifier", with_goal_autonomy(include_str!("templates/goal_verifier_prompt.md"))),
             ("evaluator", SYSTEM_PROMPT.clone()),
         ] {
             assert!(
@@ -1370,18 +1361,9 @@ mod tests {
     fn goal_roles_override_the_terse_output_style() {
         for (name, text) in [
             ("planner", include_str!("templates/goal_planner_prompt.md")),
-            (
-                "verifier",
-                include_str!("templates/goal_verifier_prompt.md"),
-            ),
-            (
-                "strategist",
-                include_str!("templates/goal_strategist_prompt.md"),
-            ),
-            (
-                "summarizer",
-                include_str!("templates/goal_summarizer_prompt.md"),
-            ),
+            ("verifier", include_str!("templates/goal_verifier_prompt.md")),
+            ("strategist", include_str!("templates/goal_strategist_prompt.md")),
+            ("summarizer", include_str!("templates/goal_summarizer_prompt.md")),
         ] {
             assert!(
                 text.contains("Ignore any <output_style> section"),
@@ -1479,8 +1461,7 @@ mod tests {
             assert!(transcript.len() <= TRANSCRIPT_MAX_BYTES);
             assert!(transcript.ends_with(&format!("turn {:04} {}", count - 1, "x".repeat(1_000))));
             assert!(
-                transcript.len() + TRANSCRIPT_DROP_STEP_BYTES + ITEM_MAX_BYTES
-                    > TRANSCRIPT_MAX_BYTES,
+                transcript.len() + TRANSCRIPT_DROP_STEP_BYTES + ITEM_MAX_BYTES > TRANSCRIPT_MAX_BYTES,
                 "the window never shrinks by more than one step"
             );
             if let Some(previous) = &previous {
@@ -1560,10 +1541,7 @@ mod tests {
             )
         };
         let (first, second) = (request_for("round one"), request_for("round two"));
-        assert_eq!(
-            first.items[1].text_content(),
-            second.items[1].text_content()
-        );
+        assert_eq!(first.items[1].text_content(), second.items[1].text_content());
         assert!(!first.items[1].text_content().contains("round one"));
         assert!(first.items[2].text_content().contains("round one"));
     }
@@ -1613,16 +1591,8 @@ mod tests {
     fn evaluator_routes_on_its_own_stable_key() {
         let request_for = || {
             build_goal_evaluator_request(
-                "goal",
-                "t",
-                None,
-                "small".into(),
-                "s1",
-                &GoalProgress::default(),
-                "[]",
-                None,
-                &serde_json::json!({}),
-                None,
+                "goal", "t", None, "small".into(), "s1", &GoalProgress::default(), "[]", None,
+                &serde_json::json!({}), None,
             )
         };
         let (first, second) = (request_for(), request_for());
@@ -1649,33 +1619,15 @@ mod tests {
             })
             .collect();
         let request = build_goal_evaluator_request(
-            "goal",
-            "t",
-            None,
-            "small".into(),
-            "s",
-            &progress,
-            "[]",
-            None,
-            &serde_json::json!({}),
+            "goal", "t", None, "small".into(), "s", &progress, "[]", None, &serde_json::json!({}),
             None,
         );
         let round: serde_json::Value =
             serde_json::from_str(&request.items[2].text_content()).unwrap();
-        let shown = round["previous_progress"]["seen_observations"]
-            .as_array()
-            .unwrap();
+        let shown = round["previous_progress"]["seen_observations"].as_array().unwrap();
         assert_eq!(shown.len(), EVALUATOR_SEEN_OBSERVATIONS_MAX);
-        assert_eq!(
-            shown.last().unwrap()["criterion_id"],
-            "c99",
-            "the newest are kept"
-        );
-        assert_eq!(
-            progress.seen_observations.len(),
-            100,
-            "the harness copy is untouched"
-        );
+        assert_eq!(shown.last().unwrap()["criterion_id"], "c99", "the newest are kept");
+        assert_eq!(progress.seen_observations.len(), 100, "the harness copy is untouched");
     }
 
     /// Work a skipped checkpoint already counted must not count again: a

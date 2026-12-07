@@ -302,7 +302,9 @@ impl SessionActor {
         if reuse_small_prompt && let Some(slug) = slug {
             // The kept round ran on another of the user's models: resume that
             // catalog entry with its own endpoint and credentials.
-            return self.jev_resume_tier_route(cfg, &slug, route.effort).await;
+            return self
+                .jev_resume_tier_route(cfg, &slug, route.effort)
+                .await;
         }
         cfg.model = route.model;
         cfg.reasoning_effort = route.effort;
@@ -345,13 +347,8 @@ impl SessionActor {
         let Some((offered, state, questions)) = self.jev_effort_question(cfg).await else {
             return;
         };
-        let Some(answers) = crate::jev::ask_item_as(
-            JevLever::B2MicroEffort,
-            self.effort_questions_lever(),
-            state,
-            questions,
-        )
-        .await
+        let Some(answers) =
+            crate::jev::ask_item_as(JevLever::B2MicroEffort, self.effort_questions_lever(), state, questions).await
         else {
             self.apply_effort_fallback(cfg, "Jev gave no effort answer");
             return;
@@ -541,7 +538,8 @@ impl SessionActor {
         } else {
             routing::compose_micro_effort_for(answers, offered, question, quantile)
         };
-        let Some(picked) = composed else {
+        let Some(picked) = composed
+        else {
             crate::jev::record_item(
                 JevLever::B2MicroEffort,
                 "defer",
@@ -590,9 +588,7 @@ impl SessionActor {
         distill_telemetry::unified_log::info(
             "jev effort applied",
             Some(self.session_info.id.0.as_ref()),
-            Some(
-                serde_json::json!({"model": cfg.model, "effort": picked, "confidence": confidence}),
-            ),
+            Some(serde_json::json!({"model": cfg.model, "effort": picked, "confidence": confidence})),
         );
         self.jev_ledger
             .borrow_mut()
@@ -681,9 +677,11 @@ impl SessionActor {
             .map(|config| config.model);
         let excluded: Vec<&str> = main_model.as_deref().into_iter().chain(fallback).collect();
         let creds = self.chat_state_handle.get_credentials().await;
-        crate::jev_cheap::resolve_utility_lane(&self.models_manager, &excluded, &|slug| {
-            self.aux_sampler_config_with(slug, &creds)
-        })
+        crate::jev_cheap::resolve_utility_lane(
+            &self.models_manager,
+            &excluded,
+            &|slug| self.aux_sampler_config_with(slug, &creds),
+        )
     }
 
     fn lowest_effort_level(menu: &[EffortLevel]) -> Option<ReasoningEffort> {
@@ -918,11 +916,7 @@ impl SessionActor {
         let ranking = ladder::compose_skill_ranking(&answers, &options);
         crate::jev::record_item(
             JevLever::P6SkillSuggestion,
-            if ranking.suggestion.is_some() {
-                "suggest"
-            } else {
-                "defer"
-            },
+            if ranking.suggestion.is_some() { "suggest" } else { "defer" },
             &format!("{} catalog skill(s) ranked", options.len()),
             ranking.gate,
             Some(&answers),
@@ -942,8 +936,7 @@ impl SessionActor {
         let active = self.jev_active_skill_names().await;
         let limit = if matches!(
             self.execution_mode.load(),
-            distill_tool_types::ExecutionMode::Ultrasave
-                | distill_tool_types::ExecutionMode::Ultrafast
+            distill_tool_types::ExecutionMode::Ultrasave | distill_tool_types::ExecutionMode::Ultrafast
         ) {
             4
         } else {
@@ -955,9 +948,21 @@ impl SessionActor {
         let candidates = model_invocable_skills(announced);
         // Without a Jev or utility answer the lexical selection below stays.
         if let Some(ranked) = self.jev_descriptor_ranking(request, &candidates).await {
-            return select_ranked_skills(announced, &pinned, &active, &ranked, limit);
+            return select_ranked_skills(
+                announced,
+                &pinned,
+                &active,
+                &ranked,
+                limit,
+            );
         }
-        select_model_skills(full_request, announced, &pinned, &active, limit)
+        select_model_skills(
+            full_request,
+            announced,
+            &pinned,
+            &active,
+            limit,
+        )
     }
 
     /// The skills worth a full descriptor for `request`: Jev's ranking above
@@ -1008,11 +1013,7 @@ impl SessionActor {
         let ranked = utility_rank_skills(&lane, request, candidates).await?;
         crate::jev::record_item(
             JevLever::P6SkillSuggestion,
-            if ranked.is_empty() {
-                "utility:none"
-            } else {
-                "utility:suggest"
-            },
+            if ranked.is_empty() { "utility:none" } else { "utility:suggest" },
             &format!(
                 "utility picked {} of {} catalog skill(s)",
                 ranked.len(),
@@ -1194,12 +1195,8 @@ impl SessionActor {
         let Some(projection) = self.jev_model_skill_projection(None).await else {
             return text.to_owned();
         };
-        distill_agent::prompt::context::replace_skill_projection(
-            text,
-            &original,
-            &projection.envelope,
-        )
-        .unwrap_or_else(|| text.to_owned())
+        distill_agent::prompt::context::replace_skill_projection(text, &original, &projection.envelope)
+            .unwrap_or_else(|| text.to_owned())
     }
 
     /// The projection of a mid-session discovery announcement listing `delta`:
@@ -1336,11 +1333,7 @@ async fn utility_rank_skills(
         .iter()
         .map(|skill| {
             let line = match skill.when_to_use.as_deref() {
-                Some(when) => format!(
-                    "{}: {} Use when: {when}",
-                    skill.dedup_key(),
-                    skill.description
-                ),
+                Some(when) => format!("{}: {} Use when: {when}", skill.dedup_key(), skill.description),
                 None => format!("{}: {}", skill.dedup_key(), skill.description),
             };
             let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1388,7 +1381,9 @@ async fn utility_rank_skills(
     )
 }
 
-fn archive_skill_catalog(skills: &[distill_agent::prompt::skills::SkillInfo]) -> Option<String> {
+fn archive_skill_catalog(
+    skills: &[distill_agent::prompt::skills::SkillInfo],
+) -> Option<String> {
     archive_skill_catalog_with(skills, crate::jev_store::store_payload)
 }
 
@@ -1586,13 +1581,9 @@ pub(super) fn replying_to(conversation: &[ConversationItem]) -> Option<String> {
         .rev()
         .take_while(|item| !is_real_user_turn(item))
         .find_map(|item| match item {
-            ConversationItem::Assistant(assistant) if !assistant.content.trim().is_empty() => Some(
-                assistant
-                    .content
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
+            ConversationItem::Assistant(assistant) if !assistant.content.trim().is_empty() => {
+                Some(assistant.content.split_whitespace().collect::<Vec<_>>().join(" "))
+            }
             _ => None,
         })?;
     let tail: Vec<char> = text.chars().rev().take(STEP_PLAN_CHARS).collect();
@@ -1775,10 +1766,7 @@ mod tests {
         assert_eq!(keyed["cache_keyed_by_effort"], true);
         assert_eq!(keyed["cached_prompt_tokens"], 90_000);
         let unknown = effort_switch_cost_json(None);
-        assert!(
-            unknown["cached_prompt_tokens"].is_null(),
-            "unknown is not zero"
-        );
+        assert!(unknown["cached_prompt_tokens"].is_null(), "unknown is not zero");
     }
 
     /// A bare level name ("low", "medium") gave Jev no cost signal, so it could
@@ -1844,13 +1832,8 @@ mod tests {
             "without a goal the kickoff marker means nothing"
         );
         let mut later = items.clone();
-        later.push(ConversationItem::user(
-            "<user_query>stop and summarize</user_query>",
-        ));
-        assert_eq!(
-            request_anchor(&later, objective).unwrap().1,
-            "stop and summarize"
-        );
+        later.push(ConversationItem::user("<user_query>stop and summarize</user_query>"));
+        assert_eq!(request_anchor(&later, objective).unwrap().1, "stop and summarize");
         let resumed = vec![ConversationItem::user(
             "<system-reminder>\nA goal has been set: prove a new user can register\n</system-reminder>\n<goal_resume_guidance>\ntake DEV-3275\n</goal_resume_guidance>",
         )];
@@ -1980,11 +1963,8 @@ mod tests {
 
     fn main_home() -> (tempfile::TempDir, distill_test_support::EnvGuard) {
         let home = tempfile::tempdir().expect("test config home");
-        std::fs::write(
-            home.path().join("config.toml"),
-            "[models]\ndefault = \"main\"\n",
-        )
-        .expect("write model roles");
+        std::fs::write(home.path().join("config.toml"), "[models]\ndefault = \"main\"\n")
+            .expect("write model roles");
         let guard = distill_test_support::EnvGuard::set("GROK_HOME", home.path());
         (home, guard)
     }
@@ -2136,9 +2116,7 @@ mod tests {
                     .store(true, std::sync::atomic::Ordering::Relaxed);
                 actor
                     .chat_state_handle
-                    .push_user_message_and_ack(ConversationItem::user(
-                        "Add a --json flag to status",
-                    ))
+                    .push_user_message_and_ack(ConversationItem::user("Add a --json flag to status"))
                     .await
                     .expect("record the request");
                 let session = "battery-tier-test";
@@ -2154,11 +2132,7 @@ mod tests {
                     assert_eq!(round.model, "worker-model");
                     actor.jev_choose_effort(&mut round).await;
                     assert_eq!(round.model, "worker-model");
-                    assert_eq!(
-                        round.reasoning_effort,
-                        Some(ReasoningEffort::Low),
-                        "UltraSave: implement runs at low"
-                    );
+                    assert_eq!(round.reasoning_effort, Some(ReasoningEffort::Low), "UltraSave: implement runs at low");
                     assert_eq!(crate::jev::test_decision_answers_remaining(), 0);
 
                     let mut round = main.clone();
@@ -2169,9 +2143,7 @@ mod tests {
                 .await;
                 let asked = crate::jev::take_test_asked_questions();
                 assert!(
-                    asked
-                        .iter()
-                        .all(|ids| ids == &["step_kind", "wrong_step_costly"]),
+                    asked.iter().all(|ids| ids == &["step_kind", "wrong_step_costly"]),
                     "the tier and the effort pass ask the same battery: {asked:?}"
                 );
                 crate::jev::take_test_ask_log();
@@ -2185,23 +2157,17 @@ mod tests {
                     .iter()
                     .filter(|event| event["label"] != "skip")
                     .collect();
-                let labels: Vec<&str> =
-                    decided.iter().filter_map(|e| e["label"].as_str()).collect();
+                let labels: Vec<&str> = decided.iter().filter_map(|e| e["label"].as_str()).collect();
                 assert_eq!(labels, ["worker", "main"], "{text}");
                 assert!(
-                    decided
-                        .iter()
-                        .all(|event| event["question_hash"].is_string()),
+                    decided.iter().all(|event| event["question_hash"].is_string()),
                     "the tier's event keeps the battery's question hash: {text}"
                 );
                 // Same state and questions, byte for byte: in a real round the
                 // decision memo answers the second ask without a request.
                 let bodies = crate::jev::take_test_asked_bodies();
                 assert_eq!(bodies.len(), 3);
-                assert_eq!(
-                    bodies[0], bodies[1],
-                    "the tier and the effort pass of one round"
-                );
+                assert_eq!(bodies[0], bodies[1], "the tier and the effort pass of one round");
                 crate::jev::clear_test_decision_answers();
                 crate::jev::clear_test_worker_model();
             })
@@ -2247,11 +2213,7 @@ mod tests {
                 crate::jev::take_test_asked_questions();
                 crate::jev::set_test_flags(distill_workspace::jev::JevFlags::harness_default());
                 main.reasoning_effort = Some(ReasoningEffort::High);
-                crate::jev::set_test_decision_answers([Some(one_answer(
-                    "model_tier",
-                    "cheap",
-                    0.95,
-                ))]);
+                crate::jev::set_test_decision_answers([Some(one_answer("model_tier", "cheap", 0.95))]);
                 actor.jev_apply_model_tier(&mut main).await;
                 assert_eq!(main.reasoning_effort, Some(ReasoningEffort::High));
                 assert!(crate::jev::take_test_asked_questions().is_empty());
@@ -2398,10 +2360,7 @@ mod tests {
             distill_agent::prompt::skills::MODEL_SKILL_DESCRIPTOR_LIMIT,
         );
         assert_eq!(
-            selected
-                .iter()
-                .map(|skill| skill.name.as_str())
-                .collect::<Vec<_>>(),
+            selected.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(),
             vec!["late-skill"]
         );
     }
@@ -2553,16 +2512,10 @@ mod tests {
             ConversationItem::user("yes"),
         ];
         let previous = replying_to(&conversation).expect("the assistant message before the reply");
-        assert!(
-            previous.ends_with("Should I rename it in all 14 files?"),
-            "{previous}"
-        );
+        assert!(previous.ends_with("Should I rename it in all 14 files?"), "{previous}");
         assert_eq!(previous.chars().count(), STEP_PLAN_CHARS);
         assert_eq!(
-            replying_to(&[
-                ConversationItem::system("sys"),
-                ConversationItem::user("fix the parser")
-            ]),
+            replying_to(&[ConversationItem::system("sys"), ConversationItem::user("fix the parser")]),
             None,
             "a first request replies to nothing"
         );
@@ -2571,11 +2524,7 @@ mod tests {
             ConversationItem::user("no"),
             ConversationItem::user("run the tests"),
         ];
-        assert_eq!(
-            replying_to(&two_requests),
-            None,
-            "the proposal belongs to an older turn"
-        );
+        assert_eq!(replying_to(&two_requests), None, "the proposal belongs to an older turn");
     }
 
     #[test]
@@ -2674,19 +2623,12 @@ mod tests {
             "no assistant text yet: the plan stays empty rather than invented"
         );
         let mut with_reminder = turns.clone();
-        with_reminder.push(ConversationItem::user(
-            "<system-reminder>Current execution mode is UltraCode.</system-reminder>",
-        ));
-        assert_eq!(
-            describe_micro_action(&with_reminder, &facts),
-            action,
-            "a mode reminder must not hide the action and its failure from the next decision"
-        );
+        with_reminder.push(ConversationItem::user("<system-reminder>Current execution mode is UltraCode.</system-reminder>"));
+        assert_eq!(describe_micro_action(&with_reminder, &facts), action,
+            "a mode reminder must not hide the action and its failure from the next decision");
 
         let mut later_step = with_reminder;
-        later_step.push(ConversationItem::assistant(
-            "Run the focused check after fixing the type error.",
-        ));
+        later_step.push(ConversationItem::assistant("Run the focused check after fixing the type error."));
         later_step.push(ConversationItem::assistant_tool_calls(vec![
             distill_sampling_types::conversation::ToolCall {
                 id: std::sync::Arc::from("call-2"),
@@ -2694,25 +2636,15 @@ mod tests {
                 arguments: std::sync::Arc::from("{\"command\":\"npm test\"}"),
             },
         ]));
-        later_step.push(ConversationItem::tool_result(
-            "call-2",
-            "exit: 0\n12 tests passed",
-        ));
+        later_step.push(ConversationItem::tool_result("call-2", "exit: 0\n12 tests passed"));
         facts.note_tool_result("call-2", &succeeded());
         let latest = describe_micro_action(&later_step, &facts);
-        assert_eq!(
-            latest.last_calls.len(),
-            1,
-            "old implementation work is not the current step"
-        );
+        assert_eq!(latest.last_calls.len(), 1, "old implementation work is not the current step");
         assert!(latest.last_calls[0].starts_with("run_terminal_command"));
         assert_eq!(latest.last_results.len(), 1);
         assert!(latest.last_results[0].starts_with("run_terminal_command: success"));
         assert!(latest.last_results[0].contains("12 tests passed"));
-        assert_eq!(
-            latest.plan,
-            "Run the focused check after fixing the type error."
-        );
+        assert_eq!(latest.plan, "Run the focused check after fixing the type error.");
 
         // A fresh request has no step on the board.
         let fresh = describe_micro_action(&[ConversationItem::user("faça x")], &Default::default());
@@ -2760,10 +2692,7 @@ mod tests {
     /// A utility lane on a mock endpoint that answers `answers` in order.
     async fn skill_utility_lane(
         answers: &[&str],
-    ) -> (
-        distill_test_support::MockInferenceServer,
-        crate::jev_cheap::CheapLane,
-    ) {
+    ) -> (distill_test_support::MockInferenceServer, crate::jev_cheap::CheapLane) {
         use distill_test_support::{MockInferenceServer, MockModelEntry, ScriptedResponse};
         let server = MockInferenceServer::start_with_models(vec![
             MockModelEntry::new("utility-model").with_api_backend("chat_completions"),
@@ -2807,9 +2736,7 @@ mod tests {
         (0..count)
             .map(|index| distill_agent::prompt::skills::SkillInfo {
                 name: format!("skill-{index:03}"),
-                description: format!(
-                    "Handles workflow number {index} for the team in a careful, documented way."
-                ),
+                description: format!("Handles workflow number {index} for the team in a careful, documented way."),
                 path: format!("/skills/skill-{index:03}/SKILL.md"),
                 enabled: true,
                 ..Default::default()
@@ -2845,26 +2772,14 @@ mod tests {
         crate::jev::set_test_flags(distill_workspace::jev::JevFlags::harness_default());
         let catalog = skill_catalog(12);
         let (_server, lane) = skill_utility_lane(&[]).await;
-        assert_eq!(
-            utility_rank_skills(&lane, "export the report", &catalog).await,
-            None
-        );
+        assert_eq!(utility_rank_skills(&lane, "export the report", &catalog).await, None);
         let (_server, lane) = skill_utility_lane(&["U999"]).await;
-        assert_eq!(
-            utility_rank_skills(&lane, "export the report", &catalog).await,
-            None
-        );
+        assert_eq!(utility_rank_skills(&lane, "export the report", &catalog).await, None);
 
         let large = skill_catalog(400);
         let (server, lane) = skill_utility_lane(&["U2"]).await;
-        assert_eq!(
-            utility_rank_skills(&lane, "export the report", &large).await,
-            None
-        );
-        assert!(
-            server.request_count_for("/v1/chat/completions") >= 2,
-            "the catalog took several requests"
-        );
+        assert_eq!(utility_rank_skills(&lane, "export the report", &large).await, None);
+        assert!(server.request_count_for("/v1/chat/completions") >= 2, "the catalog took several requests");
         crate::jev::clear_test_flags();
     }
 
@@ -2876,13 +2791,9 @@ mod tests {
         crate::jev::set_test_flags(distill_workspace::jev::JevFlags::harness_default());
         let mut catalog = skill_catalog(12);
         catalog[4].description =
-            "Deploys with OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789"
-                .to_owned();
+            "Deploys with OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789".to_owned();
         let (server, lane) = skill_utility_lane(&["U1"]).await;
-        assert_eq!(
-            utility_rank_skills(&lane, "deploy it", &catalog).await,
-            None
-        );
+        assert_eq!(utility_rank_skills(&lane, "deploy it", &catalog).await, None);
         assert_eq!(server.request_count_for("/v1/chat/completions"), 0);
         crate::jev::clear_test_flags();
     }
@@ -2930,8 +2841,9 @@ impl SessionActor {
             .context_reserve_tokens
             .unwrap_or(crate::agent::config::DEFAULT_LOCAL_CONTEXT_RESERVE)
             .max(u64::from(routed.max_completion_tokens.unwrap_or_default()));
-        let secret =
-            |text: &str| distill_workspace::jev::crushers::utility_secret_presence(text).is_some();
+        let secret = |text: &str| {
+            distill_workspace::jev::crushers::utility_secret_presence(text).is_some()
+        };
         if conversation.iter().any(|item| {
             secret(&item.text_content())
                 || matches!(item, ConversationItem::Assistant(assistant)

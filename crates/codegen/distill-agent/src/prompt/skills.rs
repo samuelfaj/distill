@@ -25,9 +25,9 @@ pub const MODEL_SKILL_DESCRIPTOR_LIMIT: usize = 8;
 const MODEL_SKILL_DESCRIPTION_CHARS: usize = 180;
 
 const SKILL_STOP_WORDS: &[&str] = &[
-    "a", "an", "and", "are", "as", "at", "code", "do", "file", "files", "for", "from", "in", "is",
-    "it", "make", "my", "of", "on", "please", "skill", "skills", "the", "this", "to", "use",
-    "with",
+    "a", "an", "and", "are", "as", "at", "code", "do", "file", "files", "for", "from",
+    "in", "is", "it", "make", "my", "of", "on", "please", "skill", "skills", "the", "this",
+    "to", "use", "with",
 ];
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -159,8 +159,7 @@ pub async fn list_skills_with_plugins(
 /// not a second discovery index.
 fn signal_terms(text: &str) -> HashSet<String> {
     let mut terms = HashSet::new();
-    for raw in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != ':')
-    {
+    for raw in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != ':') {
         let raw = raw.trim().to_ascii_lowercase();
         if raw.len() < 2 {
             continue;
@@ -191,17 +190,11 @@ enum NameMark {
 fn request_name_tokens(request: &str) -> impl Iterator<Item = (String, NameMark)> + '_ {
     request.split_whitespace().filter_map(|raw| {
         let outer = raw.trim_matches(|c: char| {
-            matches!(
-                c,
-                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | '.' | ';'
-            )
+            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | '.' | ';')
         });
         let backticked = outer.len() > 1 && outer.starts_with('`') && outer.ends_with('`');
         let token = raw.trim_matches(|c: char| {
-            matches!(
-                c,
-                '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | '.' | ';'
-            )
+            matches!(c, '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | '.' | ';')
         });
         let (token, mark) = if let Some(name) = token.strip_prefix('/') {
             (name, NameMark::Slash)
@@ -247,12 +240,7 @@ pub fn explicit_skill_pins(request: &str, catalog: &[SkillInfo]) -> Vec<String> 
 }
 
 fn skill_match_score(request_terms: &HashSet<String>, skill: &SkillInfo) -> usize {
-    let name_terms = signal_terms(&format!(
-        "{} {} {}",
-        skill.name,
-        skill.label(),
-        skill.dedup_key()
-    ));
+    let name_terms = signal_terms(&format!("{} {} {}", skill.name, skill.label(), skill.dedup_key()));
     let content_terms = signal_terms(&format!(
         "{} {} {}",
         skill.description,
@@ -312,10 +300,7 @@ pub fn select_model_skills(
             .then_with(|| a.3.path.cmp(&b.3.path))
     });
 
-    let pin_count = ranked
-        .iter()
-        .filter(|(pinned, active, _, _)| *pinned || *active)
-        .count();
+    let pin_count = ranked.iter().filter(|(pinned, active, _, _)| *pinned || *active).count();
     let take = limit.max(pin_count);
     let mut seen = HashSet::new();
     ranked
@@ -980,11 +965,9 @@ pub fn filter_skills(skills: Vec<SkillInfo>, ignore_paths: &[String]) -> Vec<Ski
 /// Format a skill for prompt injection (if body is populated).
 /// Injects plain markdown body — no XML envelope.
 pub(crate) fn format_skill_for_injection(skill: &SkillInfo) -> Option<String> {
-    skill
-        .body
-        .as_ref()
-        .filter(|b| !b.is_empty())
-        .map(|body| distill_tools::implementations::skills::skill::build_skill_message(skill, body))
+    skill.body.as_ref().filter(|b| !b.is_empty()).map(|body| {
+        distill_tools::implementations::skills::skill::build_skill_message(skill, body)
+    })
 }
 
 /// Format multiple skills for prompt injection.
@@ -1042,11 +1025,11 @@ pub(crate) async fn resolve_preloaded_skills(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use distill_tools::implementations::skills::discovery::{
         MAX_BODY_PEEK_BYTES, MAX_SKILL_WALK_DEPTH, SkillParseError, extract_first_paragraph,
         is_valid_skill_name, normalize_skill_name, parse_skill_frontmatter,
     };
-    use std::fs;
 
     fn write_skill_md(dir: &Path, name: &str) {
         fs::create_dir_all(dir).unwrap();
@@ -1876,16 +1859,10 @@ mod tests {
     #[test]
     fn model_selection_searches_beyond_the_first_forty_and_is_stable() {
         let mut catalog: Vec<SkillInfo> = (0..48)
-            .map(|index| {
-                make_skill(
-                    &format!("generic-{index:02}"),
-                    &format!("/skills/{index:02}/SKILL.md"),
-                )
-            })
+            .map(|index| make_skill(&format!("generic-{index:02}"), &format!("/skills/{index:02}/SKILL.md")))
             .collect();
         catalog[47].name = "browser-screenshot".to_owned();
-        catalog[47].description =
-            "Capture browser screenshots and inspect visual regressions".to_owned();
+        catalog[47].description = "Capture browser screenshots and inspect visual regressions".to_owned();
         catalog[47].body = Some("# Required instructions\nKeep the full body".to_owned());
 
         let pins = explicit_skill_pins("take a browser screenshot", &catalog);
@@ -1896,14 +1873,8 @@ mod tests {
             &[],
             MODEL_SKILL_DESCRIPTOR_LIMIT,
         );
-        assert_eq!(
-            selected.first().map(|skill| skill.name.as_str()),
-            Some("browser-screenshot")
-        );
-        assert_eq!(
-            selected.first().and_then(|skill| skill.body.as_deref()),
-            Some("# Required instructions\nKeep the full body")
-        );
+        assert_eq!(selected.first().map(|skill| skill.name.as_str()), Some("browser-screenshot"));
+        assert_eq!(selected.first().and_then(|skill| skill.body.as_deref()), Some("# Required instructions\nKeep the full body"));
 
         let mut reversed = catalog.clone();
         reversed.reverse();
@@ -1915,10 +1886,7 @@ mod tests {
             MODEL_SKILL_DESCRIPTOR_LIMIT,
         );
         assert_eq!(
-            selected
-                .iter()
-                .map(|skill| skill.dedup_key())
-                .collect::<Vec<_>>(),
+            selected.iter().map(|skill| skill.dedup_key()).collect::<Vec<_>>(),
             reversed_selected
                 .iter()
                 .map(|skill| skill.dedup_key())
@@ -1936,12 +1904,15 @@ mod tests {
         ];
         let pins = explicit_skill_pins("use `/deploy` and `/review`", &catalog);
         assert_eq!(pins, vec!["deploy", "review"]);
-        let selected = select_model_skills("use `/deploy` and `/review`", &catalog, &pins, &[], 1);
+        let selected = select_model_skills(
+            "use `/deploy` and `/review`",
+            &catalog,
+            &pins,
+            &[],
+            1,
+        );
         assert_eq!(
-            selected
-                .iter()
-                .map(|skill| skill.name.as_str())
-                .collect::<Vec<_>>(),
+            selected.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(),
             vec!["deploy", "review"]
         );
 
@@ -1953,10 +1924,7 @@ mod tests {
             1,
         );
         assert_eq!(
-            active
-                .iter()
-                .map(|skill| skill.name.as_str())
-                .collect::<Vec<_>>(),
+            active.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(),
             vec!["review"]
         );
 
@@ -2019,11 +1987,7 @@ mod tests {
         );
         assert!(explicit_skill_pins("please \"review\" it", &catalog).is_empty());
         for marked in ["use /review", "use $review", "use `review`.", "(`/review`)"] {
-            assert_eq!(
-                explicit_skill_pins(marked, &catalog),
-                vec!["review"],
-                "{marked}"
-            );
+            assert_eq!(explicit_skill_pins(marked, &catalog), vec!["review"], "{marked}");
         }
     }
 
@@ -2036,10 +2000,7 @@ mod tests {
         implement.disable_model_invocation = true;
         let catalog = vec![implement];
         for mention in ["implement it", "run `implement`", "run $implement"] {
-            assert!(
-                explicit_skill_pins(mention, &catalog).is_empty(),
-                "{mention}"
-            );
+            assert!(explicit_skill_pins(mention, &catalog).is_empty(), "{mention}");
         }
         assert_eq!(
             explicit_skill_pins("/implement DEV-1", &catalog),
@@ -2085,8 +2046,7 @@ mod tests {
         let selected = select_ranked_skills(&catalog, &[key("delta")], &[], &ranked, 2);
         let names: Vec<&str> = selected.iter().map(|skill| skill.name.as_str()).collect();
         assert_eq!(names, ["delta", "gamma"]);
-        let pins_only =
-            select_ranked_skills(&catalog, &[key("delta"), key("alpha")], &[], &ranked, 1);
+        let pins_only = select_ranked_skills(&catalog, &[key("delta"), key("alpha")], &[], &ranked, 1);
         assert_eq!(pins_only.len(), 2, "pins are never dropped for the limit");
     }
 
@@ -2105,21 +2065,13 @@ mod tests {
         assert!(with_index.ends_with("</other_skills>\n</agent_skills>"));
         let without_recovery =
             render_model_skill_descriptors(&[], &["seo-audit".to_owned()], "Read", None);
-        assert!(
-            !without_recovery.contains("<other_skills"),
-            "names need the recovery index"
-        );
+        assert!(!without_recovery.contains("<other_skills"), "names need the recovery index");
     }
 
     #[test]
     fn model_descriptor_recovery_reads_omitted_skill_beyond_forty() {
         let mut catalog: Vec<SkillInfo> = (0..48)
-            .map(|index| {
-                make_skill(
-                    &format!("generic-{index:02}"),
-                    &format!("/skills/{index:02}/SKILL.md"),
-                )
-            })
+            .map(|index| make_skill(&format!("generic-{index:02}"), &format!("/skills/{index:02}/SKILL.md")))
             .collect();
         catalog[47].name = "browser-screenshot".to_owned();
         catalog[47].body = Some("# Required instructions\nKeep the full body".to_owned());

@@ -77,15 +77,9 @@ impl SessionActor {
                 let summary = match level {
                     Some(level) => {
                         self.push_system_reminder(&caveman_switch_reminder(level));
-                        format!(
-                            "Caveman output level set to {} for this session.",
-                            level.as_str()
-                        )
+                        format!("Caveman output level set to {} for this session.", level.as_str())
                     }
-                    None => {
-                        "Unknown caveman level. Caveman is always on; use /caveman lite|full|ultra."
-                            .to_owned()
-                    }
+                    None => "Unknown caveman level. Caveman is always on; use /caveman lite|full|ultra.".to_owned(),
                 };
                 self.send_host_turn_slash_command_output(&summary).await;
                 ok_end_turn(0, None)

@@ -162,18 +162,16 @@ impl SessionActor {
     }
 }
 
-const DIRECTIVE_LEAD: &str =
-    "Current execution mode supersedes all earlier execution mode reminders.";
+const DIRECTIVE_LEAD: &str = "Current execution mode supersedes all earlier execution mode reminders.";
 
 /// Whether the latest execution-mode directive after the last compaction
 /// output is `reminder`. Compaction drops earlier directives, and a later
 /// directive for another mode supersedes an older copy of this one.
-fn execution_mode_already_stated(
-    conversation: &[ConversationItem],
-    reminder: &ConversationItem,
-) -> bool {
+fn execution_mode_already_stated(conversation: &[ConversationItem], reminder: &ConversationItem) -> bool {
     use distill_sampling_types::SyntheticReason;
-    let is_user = |item: &ConversationItem, reason: SyntheticReason| matches!(item, ConversationItem::User(user) if user.synthetic_reason == reason);
+    let is_user = |item: &ConversationItem, reason: SyntheticReason| {
+        matches!(item, ConversationItem::User(user) if user.synthetic_reason == reason)
+    };
     let after_compaction = conversation
         .iter()
         .rposition(|item| is_user(item, SyntheticReason::CompactionMeta))
@@ -184,8 +182,7 @@ fn execution_mode_already_stated(
         .iter()
         .rev()
         .find(|item| {
-            is_user(item, SyntheticReason::SystemReminder)
-                && item.text_content().contains(DIRECTIVE_LEAD)
+            is_user(item, SyntheticReason::SystemReminder) && item.text_content().contains(DIRECTIVE_LEAD)
         })
         .is_some_and(|latest| latest.text_content() == reminder.text_content())
 }

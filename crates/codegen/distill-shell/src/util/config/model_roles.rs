@@ -42,11 +42,7 @@ pub(crate) fn migrate_model_roles_table(table: &mut toml::value::Table) -> bool 
         .map(|tiers| tiers.as_table().and_then(|tiers| text(tiers, "light")));
     let legacy_light_effort = legacy_tiers
         .as_ref()
-        .and_then(|tiers| {
-            tiers
-                .as_table()
-                .and_then(|tiers| text(tiers, "light_effort"))
-        })
+        .and_then(|tiers| tiers.as_table().and_then(|tiers| text(tiers, "light_effort")))
         .filter(|effort| !effort.eq_ignore_ascii_case("auto"));
     let has_reasoning = table
         .get("models")
@@ -74,10 +70,7 @@ pub(crate) fn migrate_model_roles_table(table: &mut toml::value::Table) -> bool 
         }
     }
     let reasoning = models.remove("reasoning");
-    let reasoning = reasoning
-        .as_ref()
-        .and_then(TomlValue::as_str)
-        .map(str::trim);
+    let reasoning = reasoning.as_ref().and_then(TomlValue::as_str).map(str::trim);
     let old_main = text(models, "default");
     if let Some(reasoning) = reasoning.filter(|model| !model.is_empty())
         && old_main.as_deref() != Some(reasoning)
@@ -94,10 +87,7 @@ pub(crate) fn migrate_model_roles_table(table: &mut toml::value::Table) -> bool 
                 models.insert("worker_effort".to_owned(), effort);
             }
         }
-        models.insert(
-            "default".to_owned(),
-            TomlValue::String(reasoning.to_owned()),
-        );
+        models.insert("default".to_owned(), TomlValue::String(reasoning.to_owned()));
     }
     true
 }
@@ -198,11 +188,7 @@ mod tests {
         let models = models(&table);
         assert_eq!(models["default"].as_str(), Some("chatgpt/gpt-6-sol"));
         assert_eq!(models["worker"].as_str(), Some("chatgpt/gpt-6-luna"));
-        assert_eq!(
-            models["worker_effort"].as_str(),
-            Some("low"),
-            "the fixed light effort moves with it"
-        );
+        assert_eq!(models["worker_effort"].as_str(), Some("low"), "the fixed light effort moves with it");
         assert_eq!(models["default_reasoning_effort"].as_str(), Some("high"));
         let jev = table["jev"].as_table().expect("[jev] survives");
         assert!(!jev.contains_key("tiers"), "the legacy block is gone");

@@ -1311,9 +1311,9 @@ mod tests {
     #[test]
     fn write_scoped_access_respects_edit_deny_and_not_read_allow() {
         use crate::permission::rules::parse_permission_rule;
-        use distill_tool_types::TaskToolInput;
         use distill_tools::implementations::opencode::edit::EditInput;
         use distill_tools::types::ToolInput;
+        use distill_tool_types::TaskToolInput;
 
         let edit = AccessKind::from(&ToolInput::from(EditInput {
             file_path: "/tmp/denied.txt".into(),

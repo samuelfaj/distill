@@ -144,7 +144,12 @@ impl BunTestStatus {
             .map_or(String::new(), |count| format!("\nexpectations: {count}"));
         format!(
             "bun test: PASS\ncommand: {command}\nexit: 0\ntests: {}\nfiles: {}\npassed: {}\nfailed: {}\nskipped: {}\ntodo: {}{expectations}\nfull output stored at {handle}",
-            self.tests, self.files, self.passed, self.failed, self.skipped, self.todo,
+            self.tests,
+            self.files,
+            self.passed,
+            self.failed,
+            self.skipped,
+            self.todo,
         )
     }
 }
@@ -162,20 +167,18 @@ pub fn bun_test_status(
     timed_out: bool,
     signal: Option<&str>,
 ) -> Option<BunTestStatus> {
-    if exit_code != 0 || truncated || timed_out || signal.is_some() || !is_bun_test_command(command)
+    if exit_code != 0
+        || truncated
+        || timed_out
+        || signal.is_some()
+        || !is_bun_test_command(command)
     {
         return None;
     }
     let lowered = text.to_ascii_lowercase();
-    if [
-        "not run",
-        "incomplete",
-        "timed out",
-        "timeout",
-        "no tests found",
-    ]
-    .iter()
-    .any(|marker| lowered.contains(marker))
+    if ["not run", "incomplete", "timed out", "timeout", "no tests found"]
+        .iter()
+        .any(|marker| lowered.contains(marker))
     {
         return None;
     }
@@ -237,7 +240,8 @@ pub fn bun_test_status(
         return None;
     }
 
-    let (Some(passed), Some(failed), Some(tests), Some(files)) = (passed, failed, tests, files)
+    let (Some(passed), Some(failed), Some(tests), Some(files)) =
+        (passed, failed, tests, files)
     else {
         return None;
     };
@@ -298,7 +302,9 @@ fn is_bun_test_command(command: &str) -> bool {
 }
 
 fn normalized_word(token: &str) -> &str {
-    token.trim_matches(|ch: char| !ch.is_ascii_alphabetic() && ch != '(' && ch != ')')
+    token.trim_matches(|ch: char| {
+        !ch.is_ascii_alphabetic() && ch != '(' && ch != ')'
+    })
 }
 
 fn count_token(token: &str) -> Option<usize> {
@@ -489,7 +495,10 @@ pub fn bounded_tool_evidence(text: &str, max_bytes: usize) -> Option<String> {
     };
 
     for required_line in &required {
-        let Some(index) = lines.iter().position(|line| line.trim() == required_line) else {
+        let Some(index) = lines
+            .iter()
+            .position(|line| line.trim() == required_line)
+        else {
             return None;
         };
         if !add(index) {
@@ -500,22 +509,8 @@ pub fn bounded_tool_evidence(text: &str, max_bytes: usize) -> Option<String> {
     let is_marker = |line: &str| {
         let line = line.to_ascii_lowercase();
         [
-            "error",
-            "failed",
-            "failure",
-            "panic",
-            "assert",
-            "expected",
-            "skip",
-            "todo",
-            "pending",
-            "incomplete",
-            "timeout",
-            "ran ",
-            "passed",
-            "passing",
-            "failing",
-            "warning",
+            "error", "failed", "failure", "panic", "assert", "expected", "skip", "todo",
+            "pending", "incomplete", "timeout", "ran ", "passed", "passing", "failing", "warning",
         ]
         .iter()
         .any(|marker| line.contains(marker))
@@ -562,15 +557,18 @@ fn ran_counts(tokens: &[&str]) -> Option<(usize, usize)> {
     let ran = tokens
         .iter()
         .position(|token| normalized_word(token).eq_ignore_ascii_case("ran"))?;
-    let tests_index = (ran + 1..tokens.len())
-        .find(|index| matches!(normalized_word(tokens[*index]), "test" | "tests"))?;
+    let tests_index = (ran + 1..tokens.len()).find(|index| {
+        matches!(normalized_word(tokens[*index]), "test" | "tests")
+    })?;
     let test_count = (ran + 1..tests_index)
         .rev()
         .find_map(|index| count_token(tokens[index]))?;
-    let across = (tests_index + 1..tokens.len())
-        .find(|index| normalized_word(tokens[*index]).eq_ignore_ascii_case("across"))?;
-    let files_index = (across + 1..tokens.len())
-        .find(|index| matches!(normalized_word(tokens[*index]), "file" | "files"))?;
+    let across = (tests_index + 1..tokens.len()).find(|index| {
+        normalized_word(tokens[*index]).eq_ignore_ascii_case("across")
+    })?;
+    let files_index = (across + 1..tokens.len()).find(|index| {
+        matches!(normalized_word(tokens[*index]), "file" | "files")
+    })?;
     let file_count = (across + 1..files_index)
         .rev()
         .find_map(|index| count_token(tokens[index]))?;
@@ -708,15 +706,11 @@ pub fn reduce_payload(
         // Stack, test and HTML crushers drop lines that can carry literals
         // (register dumps, banners); accepted only with the original stored.
         let lossy = match reduce::classify_payload(&body) {
-            reduce::PayloadClass::Stack => {
-                Some((crushers::Crusher::Stack, crushers::crush_stack(&body)))
-            }
+            reduce::PayloadClass::Stack => Some((crushers::Crusher::Stack, crushers::crush_stack(&body))),
             reduce::PayloadClass::TestReport => {
                 Some((crushers::Crusher::Test, crushers::crush_test_output(&body)))
             }
-            reduce::PayloadClass::Html => {
-                Some((crushers::Crusher::Html, crushers::crush_html(&body)))
-            }
+            reduce::PayloadClass::Html => Some((crushers::Crusher::Html, crushers::crush_html(&body))),
             _ => None,
         };
         if let Some((crusher, Some(crushed))) = lossy
@@ -888,15 +882,10 @@ mod tests {
         let mut out = String::from("thread 'main' panicked at crates/client/src/lib.rs:412:9:\n");
         out.push_str("caused by: timeout while waiting for the sampler\n");
         for i in 0..40 {
-            out.push_str(&format!(
-                "             at crates/module_{i}/src/lib.rs:{}:9\n",
-                100 + i
-            ));
+            out.push_str(&format!("             at crates/module_{i}/src/lib.rs:{}:9\n", 100 + i));
         }
         for i in 0..30 {
-            out.push_str(&format!(
-                "0x00007f{i:08x}  0x0000000000000000  0x00007ffee{i:05x}\n"
-            ));
+            out.push_str(&format!("0x00007f{i:08x}  0x0000000000000000  0x00007ffee{i:05x}\n"));
         }
         out
     }
@@ -907,10 +896,7 @@ mod tests {
         let mut out = String::from("thread 'main' panicked at crates/client/src/lib.rs:412:9:\n");
         out.push_str("caused by: the sampler never answered\n");
         for i in 0..40 {
-            out.push_str(&format!(
-                "             at crates/module_{i}/src/lib.rs:{}:9\n",
-                100 + i
-            ));
+            out.push_str(&format!("             at crates/module_{i}/src/lib.rs:{}:9\n", 100 + i));
         }
         for _ in 0..30 {
             out.push_str("register state unavailable on this platform\n");
@@ -921,9 +907,7 @@ mod tests {
     /// A test runner's report: failing cases with their assertion text, and the
     /// banner lines a reader never acts on.
     fn test_report() -> String {
-        let mut out = String::from(
-            "============================= test session starts ==============================\n",
-        );
+        let mut out = String::from("============================= test session starts ==============================\n");
         out.push_str("platform here, runner present\n");
         out.push_str("plugins: anyio, xdist, cov, mock\n");
         out.push_str("collected files, running them now\n");
@@ -1068,8 +1052,7 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
             ("prose", prose()),
         ] {
             let mut reuse = no_reuse();
-            let outcome =
-                reduce_payload(TOOL, COMMAND, &fixture, flags, LIMITS, &mut reuse, &store);
+            let outcome = reduce_payload(TOOL, COMMAND, &fixture, flags, LIMITS, &mut reuse, &store);
             let saved = outcome.saved_fraction(&fixture);
             println!(
                 "{name}: {} -> {} bytes ({:.1}% saved)",
@@ -1239,9 +1222,7 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
             outcome.records
         );
         assert!(
-            outcome
-                .body
-                .contains("AssertionError: assert expected == actual"),
+            outcome.body.contains("AssertionError: assert expected == actual"),
             "the assertion text is the thing a reader acts on"
         );
         assert!(
@@ -1254,14 +1235,9 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
         let mut reuse = no_reuse();
         let outcome = reduce_payload(TOOL, COMMAND, &stack, flags, LIMITS, &mut reuse, &store);
         let detail = &outcome.records[0].detail;
+        assert!(detail.contains("stack_crusher"), "the stack pass fires: {detail}");
         assert!(
-            detail.contains("stack_crusher"),
-            "the stack pass fires: {detail}"
-        );
-        assert!(
-            outcome
-                .body
-                .contains("panicked at crates/client/src/lib.rs:412:9"),
+            outcome.body.contains("panicked at crates/client/src/lib.rs:412:9"),
             "the line that says where it broke stays"
         );
         assert!(
@@ -1290,27 +1266,11 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
         let stack = stack_with_addresses();
         let mut reuse = no_reuse();
         let outcome = reduce_payload(TOOL, COMMAND, &stack, flags, LIMITS, &mut reuse, &store);
-        let handle = outcome
-            .store_handle
-            .as_deref()
-            .expect("the original is stored");
-        assert!(
-            outcome.body.len() < stack.len() * 7 / 10,
-            "the dump is elided"
-        );
-        assert!(
-            outcome
-                .body
-                .contains(&format!("[full output stored at {handle}"))
-        );
-        assert_eq!(
-            outcome.records.last().map(|r| r.decision),
-            Some("crush_stored")
-        );
-        assert_eq!(
-            std::fs::read_to_string(handle).expect("handle reads"),
-            stack
-        );
+        let handle = outcome.store_handle.as_deref().expect("the original is stored");
+        assert!(outcome.body.len() < stack.len() * 7 / 10, "the dump is elided");
+        assert!(outcome.body.contains(&format!("[full output stored at {handle}")));
+        assert_eq!(outcome.records.last().map(|r| r.decision), Some("crush_stored"));
+        assert_eq!(std::fs::read_to_string(handle).expect("handle reads"), stack);
 
         let diff = diff();
         let mut reuse = no_reuse();
@@ -1341,18 +1301,12 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
         );
         let mut reuse = no_reuse();
         let outcome = reduce_payload(TOOL, COMMAND, &payload, flags, LIMITS, &mut reuse, &store);
-        let handle = outcome
-            .store_handle
-            .as_deref()
-            .expect("the original is stored");
+        let handle = outcome.store_handle.as_deref().expect("the original is stored");
         assert!(outcome.body.contains("<blob sha="), "{}", outcome.body);
         assert!(outcome.body.contains("rendered thumbnail for report 42"));
         assert!(outcome.body.contains("wrote 1 file in 0.4s"));
         assert!(outcome.body.len() + 1_024 < payload.len());
-        assert_eq!(
-            std::fs::read_to_string(handle).expect("handle reads"),
-            payload
-        );
+        assert_eq!(std::fs::read_to_string(handle).expect("handle reads"), payload);
 
         let refused = refusing_store();
         let mut reuse = no_reuse();
@@ -1360,29 +1314,14 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
         assert_eq!(outcome.body, payload, "no stored original, no placeholder");
 
         let mut reuse = no_reuse();
-        let outcome = reduce_payload(
-            TOOL,
-            "cat thumb.txt",
-            &payload,
-            flags,
-            LIMITS,
-            &mut reuse,
-            &store,
-        );
-        assert_eq!(
-            outcome.body, payload,
-            "an exact-output call keeps its bytes"
-        );
+        let outcome =
+            reduce_payload(TOOL, "cat thumb.txt", &payload, flags, LIMITS, &mut reuse, &store);
+        assert_eq!(outcome.body, payload, "an exact-output call keeps its bytes");
 
-        let secret = format!(
-            "OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789\n{payload}"
-        );
+        let secret = format!("OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789\n{payload}");
         let mut reuse = no_reuse();
         let outcome = reduce_payload(TOOL, COMMAND, &secret, flags, LIMITS, &mut reuse, &store);
-        assert!(
-            !outcome.body.contains("<blob sha="),
-            "a secret-looking payload is not archived"
-        );
+        assert!(!outcome.body.contains("<blob sha="), "a secret-looking payload is not archived");
     }
 
     /// The literal gate is what decides the aggressive class transforms, and it
@@ -1432,8 +1371,7 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
         ] {
             let payload = padded_listing();
             let mut reuse = no_reuse();
-            let outcome =
-                reduce_payload(tool, command, &payload, flags, LIMITS, &mut reuse, &store);
+            let outcome = reduce_payload(tool, command, &payload, flags, LIMITS, &mut reuse, &store);
             assert_eq!(
                 outcome.body, payload,
                 "{tool} {command} is line-addressed and must pass through byte for byte"
@@ -1499,10 +1437,7 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
             &mut reuse,
             &store,
         );
-        assert!(
-            outcome.body.len() < original.len(),
-            "progress should shrink"
-        );
+        assert!(outcome.body.len() < original.len(), "progress should shrink");
         let handle = outcome.store_handle.as_deref().expect("raw frames stored");
         assert_eq!(std::fs::read_to_string(handle).unwrap(), original);
         assert!(outcome.body.contains(handle));
@@ -1526,10 +1461,7 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
             &mut reuse,
             &refusing_store(),
         );
-        assert_eq!(
-            outcome.body, diagnostic,
-            "diagnostics are never overwritten"
-        );
+        assert_eq!(outcome.body, diagnostic, "diagnostics are never overwritten");
         assert!(outcome.store_handle.is_none());
     }
 
@@ -1545,11 +1477,7 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
         };
         let store = refusing_store();
         let payload = build_log();
-        for command in [
-            "cat src/main.rs",
-            "jq . package.json",
-            "git show HEAD:src/lib.rs",
-        ] {
+        for command in ["cat src/main.rs", "jq . package.json", "git show HEAD:src/lib.rs"] {
             let mut reuse = no_reuse();
             let outcome = reduce_payload(
                 "run_terminal_command",
@@ -1656,8 +1584,15 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
         // This is the shape emitted by the installed Bun 1.3.13 probe: a
         // successful run omits zero-valued skip/todo summary lines.
         let output = "bun test v1.3.13 (bf2e2cec)\n\nsuccess.test.ts:\n(pass) success\n\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [9.00ms]\n";
-        let status = bun_test_status("/opt/homebrew/bin/bun test", output, 0, false, false, None)
-            .expect("complete successful Bun summary");
+        let status = bun_test_status(
+            "/opt/homebrew/bin/bun test",
+            output,
+            0,
+            false,
+            false,
+            None,
+        )
+        .expect("complete successful Bun summary");
         assert_eq!(status.tests, 1);
         assert_eq!(status.files, 1);
         assert_eq!(status.expectations, Some(1));
@@ -1678,8 +1613,7 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
         let skipped = "bun test v1.3.0\n1 pass\n0 fail\n1 skip\nRan 2 tests across 1 file.\n";
         assert!(bun_test_status("bun test", skipped, 0, false, false, None).is_none());
 
-        let incomplete =
-            "bun test v1.3.0\n1 pass\n0 fail\n0 skip\nRan 1 test across 1 file.\nincomplete\n";
+        let incomplete = "bun test v1.3.0\n1 pass\n0 fail\n0 skip\nRan 1 test across 1 file.\nincomplete\n";
         assert!(bun_test_status("bun test", incomplete, 0, false, false, None).is_none());
         assert!(bun_test_status("bun test", skipped, 0, true, false, None).is_none());
         assert!(bun_test_status("bun test", skipped, 0, false, true, None).is_none());
@@ -1696,52 +1630,47 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
             "bun test v1.3.13\n1 pass\n1 fail\n1 expect() calls\nRan 2 tests across 1 file.\n",
             "bun test v1.3.13\n1 pass\n0 fail\n1 expect() calls\nRan 1 test across 1 file.\n",
         );
-        assert!(
-            bun_test_status(
-                "/opt/homebrew/bin/bun test",
-                concatenated,
-                0,
-                false,
-                false,
-                None,
-            )
-            .is_none()
-        );
+        assert!(bun_test_status(
+            "/opt/homebrew/bin/bun test",
+            concatenated,
+            0,
+            false,
+            false,
+            None,
+        )
+        .is_none());
     }
 
     #[test]
     fn bun_status_rejects_compound_commands_even_with_a_final_all_pass_summary() {
         let passing =
             "bun test v1.3.13\n1 pass\n0 fail\n1 expect() calls\nRan 1 test across 1 file.\n";
-        assert!(
-            bun_test_status(
-                "bun test failing.test.ts; bun test passing.test.ts",
-                passing,
-                0,
-                false,
-                false,
-                None,
-            )
-            .is_none()
-        );
+        assert!(bun_test_status(
+            "bun test failing.test.ts; bun test passing.test.ts",
+            passing,
+            0,
+            false,
+            false,
+            None,
+        )
+        .is_none());
     }
 
     #[test]
     fn bounded_tool_evidence_keeps_status_and_failure_lines() {
         let mut output = format!(
             "heading\n{}\nlong progress noise\n{}\n",
-            "test src/client.test.ts ... FAILED", "1 failed, 0 passed"
+            "test src/client.test.ts ... FAILED",
+            "1 failed, 0 passed"
         );
         output.push_str(&"noise\n".repeat(4_000));
         let evidence = bounded_tool_evidence(&output, 256).expect("bounded source evidence");
         assert!(evidence.len() <= 256);
         assert!(evidence.contains("FAILED"));
         assert!(evidence.contains("1 failed, 0 passed"));
-        assert!(
-            required_tool_evidence(&output)
-                .iter()
-                .all(|line| evidence.contains(line))
-        );
+        assert!(required_tool_evidence(&output)
+            .iter()
+            .all(|line| evidence.contains(line)));
 
         let partial = "2 passed\n1 skipped\nrun incomplete\n";
         let required = required_tool_evidence(partial);
@@ -1751,8 +1680,7 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
 
     #[test]
     fn required_evidence_keeps_distinct_late_failure_and_skip_lines() {
-        let output =
-            "0 failed, 8 passed\nprogress\n1 failed: src/a.test.ts\n1 skipped: src/b.test.ts\n";
+        let output = "0 failed, 8 passed\nprogress\n1 failed: src/a.test.ts\n1 skipped: src/b.test.ts\n";
         let required = required_tool_evidence(output);
         assert!(required.iter().any(|line| line.contains("0 failed")));
         assert!(required.iter().any(|line| line.contains("1 failed")));
@@ -1793,33 +1721,20 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
             "// TODO: skip the cache when it is not warm",
             "Run `cargo fix` to apply the pending suggestions.",
         ];
-        let text = diagnostics
-            .iter()
-            .chain(&prose)
-            .copied()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = diagnostics.iter().chain(&prose).copied().collect::<Vec<_>>().join("\n");
         let required = required_tool_evidence(&text);
         for line in diagnostics {
-            assert!(
-                required.iter().any(|kept| kept == line),
-                "{line} must stay required"
-            );
+            assert!(required.iter().any(|kept| kept == line), "{line} must stay required");
         }
         for line in prose {
-            assert!(
-                !required.iter().any(|kept| kept == line.trim()),
-                "{line} is selectable"
-            );
+            assert!(!required.iter().any(|kept| kept == line.trim()), "{line} is selectable");
         }
     }
 
     #[test]
     fn bounded_evidence_selects_late_status_from_a_large_source() {
         let mut output = "noise\n".repeat(9_000);
-        output.push_str(
-            "0 failed, 40 passed\n1 failed: src/late.test.ts\n1 skipped: src/skip.test.ts\n",
-        );
+        output.push_str("0 failed, 40 passed\n1 failed: src/late.test.ts\n1 skipped: src/skip.test.ts\n");
         assert!(output.len() > 32 * 1024);
         let evidence = bounded_tool_evidence(&output, 1_024).expect("bounded source slice");
         assert!(evidence.len() <= 1_024);
@@ -1844,19 +1759,13 @@ would rather skip it than read it twice, which is the whole point of the pass.\n
             .display()
             .to_string();
         let asked = elided_footer(&handle, &original, true);
-        assert!(
-            asked.contains("ask_stored_output with that path"),
-            "{asked}"
-        );
+        assert!(asked.contains("ask_stored_output with that path"), "{asked}");
         for footer in [
             elided_footer(&handle, &original, false),
             elided_footer("/tmp/not-a-stored-original.txt", &original, true),
         ] {
             assert!(!footer.contains("ask_stored_output"), "{footer}");
-            assert!(
-                footer.contains("read that file for the elided lines"),
-                "{footer}"
-            );
+            assert!(footer.contains("read that file for the elided lines"), "{footer}");
         }
         assert!(asked.contains(&handle));
     }

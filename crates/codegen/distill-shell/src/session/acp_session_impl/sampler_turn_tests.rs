@@ -455,9 +455,7 @@ fn tier_routing_does_not_replace_the_session_model() {
         "session::acp_session::sampler_turn::tests::tier_routing_does_not_replace_the_session_model",
         || {
             let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+                .enable_all().build().unwrap();
             tokio::task::LocalSet::new().block_on(&runtime, async {
                 use super::super::jev_ledger::TurnRoute;
                 use crate::agent::account_routing::{self, tests::NamedAccounts};
@@ -467,61 +465,38 @@ fn tier_routing_does_not_replace_the_session_model() {
                 fixture.routing(crate::accounts::AutoStrategy::OrderedFirst, false);
                 let legacy = fixture.store.credential_path("legacy-chatgpt").unwrap();
                 std::fs::copy(fixture.store.credential_path("one").unwrap(), &legacy).unwrap();
-                std::fs::create_dir_all(legacy.parent().unwrap().join("accounts/legacy-chatgpt"))
-                    .unwrap();
+                std::fs::create_dir_all(legacy.parent().unwrap().join("accounts/legacy-chatgpt")).unwrap();
                 fixture.quota("legacy-chatgpt", Some(50.0));
                 let actor = super::super::support::plain_actor().await;
                 for (id, entry) in &fixture.models {
                     actor.models_manager.insert_test_entry(id, entry.clone());
                 }
-                let main =
-                    account_routing::select_startup_config(&fixture.base(), &fixture.models, true)
-                        .await
-                        .unwrap();
+                let main = account_routing::select_startup_config(
+                    &fixture.base(), &fixture.models, true,
+                ).await.unwrap();
                 actor.persist_account_config(&main).await.unwrap();
                 actor.execution_mode.store_auto(ExecutionMode::Ultrafast);
-                actor
-                    .jev_effort_auto
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                actor.jev_effort_auto.store(true, std::sync::atomic::Ordering::Relaxed);
                 crate::jev::set_test_decision_answers([]);
                 {
                     let mut ledger = actor.jev_ledger.borrow_mut();
-                    ledger.anchor_turn_route(
-                        actor.current_turn_number.get(),
-                        "gpt-6.1-sol",
-                        TurnRoute {
-                            model: "gpt-6-luna".into(),
-                            effort: None,
-                        },
-                        ExecutionMode::Ultrafast,
-                    );
+                    ledger.anchor_turn_route(actor.current_turn_number.get(), "gpt-6.1-sol",
+                        TurnRoute { model: "gpt-6-luna".into(), effort: None },
+                        ExecutionMode::Ultrafast);
                     ledger.tier_route_slug = Some("gpt-6-luna".into());
                 }
                 let fast = actor.prepare_sampler_for_turn().await;
                 assert_eq!(fast.model, "gpt-6-luna");
-                assert_eq!(
-                    actor
-                        .chat_state_handle
-                        .get_sampling_config()
-                        .await
-                        .unwrap()
-                        .model,
-                    "gpt-6.1-sol",
-                    "a temporary worker must not replace the selected main model"
-                );
-                let saved =
-                    account_routing::load_session_config(&actor.session_info, &fixture.models)
-                        .await
-                        .unwrap()
-                        .unwrap();
+                assert_eq!(actor.chat_state_handle.get_sampling_config().await.unwrap().model,
+                    "gpt-6.1-sol", "a temporary worker must not replace the selected main model");
+                let saved = account_routing::load_session_config(&actor.session_info, &fixture.models)
+                    .await.unwrap().unwrap();
                 assert_eq!(saved.model, "gpt-6.1-sol");
 
                 assert!(actor.execution_mode.pick_auto(ExecutionMode::Ultracode));
                 let careful = actor.prepare_sampler_for_turn().await;
-                assert_eq!(
-                    careful.model, "gpt-6.1-sol",
-                    "a later careful action returns to the session's main model"
-                );
+                assert_eq!(careful.model, "gpt-6.1-sol",
+                    "a later careful action returns to the session's main model");
                 crate::jev::clear_test_decision_answers();
             });
         },
@@ -540,7 +515,8 @@ async fn route_preflight_keeps_mid_salvage_terminal_without_rewrite_or_usage() {
     LocalSet::new()
         .run_until(async {
             let account_home = tempfile::tempdir().expect("test account home");
-            let _accounts = crate::accounts::test_home::TestHomeGuard::new(account_home.path());
+            let _accounts =
+                crate::accounts::test_home::TestHomeGuard::new(account_home.path());
             crate::jev::set_test_decision_answers([]);
             crate::jev::set_test_local_config(Default::default());
 
@@ -631,7 +607,8 @@ async fn route_preflight_keeps_budgeted_children_local_without_compaction_or_usa
     LocalSet::new()
         .run_until(async {
             let account_home = tempfile::tempdir().expect("test account home");
-            let _accounts = crate::accounts::test_home::TestHomeGuard::new(account_home.path());
+            let _accounts =
+                crate::accounts::test_home::TestHomeGuard::new(account_home.path());
             crate::jev::set_test_decision_answers([]);
             crate::jev::set_test_local_config(Default::default());
 
@@ -717,7 +694,8 @@ fn learned_route_cap_bounds_catalogue_output_on_the_real_builder_path() {
                 .expect("test runtime");
             LocalSet::new().block_on(&runtime, async {
                 let account_home = tempfile::tempdir().expect("test account home");
-                let _accounts = crate::accounts::test_home::TestHomeGuard::new(account_home.path());
+                let _accounts =
+                    crate::accounts::test_home::TestHomeGuard::new(account_home.path());
                 crate::jev::set_test_decision_answers([]);
                 crate::jev::set_test_local_config(Default::default());
 
@@ -1865,17 +1843,9 @@ fn only_a_client_refusal_of_a_request_carrying_the_tier_drops_it() {
             Some(429),
             "rate_limit_error: Usage credits are required for fast mode.",
         ),
-        error(
-            SamplingErrorKind::Api,
-            Some(403),
-            "service_tier priority is not enabled",
-        ),
+        error(SamplingErrorKind::Api, Some(403), "service_tier priority is not enabled"),
     ] {
-        assert!(
-            super::provider_tier_rejected(&named, &fast),
-            "{:?}",
-            named.message
-        );
+        assert!(super::provider_tier_rejected(&named, &fast), "{:?}", named.message);
     }
     assert!(!super::provider_tier_rejected(
         &error(SamplingErrorKind::Auth, Some(401), "no access to fast mode"),

@@ -1225,7 +1225,10 @@ mod tests {
         let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         assert_eq!(text.first().map(String::as_str), Some("ChatGPT"));
         assert!(text.iter().any(|line| line == "Weekly limit (SuperGrok)"));
-        assert!(text.iter().any(|l| l.ends_with("50%")), "bar row: {text:?}");
+        assert!(
+            text.iter().any(|l| l.ends_with("50%")),
+            "bar row: {text:?}"
+        );
         assert!(text.iter().any(|l| l.contains("Resets: May 29, 00:00")));
         assert!(text.iter().any(|l| l == "Pay as you go: Enabled"));
         assert!(
@@ -1244,40 +1247,21 @@ mod tests {
         let mut state = state_with_session();
         state.billing_loading = true;
         let lines = usage_limit_lines(&state, None, &theme);
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.to_string().contains("Loading usage"))
-        );
+        assert!(lines.iter().any(|l| l.to_string().contains("Loading usage")));
 
         state.ctx.billing_redirect_url = Some("https://x.example/usage".to_string());
         let lines = usage_limit_lines(&state, None, &theme);
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.to_string().contains("https://x.example/usage"))
-        );
+        assert!(lines.iter().any(|l| l.to_string().contains("https://x.example/usage")));
 
         state.ctx.usage_visible = false;
         let lines = usage_limit_lines(&state, None, &theme);
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.to_string().contains("managed by your team"))
-        );
+        assert!(lines.iter().any(|l| l.to_string().contains("managed by your team")));
 
         // Gateway chat sessions suppress Grok billing while independent providers remain visible.
         state.ctx.chat_kind = true;
         let lines = usage_limit_lines(&state, None, &theme);
-        assert!(lines.iter().any(|l| {
-            l.to_string()
-                .contains("Unavailable for gateway chat sessions")
-        }));
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.to_string().contains("Loading session usage"))
-        );
+        assert!(lines.iter().any(|l| l.to_string().contains("Unavailable for gateway chat sessions")));
+        assert!(lines.iter().any(|l| l.to_string().contains("Loading session usage")));
     }
 
     #[test]

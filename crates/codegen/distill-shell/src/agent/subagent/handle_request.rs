@@ -404,14 +404,8 @@ fn an_explicit_request_lifts_one_nesting_level_except_for_leaves_and_no_nesting_
         explicit_nesting_ceiling(1, true, true, Some(&normal)),
         Some(2)
     );
-    assert_eq!(
-        explicit_nesting_ceiling(1, true, false, Some(&normal)),
-        None
-    );
-    assert_eq!(
-        explicit_nesting_ceiling(1, false, true, Some(&normal)),
-        None
-    );
+    assert_eq!(explicit_nesting_ceiling(1, true, false, Some(&normal)), None);
+    assert_eq!(explicit_nesting_ceiling(1, false, true, Some(&normal)), None);
     assert_eq!(explicit_nesting_ceiling(2, true, true, None), Some(3));
     // A mode pinned to one level still honors the ask: the user asked for it.
     for one in [
@@ -620,11 +614,7 @@ fn record_x100_helper(
         subagent_type: &request.subagent_type,
         model,
         requested: request.runtime_overrides.model.as_deref(),
-        builder: request
-            .runtime_overrides
-            .inherited_model
-            .as_deref()
-            .unwrap_or_default(),
+        builder: request.runtime_overrides.inherited_model.as_deref().unwrap_or_default(),
         task: &request.prompt,
         status,
         seconds: duration_ms / 1000,
@@ -1208,26 +1198,16 @@ pub(crate) async fn run_shell_child(
         .parent_execution_policy
         .as_ref()
         .is_some_and(|policy| policy.is_enabled());
-    let inherited_mode_active = request
-        .runtime_overrides
-        .execution_policy
-        .as_ref()
-        .is_some_and(|policy| policy.is_enabled());
-    let execution_mode = ctx
-        .parent_execution_policy
-        .as_ref()
+    let inherited_mode_active = request.runtime_overrides.execution_policy.as_ref().is_some_and(|policy| policy.is_enabled());
+    let execution_mode = ctx.parent_execution_policy.as_ref()
         .map(|policy| Arc::new(policy.mode.inherited()));
-    let mut execution_policy = request
-        .runtime_overrides
-        .execution_policy
-        .clone()
-        .filter(|_| {
-            ctx.parent_execution_policy.is_some()
-                && !request.owner.is_workflow()
-                && request.runtime_overrides.harness_agent_type.is_none()
-                && request.runtime_overrides.model_override_provenance
-                    == distill::task::types::ModelOverrideProvenance::Tool
-        });
+    let mut execution_policy = request.runtime_overrides.execution_policy.clone().filter(|_| {
+        ctx.parent_execution_policy.is_some()
+            && !request.owner.is_workflow()
+            && request.runtime_overrides.harness_agent_type.is_none()
+            && request.runtime_overrides.model_override_provenance
+                == distill::task::types::ModelOverrideProvenance::Tool
+    });
     let output_budgeted = request.runtime_overrides.output_token_budget.is_some();
     let isolated_leaf = worktree_path.is_some();
     let physical_leaf = isolated_leaf

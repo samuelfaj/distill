@@ -1002,15 +1002,11 @@ mod tests {
     fn effects_carry_exactly_the_skills_the_reminder_lists() {
         let mut tracker = SkillManager::new();
         tracker.add_discovered(vec![make_skill("alpha", "/a/SKILL.md")]);
-        let first = tracker
-            .take_pending_reconciliation()
-            .expect("first discovery");
+        let first = tracker.take_pending_reconciliation().expect("first discovery");
         assert_eq!(first.effects.announced_skills.len(), 1);
 
         tracker.add_discovered(vec![make_skill("beta", "/b/SKILL.md")]);
-        let second = tracker
-            .take_pending_reconciliation()
-            .expect("second discovery");
+        let second = tracker.take_pending_reconciliation().expect("second discovery");
         let text = second.effects.system_reminder.expect("reminder");
         let names: Vec<&str> = second
             .effects
@@ -1790,10 +1786,7 @@ mod tests {
             "listing should stay under the cap, got {} chars",
             text.len()
         );
-        assert!(
-            text.contains("Absolute path: /s/249/SKILL.md"),
-            "every skill keeps its path"
-        );
+        assert!(text.contains("Absolute path: /s/249/SKILL.md"), "every skill keeps its path");
     }
 
     #[test]

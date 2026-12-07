@@ -349,8 +349,8 @@ impl distill_tool_runtime::Tool for SearchTool {
         // instructions (usage and safety rules) here, next to its tools.
         let result_groups: Vec<serde_json::Value> = groups
             .into_iter()
-            .map(
-                |(server, _, tools)| match tool_index.server_instructions(&server) {
+            .map(|(server, _, tools)| {
+                match tool_index.server_instructions(&server) {
                     Some(instructions) => serde_json::json!({
                         "server": server,
                         "server_instructions": instructions,
@@ -360,8 +360,8 @@ impl distill_tool_runtime::Tool for SearchTool {
                         "server": server,
                         "tools": tools,
                     }),
-                },
-            )
+                }
+            })
             .collect();
 
         let status = if snapshot.is_ready {

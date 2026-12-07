@@ -121,10 +121,7 @@ mod tests {
             )) if selected == id
         ));
         assert!(
-            matches!(
-                WorkerModelCommand.run(&mut ctx, "GPT-6-Luna max"),
-                CommandResult::Error(_)
-            ),
+            matches!(WorkerModelCommand.run(&mut ctx, "GPT-6-Luna max"), CommandResult::Error(_)),
             "a level the model does not offer is refused"
         );
         assert!(matches!(

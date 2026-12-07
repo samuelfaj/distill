@@ -713,7 +713,10 @@ mod install_system_prompt_tests {
         let mut conversation = Vec::new();
         let mut prefix = Some(0);
         install_system_prompt(&mut conversation, &mut prefix, true, false, &prompt);
-        let installed = conversation.first().map(system_text).expect("system head");
+        let installed = conversation
+            .first()
+            .map(system_text)
+            .expect("system head");
         assert!(installed.contains("Existing agent instructions"));
         assert!(installed.contains("in one terminal call"));
         assert!(installed.contains("omit optional defaults and nulls"));

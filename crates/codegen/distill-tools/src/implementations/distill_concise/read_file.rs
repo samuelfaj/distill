@@ -168,10 +168,9 @@ mod tests {
             format: None,
         };
 
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 assert_eq!(content.content, "1→hello\nworld\n");

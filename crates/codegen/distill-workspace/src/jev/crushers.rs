@@ -64,24 +64,10 @@ impl Crusher {
 
     pub fn from_id(id: &str) -> Option<Self> {
         let all = [
-            Self::Ansi,
-            Self::ProgressBar,
-            Self::PaddedTable,
-            Self::Log,
-            Self::Stack,
-            Self::Test,
-            Self::Diff,
-            Self::Html,
-            Self::Json,
-            Self::Toon,
-            Self::Notebook,
-            Self::Lockfile,
-            Self::GeneratedAsset,
-            Self::EmbeddedBlob,
-            Self::Svg,
-            Self::SourceSkeleton,
-            Self::SecretView,
-            Self::CompactSpan,
+            Self::Ansi, Self::ProgressBar, Self::PaddedTable, Self::Log, Self::Stack, Self::Test,
+            Self::Diff, Self::Html, Self::Json, Self::Toon, Self::Notebook, Self::Lockfile,
+            Self::GeneratedAsset, Self::EmbeddedBlob, Self::Svg, Self::SourceSkeleton,
+            Self::SecretView, Self::CompactSpan,
         ];
         all.into_iter().find(|candidate| candidate.id() == id)
     }
@@ -229,11 +215,7 @@ fn pipelines(command: &str) -> Option<Vec<Vec<Stage>>> {
         .iter()
         .map(|stages| stages.iter().filter_map(|words| stage_of(words)).collect())
         .collect();
-    if pipelines
-        .iter()
-        .flatten()
-        .any(|stage| stage.program == "case")
-    {
+    if pipelines.iter().flatten().any(|stage| stage.program == "case") {
         return None;
     }
     Some(pipelines)
@@ -317,8 +299,7 @@ fn redirect(word: &str) -> Option<(&str, &str, &str)> {
     let fd_len = if word.starts_with('&') {
         1
     } else {
-        word.find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(word.len())
+        word.find(|c: char| !c.is_ascii_digit()).unwrap_or(word.len())
     };
     let (fd, rest) = word.split_at(fd_len);
     let op_len = [">>", ">|", "<>", "<<<", ">", "<"]
@@ -357,13 +338,7 @@ fn runner_command<'a>(program: &str, args: &'a [Word]) -> Option<Runs<'a>> {
     };
     let script = |words: &[Word]| {
         (!words.is_empty()).then(|| {
-            Runs::Script(
-                words
-                    .iter()
-                    .map(|word| word.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
+            Runs::Script(words.iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" "))
         })
     };
     match program {
@@ -374,9 +349,7 @@ fn runner_command<'a>(program: &str, args: &'a [Word]) -> Option<Runs<'a>> {
             script(args.get(host + 1..)?)
         }
         "watch" => {
-            let start = operand(0, &|flag| {
-                matches!(flag, "-n" | "--interval" | "-q" | "--equexit")
-            });
+            let start = operand(0, &|flag| matches!(flag, "-n" | "--interval" | "-q" | "--equexit"));
             script(args.get(start..)?)
         }
         "docker" | "podman" => {
@@ -388,14 +361,8 @@ fn runner_command<'a>(program: &str, args: &'a [Word]) -> Option<Runs<'a>> {
             let target = operand(exec, &|flag| {
                 matches!(
                     flag,
-                    "-e" | "--env"
-                        | "--env-file"
-                        | "-u"
-                        | "--user"
-                        | "-w"
-                        | "--workdir"
-                        | "--detach-keys"
-                        | "--index"
+                    "-e" | "--env" | "--env-file" | "-u" | "--user" | "-w" | "--workdir"
+                        | "--detach-keys" | "--index"
                 )
             });
             let rest = args.get(target + 1..)?;
@@ -403,10 +370,7 @@ fn runner_command<'a>(program: &str, args: &'a [Word]) -> Option<Runs<'a>> {
         }
         "kubectl" | "oc" => {
             let dashes = args.iter().position(|word| word.text == "--")?;
-            args[..dashes]
-                .iter()
-                .any(|word| word.text == "exec")
-                .then_some(())?;
+            args[..dashes].iter().any(|word| word.text == "exec").then_some(())?;
             let rest = &args[dashes + 1..];
             (!rest.is_empty()).then_some(Runs::Command(rest))
         }
@@ -457,28 +421,15 @@ fn stage_of(words: &[Word]) -> Option<Stage> {
         // Assignments, grouping and the keywords that open a compound
         // command's body (`if …; then cat f; fi`) precede the program.
         if is_assignment(word)
-            || matches!(
-                word,
-                "!" | "{" | "}" | "if" | "then" | "else" | "elif" | "while" | "until" | "do"
-            )
+            || matches!(word, "!" | "{" | "}" | "if" | "then" | "else" | "elif" | "while" | "until" | "do")
         {
             index += 1;
             continue;
         }
         if !matches!(
             name,
-            "sudo"
-                | "env"
-                | "nice"
-                | "nohup"
-                | "time"
-                | "command"
-                | "exec"
-                | "builtin"
-                | "stdbuf"
-                | "timeout"
-                | "xargs"
-                | "parallel"
+            "sudo" | "env" | "nice" | "nohup" | "time" | "command" | "exec" | "builtin" | "stdbuf"
+                | "timeout" | "xargs" | "parallel"
         ) {
             break;
         }
@@ -498,10 +449,7 @@ fn stage_of(words: &[Word]) -> Option<Stage> {
                 "sudo" => matches!(flag, "-u" | "-g" | "-C" | "-D" | "-p" | "-r" | "-t" | "-U"),
                 "nice" => flag == "-n",
                 "timeout" => matches!(flag, "-s" | "-k" | "--signal" | "--kill-after"),
-                "xargs" => matches!(
-                    flag,
-                    "-I" | "-n" | "-P" | "-L" | "-d" | "-s" | "-E" | "-a" | "-J"
-                ),
+                "xargs" => matches!(flag, "-I" | "-n" | "-P" | "-L" | "-d" | "-s" | "-E" | "-a" | "-J"),
                 "parallel" => matches!(flag, "-j" | "--jobs" | "-n" | "-N" | "-I" | "-S"),
                 "env" => matches!(flag, "-u" | "-C"),
                 _ => false,
@@ -515,10 +463,7 @@ fn stage_of(words: &[Word]) -> Option<Stage> {
     }
     let word = rest[index].text.as_str();
     let mut program = word.rsplit('/').next().unwrap_or(word).to_owned();
-    let arg_words: Vec<Word> = rest[index + 1..]
-        .iter()
-        .map(|word| (*word).clone())
-        .collect();
+    let arg_words: Vec<Word> = rest[index + 1..].iter().map(|word| (*word).clone()).collect();
     // A runner's output is the output of what it runs.
     match runner_command(&program, &arg_words) {
         Some(Runs::Command(command)) => {
@@ -554,10 +499,7 @@ fn stage_of(words: &[Word]) -> Option<Stage> {
     if program == "git" {
         let mut position = 0;
         while let Some(arg) = args.get(position) {
-            if matches!(
-                arg.as_str(),
-                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace"
-            ) {
+            if matches!(arg.as_str(), "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace") {
                 position += 2;
             } else if arg.starts_with('-') {
                 position += 1;
@@ -657,11 +599,7 @@ fn shell_words(command: &str) -> Option<Vec<Vec<Vec<Word>>>> {
                         let end = find(i, '\n').unwrap_or(chars.len());
                         let line: String = chars[i..end].iter().collect();
                         i = end + 1;
-                        let line = if strip_tabs {
-                            line.trim_start_matches('\t')
-                        } else {
-                            &line
-                        };
+                        let line = if strip_tabs { line.trim_start_matches('\t') } else { &line };
                         if line == delimiter {
                             break;
                         }
@@ -947,15 +885,8 @@ fn progress_signature(frame: &str) -> Option<String> {
     let lowered = trimmed.to_ascii_lowercase();
     if trimmed.is_empty()
         || [
-            "error",
-            "failed",
-            "failure",
-            "panic",
-            "traceback",
-            "warning",
-            "fatal",
-            "exception",
-            "exit code",
+            "error", "failed", "failure", "panic", "traceback", "warning", "fatal",
+            "exception", "exit code",
         ]
         .iter()
         .any(|word| lowered.contains(word))
@@ -1001,7 +932,10 @@ fn progress_signature(frame: &str) -> Option<String> {
     let mut signature = String::with_capacity(trimmed.len());
     signature.push_str(&trimmed[..start]);
     signature.push_str(suffix);
-    let signature = signature.split_whitespace().collect::<Vec<_>>().join(" ");
+    let signature = signature
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     (!signature.is_empty()).then_some(signature)
 }
 
@@ -1041,14 +975,7 @@ pub fn compact_padded_table(text: &str) -> Option<String> {
 /// Keeps the frames that say where the failure is and drops register/memory
 /// dumps, which are long, dense and almost never read.
 pub fn crush_stack(text: &str) -> Option<String> {
-    const KEEP: [&str; 6] = [
-        "panicked at",
-        "error",
-        "caused by",
-        "traceback",
-        " at ",
-        "frame",
-    ];
+    const KEEP: [&str; 6] = ["panicked at", "error", "caused by", "traceback", " at ", "frame"];
     let mut out = String::with_capacity(text.len());
     let mut removed = 0usize;
     let mut dump_run = 0usize;
@@ -1056,9 +983,7 @@ pub fn crush_stack(text: &str) -> Option<String> {
         let trimmed = line.trim_start();
         let is_dump = trimmed.starts_with("0x")
             || trimmed.starts_with("register")
-            || (trimmed
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c.is_whitespace())
+            || (trimmed.chars().all(|c| c.is_ascii_hexdigit() || c.is_whitespace())
                 && trimmed.len() > 24);
         if is_dump {
             dump_run += 1;
@@ -1070,7 +995,8 @@ pub fn crush_stack(text: &str) -> Option<String> {
         }
         dump_run = 0;
         let lowered = trimmed.to_ascii_lowercase();
-        let keep = trimmed.starts_with("at ") || KEEP.iter().any(|needle| lowered.contains(needle));
+        let keep = trimmed.starts_with("at ")
+            || KEEP.iter().any(|needle| lowered.contains(needle));
         if keep || trimmed.is_empty() {
             out.push_str(line);
             out.push('\n');
@@ -1157,9 +1083,7 @@ pub fn crush_diff(text: &str) -> Option<String> {
 /// Strips HTML chrome (tags, attributes, script/style bodies) and keeps text.
 pub fn crush_html(text: &str) -> Option<String> {
     let lowered = text.to_ascii_lowercase();
-    if !lowered.contains('<')
-        || !(lowered.contains("<html") || lowered.contains("<div") || lowered.contains("<body"))
-    {
+    if !lowered.contains('<') || !(lowered.contains("<html") || lowered.contains("<div") || lowered.contains("<body")) {
         return None;
     }
     let mut out = String::with_capacity(text.len() / 2);
@@ -1263,7 +1187,9 @@ pub fn crush_json(text: &str) -> Option<String> {
             .iter()
             .map(|(key, value)| {
                 let rendered = match value {
-                    serde_json::Value::String(text) if text.len() > 2_000 => blob_placeholder(text),
+                    serde_json::Value::String(text) if text.len() > 2_000 => {
+                        blob_placeholder(text)
+                    }
                     other => other.to_string(),
                 };
                 format!("{key}: {rendered}")
@@ -1294,10 +1220,7 @@ fn blob_kind(text: &str) -> &'static str {
         "data-uri"
     } else if head.starts_with("iVBOR") || head.starts_with("/9j/") {
         "base64-image"
-    } else if head
-        .bytes()
-        .all(|byte| byte.is_ascii_hexdigit() || byte.is_ascii_whitespace())
-    {
+    } else if head.bytes().all(|byte| byte.is_ascii_hexdigit() || byte.is_ascii_whitespace()) {
         "hex"
     } else {
         "base64-or-text"
@@ -1319,10 +1242,7 @@ pub fn crush_notebook(text: &str) -> Option<String> {
     let cells = value.get("cells")?.as_array()?;
     let mut out = String::new();
     for cell in cells {
-        let kind = cell
-            .get("cell_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("cell");
+        let kind = cell.get("cell_type").and_then(|v| v.as_str()).unwrap_or("cell");
         if let Some(source) = cell.get("source").and_then(|v| v.as_array()) {
             out.push_str(&format!("--- {kind} ---\n"));
             for line in source {
@@ -1367,12 +1287,7 @@ pub fn crush_lockfile(text: &str) -> Option<String> {
     if packages.is_empty() {
         return None;
     }
-    let listed = packages
-        .iter()
-        .take(40)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
+    let listed = packages.iter().take(40).cloned().collect::<Vec<_>>().join(", ");
     let more = packages.len().saturating_sub(40);
     let out = format!(
         "{} packages (top-level names, resolution graph elided): {listed}{}\n",
@@ -1424,13 +1339,14 @@ pub fn crush_embedded_blobs(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
     for line in text.lines() {
-        let is_blob = line.len() > 400 && {
-            let trimmed = line.trim();
-            trimmed.starts_with("data:")
-                || trimmed
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "+/=\\ \t".contains(c))
-        };
+        let is_blob = line.len() > 400
+            && {
+                let trimmed = line.trim();
+                trimmed.starts_with("data:")
+                    || trimmed
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "+/=\\ \t".contains(c))
+            };
         if is_blob {
             out.push_str(&blob_placeholder(line));
             out.push('\n');
@@ -1485,18 +1401,8 @@ pub fn is_signature_line(line: &str) -> bool {
         trimmed = rest;
     }
     while let Some(rest) = [
-        "pub ",
-        "async ",
-        "static ",
-        "override ",
-        "open ",
-        "final ",
-        "abstract ",
-        "unsafe ",
-        "suspend ",
-        "data ",
-        "sealed ",
-        "inline ",
+        "pub ", "async ", "static ", "override ", "open ", "final ", "abstract ", "unsafe ",
+        "suspend ", "data ", "sealed ", "inline ",
     ]
     .iter()
     .find_map(|modifier| trimmed.strip_prefix(modifier))
@@ -1504,29 +1410,9 @@ pub fn is_signature_line(line: &str) -> bool {
         trimmed = rest;
     }
     [
-        "use ",
-        "import ",
-        "fn ",
-        "def ",
-        "class ",
-        "struct ",
-        "enum ",
-        "trait ",
-        "impl ",
-        "export ",
-        "function ",
-        "public ",
-        "private ",
-        "protected ",
-        "mod ",
-        "func ",
-        "fun ",
-        "interface ",
-        "protocol ",
-        "extension ",
-        "object ",
-        "type ",
-        "package ",
+        "use ", "import ", "fn ", "def ", "class ", "struct ", "enum ", "trait ", "impl ",
+        "export ", "function ", "public ", "private ", "protected ", "mod ", "func ", "fun ",
+        "interface ", "protocol ", "extension ", "object ", "type ", "package ",
     ]
     .iter()
     .any(|keyword| trimmed.starts_with(keyword))
@@ -1561,16 +1447,12 @@ pub fn source_skeleton(text: &str) -> Option<String> {
 /// A masked view of a secret-bearing blob: keys stay, values are masked.
 pub fn secret_redacted_view(text: &str) -> Option<String> {
     const SECRET_MARKERS: [&str; 8] = [
-        "sk-",
-        "ghp_",
-        "gho_",
-        "AKIA",
-        "xoxb-",
-        "xoxp-",
-        "BEGIN PRIVATE KEY",
-        "password",
+        "sk-", "ghp_", "gho_", "AKIA", "xoxb-", "xoxp-", "BEGIN PRIVATE KEY", "password",
     ];
-    if !SECRET_MARKERS.iter().any(|marker| text.contains(marker)) && secret_presence(text).is_none()
+    if !SECRET_MARKERS
+        .iter()
+        .any(|marker| text.contains(marker))
+        && secret_presence(text).is_none()
     {
         return None;
     }
@@ -1685,21 +1567,8 @@ pub fn secret_presence(text: &str) -> Option<PresenceFlag> {
 /// digits: paths, UUIDs, git SHAs and checksums are ordinary content.
 pub fn utility_secret_presence(text: &str) -> Option<PresenceFlag> {
     const KEY_PREFIXES: [&str; 15] = [
-        "sk-",
-        "sk_live_",
-        "sk_test_",
-        "rk_live_",
-        "ghp_",
-        "gho_",
-        "ghs_",
-        "ghu_",
-        "github_pat_",
-        "glpat-",
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "AKIA",
-        "AIza",
+        "sk-", "sk_live_", "sk_test_", "rk_live_", "ghp_", "gho_", "ghs_", "ghu_",
+        "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "AKIA", "AIza",
     ];
     let mut signals = Vec::new();
     if text.contains("PRIVATE KEY-----") {
@@ -1715,12 +1584,7 @@ pub fn utility_secret_presence(text: &str) -> Option<PresenceFlag> {
                 .bytes()
                 .next_back()
                 .is_none_or(|b| !b.is_ascii_alphanumeric());
-            word_start
-                && text[at + prefix.len()..]
-                    .bytes()
-                    .take_while(key_char)
-                    .count()
-                    >= 16
+            word_start && text[at + prefix.len()..].bytes().take_while(key_char).count() >= 16
         })
     }) {
         signals.push("key-prefix");
@@ -1747,17 +1611,8 @@ pub fn utility_secret_presence(text: &str) -> Option<PresenceFlag> {
 /// (`max_tokens: 4096`) and URLs are not values.
 fn secret_assignment(line: &str) -> bool {
     const KEY_WORDS: [&str; 11] = [
-        "password",
-        "passwd",
-        "secret",
-        "secret_key",
-        "token",
-        "api_key",
-        "apikey",
-        "api-key",
-        "access_key",
-        "private_key",
-        "credential",
+        "password", "passwd", "secret", "secret_key", "token", "api_key", "apikey", "api-key",
+        "access_key", "private_key", "credential",
     ];
     let tokens: Vec<&str> = line
         .split(|c: char| c.is_whitespace() || ",;{}[]()".contains(c))
@@ -1908,7 +1763,10 @@ pub fn volatile_tokens(text: &str) -> Vec<&'static str> {
         {
             has_iso = true;
         }
-        if token.matches('.').count() == 2 && token.starts_with("eyJ") && token.len() > 40 {
+        if token.matches('.').count() == 2
+            && token.starts_with("eyJ")
+            && token.len() > 40
+        {
             has_jwt = true;
         }
         if token.len() >= 32 && token.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -2051,9 +1909,7 @@ pub fn test_baseline_diff(baseline: &str, current: &str) -> (Vec<String>, Vec<St
             .lines()
             .filter(|line| {
                 let lowered = line.to_ascii_lowercase();
-                lowered.contains("failed")
-                    || lowered.contains("fail ")
-                    || lowered.contains("... fail")
+                lowered.contains("failed") || lowered.contains("fail ") || lowered.contains("... fail")
             })
             .filter_map(|line| {
                 // `test b ... FAILED` and `FAILED tests/x.py::test_b` both name
@@ -2066,7 +1922,8 @@ pub fn test_baseline_diff(baseline: &str, current: &str) -> (Vec<String>, Vec<St
                 let mut words = line.split_whitespace();
                 let first = words.next()?;
                 let name = first.trim_matches(':');
-                (!name.is_empty() && !name.eq_ignore_ascii_case("failed")).then(|| name.to_owned())
+                (!name.is_empty() && !name.eq_ignore_ascii_case("failed"))
+                    .then(|| name.to_owned())
             })
             .collect()
     };
@@ -2193,10 +2050,7 @@ pub fn measure(original: &str, reduced: &str) -> Reduction {
     Reduction {
         text: reduced.to_owned(),
         class: crate::jev::reduce::classify_payload(original),
-        removed_lines: original
-            .lines()
-            .count()
-            .saturating_sub(reduced.lines().count()),
+        removed_lines: original.lines().count().saturating_sub(reduced.lines().count()),
         original_bytes,
     }
 }
@@ -2225,10 +2079,7 @@ mod tests {
         }
         report.push_str("=== FAILURES ===\n");
         report.push_str("short test summary follows\n");
-        println!(
-            "class = {:?}",
-            crate::jev::reduce::classify_payload(&report)
-        );
+        println!("class = {:?}", crate::jev::reduce::classify_payload(&report));
         let (cleaned, applied) = preclean(&report);
         println!("applied = {applied:?}");
         println!(
@@ -2372,10 +2223,7 @@ mod tests {
             "12.5 3.2 4.4 ".repeat(40)
         );
         let crushed = crush_svg(&svg).expect("path data goes");
-        assert!(
-            crushed.ends_with("</svg>"),
-            "no stray quote is added: {crushed}"
-        );
+        assert!(crushed.ends_with("</svg>"), "no stray quote is added: {crushed}");
         assert!(crushed.contains("viewBox"));
         assert!(crushed.contains("<text>ok</text>"));
         assert!(crushed.contains("<path data sha="));
@@ -2424,9 +2272,7 @@ mod tests {
     fn a_source_file_keeps_its_signatures_and_line_map() {
         let mut source = String::from("use std::fmt;\n\n");
         for i in 0..40 {
-            source.push_str(&format!(
-                "fn helper_{i}() {{\n    let x = {i};\n    println!(\"{{x}}\");\n}}\n\n"
-            ));
+            source.push_str(&format!("fn helper_{i}() {{\n    let x = {i};\n    println!(\"{{x}}\");\n}}\n\n"));
         }
         let skeleton = source_skeleton(&source).expect("bodies go");
         assert!(skeleton.contains("1: use std::fmt;"));
@@ -2461,20 +2307,14 @@ mod tests {
         ] {
             assert!(is_signature_line(line), "{line}");
         }
-        for line in [
-            "    let x = 1;",
-            "    pub name: String,",
-            "    return value",
-            "// fn comment",
-        ] {
+        for line in ["    let x = 1;", "    pub name: String,", "    return value", "// fn comment"] {
             assert!(!is_signature_line(line), "{line}");
         }
     }
 
     #[test]
     fn secrets_pii_and_injection_are_flagged_without_echoing_a_value() {
-        let secret =
-            "AWS_KEY=AKIAIOSFODNN7EXAMPLE\nGITHUB=ghp_0123456789abcdefghijklmnopqrstuvwx\n";
+        let secret = "AWS_KEY=AKIAIOSFODNN7EXAMPLE\nGITHUB=ghp_0123456789abcdefghijklmnopqrstuvwx\n";
         let flag = secret_presence(secret).expect("the key material is seen");
         assert!(flag.signals.contains(&"aws-key-id"));
         assert!(flag.signals.contains(&"github-token"));
@@ -2618,23 +2458,10 @@ mod tests {
     #[test]
     fn every_crusher_id_round_trips() {
         for id in [
-            "ansi_escape_strip",
-            "progress_bar_crusher",
-            "padded_table_compact",
-            "log_crusher",
-            "stack_crusher",
-            "test_crusher",
-            "diff_crusher",
-            "html_crusher",
-            "json_crusher",
-            "toon_codec",
-            "notebook_crusher",
-            "lockfile_crusher",
-            "generated_asset_notice",
-            "embedded_blob_crusher",
-            "svg_crusher",
-            "source_skeleton",
-            "secret_redact_view",
+            "ansi_escape_strip", "progress_bar_crusher", "padded_table_compact", "log_crusher",
+            "stack_crusher", "test_crusher", "diff_crusher", "html_crusher", "json_crusher",
+            "toon_codec", "notebook_crusher", "lockfile_crusher", "generated_asset_notice",
+            "embedded_blob_crusher", "svg_crusher", "source_skeleton", "secret_redact_view",
             "compact_span",
         ] {
             let crusher = Crusher::from_id(id).unwrap_or_else(|| panic!("unknown id {id}"));
@@ -2666,11 +2493,7 @@ mod tests {
         let baseline = "test a ... ok\ntest b ... FAILED\ntest c ... ok\n";
         let current = "test a ... ok\ntest b ... ok\ntest d ... FAILED\n";
         let (newly_failing, newly_fixed) = test_baseline_diff(baseline, current);
-        assert_eq!(
-            newly_failing,
-            vec!["d".to_owned()],
-            "b stopped failing, d started"
-        );
+        assert_eq!(newly_failing, vec!["d".to_owned()], "b stopped failing, d started");
         assert_eq!(newly_fixed, vec!["b".to_owned()]);
         assert_eq!(
             test_baseline_diff(baseline, baseline),
@@ -2753,10 +2576,7 @@ mod tests {
             ("if [ -f x ]; then head -50 x; fi", Window),
             // Filters over a command's own lines make a window; a positive
             // grep makes a match listing.
-            (
-                "glab api projects/1/jobs | grep -v token | tail -60",
-                Window,
-            ),
+            ("glab api projects/1/jobs | grep -v token | tail -60", Window),
             ("curl -s https://x/api | jq .", Window),
             ("cargo build 2>&1 | grep error", Matches),
             ("find . -name '*.rs' | xargs grep -n lane", Matches),
@@ -2764,10 +2584,7 @@ mod tests {
             ("python3 -c \"print(1)\"; grep -rn lane src", Matches),
             // Words that are not in command position are not programs.
             ("echo \"run cat and diff, then tail\"", None),
-            (
-                "python3 -c \"import sys; print(open('a').read()) # cat | head\"",
-                None,
-            ),
+            ("python3 -c \"import sys; print(open('a').read()) # cat | head\"", None),
             (
                 "python3 - <<'EOF'\nimport os\n# cat the file, diff it, head it\nprint(os.listdir('.'))\nEOF",
                 None,
@@ -2781,10 +2598,7 @@ mod tests {
             // A runner's output is what it runs: a file read through ssh, a
             // container, `find -exec` or `watch` is still a file dump.
             ("docker exec web cat /app/settings.py", Exact),
-            (
-                "docker compose exec -u app web cat /app/.env.example",
-                Exact,
-            ),
+            ("docker compose exec -u app web cat /app/.env.example", Exact),
             ("kubectl exec pod -c app -- cat /etc/config.yaml", Exact),
             ("ssh host cat /etc/hosts", Exact),
             ("ssh -p 2222 prod 'cat /etc/nginx/nginx.conf'", Exact),
@@ -2798,16 +2612,8 @@ mod tests {
             ("docker exec web ls /app", None),
         ];
         for (command, kind) in cases {
-            assert_eq!(
-                exact_output_kind("run_terminal_command", command),
-                kind,
-                "{command}"
-            );
-            assert_eq!(
-                is_exact_output("run_terminal_command", command),
-                kind != None,
-                "{command}"
-            );
+            assert_eq!(exact_output_kind("run_terminal_command", command), kind, "{command}");
+            assert_eq!(is_exact_output("run_terminal_command", command), kind != None, "{command}");
         }
         // A command that does not parse keeps the conservative word scan.
         assert_eq!(exact_output_kind("bash", "cat \"unclosed"), Exact);

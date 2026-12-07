@@ -443,8 +443,7 @@ pub fn is_claude_import_marked() -> bool {
     if std::env::var("_GROK_CLAUDE_MARKER_OVERRIDE").as_deref() == Ok("1") {
         return true;
     }
-    let Some(config_path) = distill_config::user_distill_home().map(|g| g.join("config.toml"))
-    else {
+    let Some(config_path) = distill_config::user_distill_home().map(|g| g.join("config.toml")) else {
         return false;
     };
     let Ok(contents) = std::fs::read_to_string(&config_path) else {

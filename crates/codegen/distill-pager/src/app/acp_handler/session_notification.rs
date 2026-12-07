@@ -1849,7 +1849,11 @@ pub(super) fn apply_retry_state(
                 if !scrollback_has_recent_compaction_failed(scrollback) {
                     scrollback.push_block(RenderBlock::session_event(
                         SessionEvent::ContextTooLarge {
-                            model: session.models.current.as_ref().map(|id| id.0.to_string()),
+                            model: session
+                                .models
+                                .current
+                                .as_ref()
+                                .map(|id| id.0.to_string()),
                             stated_limit: crate::app::error_display::stated_context_limit(message),
                         },
                     ));

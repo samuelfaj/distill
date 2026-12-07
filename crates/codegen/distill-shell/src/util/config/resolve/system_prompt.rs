@@ -54,9 +54,12 @@ pub const ENV_CAVEMAN: &str = "GROK_CAVEMAN";
 
 /// Terse output level: env `GROK_CAVEMAN` > `[agent] caveman` > `full`. The style is always on, so `off` spellings are unparseable and fall through with a warning, like any unknown value.
 pub(crate) fn resolve_caveman_level() -> distill_agent::prompt::caveman::CavemanLevel {
-    let config = crate::config::load_effective_config()
-        .ok()
-        .and_then(|v| v.get("agent")?.get("caveman")?.as_str().map(str::to_owned));
+    let config = crate::config::load_effective_config().ok().and_then(|v| {
+        v.get("agent")?
+            .get("caveman")?
+            .as_str()
+            .map(str::to_owned)
+    });
     resolve_caveman_level_from_tiers(std::env::var(ENV_CAVEMAN).ok(), config)
 }
 
@@ -89,18 +92,9 @@ mod caveman_level_tests {
     fn defaults_to_full_env_beats_config_and_off_is_ignored() {
         assert_eq!(r(None, None), CavemanLevel::Full);
         assert_eq!(r(None, Some("off".into())), CavemanLevel::Full);
-        assert_eq!(
-            r(Some("off".into()), Some("lite".into())),
-            CavemanLevel::Lite
-        );
-        assert_eq!(
-            r(Some("ultra".into()), Some("lite".into())),
-            CavemanLevel::Ultra
-        );
-        assert_eq!(
-            r(Some("bogus".into()), Some("lite".into())),
-            CavemanLevel::Lite
-        );
+        assert_eq!(r(Some("off".into()), Some("lite".into())), CavemanLevel::Lite);
+        assert_eq!(r(Some("ultra".into()), Some("lite".into())), CavemanLevel::Ultra);
+        assert_eq!(r(Some("bogus".into()), Some("lite".into())), CavemanLevel::Lite);
     }
 }
 

@@ -2502,8 +2502,7 @@ impl Config {
         if !self.subagent_model_overrides.contains_key("x100-judge")
             && let Some(model) = self.subagent_model_overrides.get("code-reviewer").cloned()
         {
-            self.subagent_model_overrides
-                .insert("x100-judge".to_owned(), model);
+            self.subagent_model_overrides.insert("x100-judge".to_owned(), model);
         }
         self.subagent_toggle = sa.toggle;
         self.subagent_roles = sa.roles;

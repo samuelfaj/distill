@@ -119,9 +119,7 @@ async fn resolve_to_data_url(value: &str) -> Result<String, distill_tool_runtime
 
     let raw_bytes = if value.starts_with("data:image/") {
         let comma = value.find(',').ok_or_else(|| {
-            distill_tool_runtime::ToolError::invalid_arguments(
-                "malformed data URL in image reference",
-            )
+            distill_tool_runtime::ToolError::invalid_arguments("malformed data URL in image reference")
         })?;
         let Some(header) = value.get(..comma) else {
             return Err(distill_tool_runtime::ToolError::invalid_arguments(

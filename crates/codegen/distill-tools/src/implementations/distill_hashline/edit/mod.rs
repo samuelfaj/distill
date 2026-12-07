@@ -552,7 +552,9 @@ mod tests {
         cwd: &std::path::Path,
     ) -> (
         Resources,
-        Arc<crate::implementations::distill_hashline::memory_v2_test_support::FakeMemoryV2Access>,
+        Arc<
+            crate::implementations::distill_hashline::memory_v2_test_support::FakeMemoryV2Access,
+        >,
     ) {
         use crate::implementations::distill_hashline::memory_v2_test_support::FakeMemoryV2Access;
         use crate::types::memory_v2::MemoryV2AccessResource;
@@ -803,10 +805,9 @@ mod tests {
             }],
         };
 
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
 
         match result {
             SearchReplaceOutput::FileNotFound(msg) => {
@@ -842,10 +843,9 @@ mod tests {
             ],
         };
 
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
 
         assert!(
             matches!(
@@ -882,10 +882,9 @@ mod tests {
             }],
         };
 
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
 
         assert!(
             matches!(

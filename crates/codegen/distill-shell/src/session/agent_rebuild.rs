@@ -118,8 +118,7 @@ pub(crate) struct AgentRebuildSpec {
     pub write_file_enabled: bool,
     /// Where Code Mode scripts send their tool calls; `Some` turns Code Mode on for the session.
     /// The session actor owns the receiving half, so a rebuild reuses this sender like the other channels above.
-    pub script_tool_call_tx:
-        Option<UnboundedSender<distill_tools::implementations::distill::code_mode::ScriptToolCall>>,
+    pub script_tool_call_tx: Option<UnboundedSender<distill_tools::implementations::distill::code_mode::ScriptToolCall>>,
     pub active_agent_messages_enabled: bool,
     pub subagents_enabled: bool,
     pub subagent_toggle: HashMap<String, bool>,
@@ -368,9 +367,7 @@ impl AgentRebuildSpec {
         .with_prompt_audience(*prompt_audience)
         .with_role_instructions(role_instructions.clone())
         .with_persona_instructions(persona_instructions.clone())
-        .with_output_style(Some(
-            crate::util::config::resolve_caveman_level().instructions(),
-        ))
+        .with_output_style(Some(crate::util::config::resolve_caveman_level().instructions()))
         .with_worker_model(worker_model)
         .with_skills_config(skills_config.clone())
         .with_compat_config(*compat)
@@ -710,14 +707,17 @@ mod legacy_tests {
                     .expect("test rebuild spec should be uniquely owned")
                     .subagents_enabled = true;
                 let models_manager = spec.models_manager.clone();
-                models_manager.insert_test_entry("zeta-public", model_entry("internal-zeta"));
-                models_manager.insert_test_entry("alpha-public", model_entry("internal-alpha"));
+                models_manager
+                    .insert_test_entry("zeta-public", model_entry("internal-zeta"));
+                models_manager
+                    .insert_test_entry("alpha-public", model_entry("internal-alpha"));
                 let mut hidden = model_entry("internal-hidden");
                 hidden.info.hidden = true;
                 models_manager.insert_test_entry("private-hidden-model", hidden);
                 let mut unselectable = model_entry("internal-unselectable");
                 unselectable.info.user_selectable = false;
-                models_manager.insert_test_entry("private-unselectable-model", unselectable);
+                models_manager
+                    .insert_test_entry("private-unselectable-model", unselectable);
                 let first = spec
                     .build_agent(
                         AgentDefinition::default_distill(),
@@ -729,10 +729,7 @@ mod legacy_tests {
                 let first_description = task_description(&first);
                 // The slug list is left to the call-time validator, which reads the
                 // live catalog; the description resent every request only says so.
-                assert!(
-                    !first_description.contains("alpha-public"),
-                    "{first_description}"
-                );
+                assert!(!first_description.contains("alpha-public"), "{first_description}");
                 assert!(
                     first_description
                         .contains("an unknown slug is rejected with the list of valid ones")
@@ -749,18 +746,13 @@ mod legacy_tests {
                 assert!(validator.error_for("alpha-public").is_none());
                 assert!(validator.error_for("private-hidden-model").is_some());
                 let listed = validator.error_for("no-such-model").expect("unknown slug");
-                assert!(
-                    listed.contains("alpha-public") && listed.contains("zeta-public"),
-                    "{listed}"
-                );
+                assert!(listed.contains("alpha-public") && listed.contains("zeta-public"), "{listed}");
                 assert!(!listed.contains("private-hidden-model"), "{listed}");
-                models_manager.insert_test_entry("beta-public", model_entry("internal-beta"));
+                models_manager
+                    .insert_test_entry("beta-public", model_entry("internal-beta"));
                 assert!(validator.error_for("beta-public").is_none());
                 let listed = validator.error_for("no-such-model").expect("unknown slug");
-                assert!(
-                    listed.contains("beta-public"),
-                    "the error reads the live catalog: {listed}"
-                );
+                assert!(listed.contains("beta-public"), "the error reads the live catalog: {listed}");
                 let rebuilt = spec
                     .build_agent(
                         AgentDefinition::default_distill(),
@@ -770,10 +762,7 @@ mod legacy_tests {
                     .await
                     .expect("rebuilt agent should succeed");
                 let rebuilt_description = task_description(&rebuilt);
-                assert!(
-                    !rebuilt_description.contains("beta-public"),
-                    "{rebuilt_description}"
-                );
+                assert!(!rebuilt_description.contains("beta-public"), "{rebuilt_description}");
             })
             .await;
     }

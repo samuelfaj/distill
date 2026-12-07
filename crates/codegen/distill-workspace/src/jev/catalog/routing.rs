@@ -571,9 +571,7 @@ pub fn tool_family_of(name: &str) -> Option<&'static str> {
         "delegate"
     } else if matches!(
         lower.as_str(),
-        "get_command_or_subagent_output"
-            | "kill_command_or_subagent"
-            | "wait_commands_or_subagents"
+        "get_command_or_subagent_output" | "kill_command_or_subagent" | "wait_commands_or_subagents"
     ) {
         "execute"
     } else if matches!(
@@ -680,10 +678,7 @@ impl ToolFamilySelection {
                 && !CORE_FAMILIES.contains(&family)
                 && (mcp_prunable || family != "mcp")
                 && !self.included.contains(family)
-                && self
-                    .parent_families
-                    .as_ref()
-                    .is_none_or(|parent| parent.contains(family))
+                && self.parent_families.as_ref().is_none_or(|parent| parent.contains(family))
                 && !pending.contains(&family)
             {
                 pending.push(family);
@@ -858,16 +853,10 @@ mod tests {
         .map(str::to_owned)
         .to_vec();
         assert_eq!(tool_family_of("spawn_subagent"), Some("delegate"));
-        assert_eq!(
-            tool_family_of("get_command_or_subagent_output"),
-            Some("execute")
-        );
+        assert_eq!(tool_family_of("get_command_or_subagent_output"), Some("execute"));
         let questions = tool_family_questions(&names).expect("optional families present");
         for family in ["media", "schedule", "feedback"] {
-            assert!(
-                questions.contains_key(&format!("family_{family}")),
-                "{family}"
-            );
+            assert!(questions.contains_key(&format!("family_{family}")), "{family}");
         }
         assert!(!questions.contains_key("family_delegate"));
     }
@@ -876,21 +865,12 @@ mod tests {
     /// array (the start of the cached prefix) only changes when it must.
     #[test]
     fn tool_family_selection_only_grows_and_asks_once_per_request() {
-        let names: Vec<String> = [
-            "read_file",
-            "image_gen",
-            "scheduler_list",
-            "mcp__acme__deploy",
-        ]
-        .map(str::to_owned)
-        .to_vec();
+        let names: Vec<String> = ["read_file", "image_gen", "scheduler_list", "mcp__acme__deploy"]
+            .map(str::to_owned)
+            .to_vec();
         let mut selection = ToolFamilySelection::default();
         let pending = selection.pending(&names, false);
-        assert_eq!(
-            pending,
-            ["media", "schedule"],
-            "mcp stays core without search_tool"
-        );
+        assert_eq!(pending, ["media", "schedule"], "mcp stays core without search_tool");
         let coding = BTreeMap::from([("media", false), ("schedule", false)]);
         selection.record("fix the parser", &pending, Some(&coding));
         assert!(!selection.should_ask("fix the parser"));
@@ -899,23 +879,12 @@ mod tests {
 
         let icon = BTreeMap::from([("media", true), ("schedule", false)]);
         assert!(selection.should_ask("draw an icon for the app"));
-        selection.record(
-            "draw an icon for the app",
-            &selection.pending(&names, false),
-            Some(&icon),
-        );
+        selection.record("draw an icon for the app", &selection.pending(&names, false), Some(&icon));
         assert!(selection.keeps("image_gen", false));
 
         let later = BTreeMap::from([("schedule", false)]);
-        selection.record(
-            "fix the parser again",
-            &selection.pending(&names, false),
-            Some(&later),
-        );
-        assert!(
-            selection.keeps("image_gen", false),
-            "an included family never leaves"
-        );
+        selection.record("fix the parser again", &selection.pending(&names, false), Some(&later));
+        assert!(selection.keeps("image_gen", false), "an included family never leaves");
         assert!(!selection.keeps("scheduler_list", false));
 
         let mut offline = ToolFamilySelection::default();
@@ -936,19 +905,12 @@ mod tests {
         let pending = child.pending(&names, false);
         assert_eq!(pending, ["schedule"]);
         child.record("watch the deploy every hour", &pending, None);
-        assert!(
-            child.keeps("scheduler_list", false),
-            "no answer keeps the parent's family"
-        );
+        assert!(child.keeps("scheduler_list", false), "no answer keeps the parent's family");
         assert!(!child.keeps("image_gen", false) && !child.keeps("send_feedback", false));
         assert!(child.keeps("read_file", false));
 
         child.limit_to_parent(["schedule".to_owned(), "media".to_owned()].into());
-        assert_eq!(
-            child.pending(&names, false),
-            ["media"],
-            "the parent's set only grows"
-        );
+        assert_eq!(child.pending(&names, false), ["media"], "the parent's set only grows");
         assert!(!ToolFamilySelection::default().decided() && child.decided());
     }
 
@@ -1087,8 +1049,7 @@ mod tests {
             "the effort is chosen for the step, not the task"
         );
         assert!(
-            effort_text.contains("most efficient")
-                && effort_text.contains("Re-decide on every call"),
+            effort_text.contains("most efficient") && effort_text.contains("Re-decide on every call"),
             "the effort is re-decided per call for efficiency, not pinned to the highest level"
         );
         let keys: Vec<&str> = criteria.keys().map(String::as_str).collect();
@@ -1123,12 +1084,7 @@ mod tests {
             choice(
                 "low",
                 0.40,
-                &[
-                    ("low", 0.40),
-                    ("medium", 0.25),
-                    ("high", 0.20),
-                    ("max", 0.15),
-                ],
+                &[("low", 0.40), ("medium", 0.25), ("high", 0.20), ("max", 0.15)],
             ),
         )]);
         assert_eq!(
@@ -1185,7 +1141,8 @@ mod tests {
             },
         ];
         let mut battery = micro_effort_questions("Main", &main).unwrap();
-        battery.extend(micro_effort_questions_for("Other", &other, OTHER_EFFORT_QUESTION).unwrap());
+        battery
+            .extend(micro_effort_questions_for("Other", &other, OTHER_EFFORT_QUESTION).unwrap());
         assert_eq!(battery.len(), 2);
         let answers = answers(vec![
             (MICRO_EFFORT_QUESTION, choice("low", 0.9, &[("low", 0.9)])),
@@ -1316,4 +1273,5 @@ mod tests {
             .is_err()
         );
     }
+
 }

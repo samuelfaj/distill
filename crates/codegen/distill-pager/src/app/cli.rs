@@ -1608,18 +1608,9 @@ mod tests {
         assert!(!defaults.ultrasave);
         for flag in ["--ultrafast", "--ultrasave"] {
             let args = PagerArgs::try_parse_from([
-                "distill",
-                "-p",
-                "task",
-                flag,
-                "--model",
-                "chatgpt/gpt-6.1-sol",
-                "--effort",
-                "high",
-                "--permission-mode",
-                "default",
-            ])
-            .unwrap();
+                "distill", "-p", "task", flag, "--model", "chatgpt/gpt-6.1-sol",
+                "--effort", "high", "--permission-mode", "default",
+            ]).unwrap();
             assert_eq!(args.ultrafast, flag == "--ultrafast");
             assert_eq!(args.ultrasave, flag == "--ultrasave");
             assert!(!args.ultracode);
@@ -1633,8 +1624,9 @@ mod tests {
             ("--ultrafast", "--ultrasave"),
             ("--ultracode", "--ultrasave"),
         ] {
-            let error =
-                PagerArgs::try_parse_from(["distill", "-p", "task", first, second]).unwrap_err();
+            let error = PagerArgs::try_parse_from([
+                "distill", "-p", "task", first, second,
+            ]).unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
         }
     }

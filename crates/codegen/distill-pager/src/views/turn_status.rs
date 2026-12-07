@@ -1323,8 +1323,7 @@ mod tests {
                 let mut args = idle_args(Watchers::default());
                 args.state = &AgentState::TurnRunning;
                 args.activity = &activity;
-                args.jev =
-                    distill_shell::jev::turn_activity_for_session("jev-quiet-chip-test", None);
+                args.jev = distill_shell::jev::turn_activity_for_session("jev-quiet-chip-test", None);
                 assert_eq!(args.jev.decisions as usize, index + 1);
                 let (_, buf) = render_row(args, 100);
                 let text = buffer_text(&buf, buf.area);

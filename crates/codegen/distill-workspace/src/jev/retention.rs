@@ -92,12 +92,10 @@ impl OutputCategory {
 /// The command with wrappers and env assignments removed, or empty when it is a
 /// compound command (a pipeline can put a document on either side).
 fn simple_command(command: &str) -> &str {
-    if command.chars().any(|c| {
-        matches!(
-            c,
-            '\r' | '\n' | '|' | ';' | '&' | '<' | '>' | '`' | '$' | '\\'
-        )
-    }) {
+    if command
+        .chars()
+        .any(|c| matches!(c, '\r' | '\n' | '|' | ';' | '&' | '<' | '>' | '`' | '$' | '\\'))
+    {
         return "";
     }
     let trimmed = command.trim();
@@ -107,9 +105,9 @@ fn simple_command(command: &str) -> &str {
         let Some((head, tail)) = rest.split_once(char::is_whitespace) else {
             break;
         };
-        let looks_like_assignment = head.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
-        });
+        let looks_like_assignment = head
+            .split_once('=')
+            .is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_'));
         if !looks_like_assignment {
             break;
         }
@@ -215,10 +213,7 @@ pub fn classify(command: &str, output: &str) -> OutputCategory {
             "build" | "test" | "lint" | "typecheck" | "check" | "install" | "ci" | "add" | "run"
         ))
         || (matches!(first.as_str(), "cargo" | "go")
-            && matches!(
-                second.as_str(),
-                "build" | "test" | "check" | "clippy" | "install"
-            ))
+            && matches!(second.as_str(), "build" | "test" | "check" | "clippy" | "install"))
         || first == "cmake";
     if is_build {
         return OutputCategory::Build;
@@ -344,14 +339,7 @@ fn estimate_questions(questions: &BTreeMap<QuestionId, Question>) -> u64 {
 /// Lines that must survive regardless of any answer: a failure a reader acts on.
 fn carries_failure(text: &str) -> bool {
     const MARKERS: [&str; 8] = [
-        "error",
-        "panic",
-        "failed",
-        "failure",
-        "warning",
-        "traceback",
-        "assert",
-        "not found",
+        "error", "panic", "failed", "failure", "warning", "traceback", "assert", "not found",
     ];
     let lowered = text.to_ascii_lowercase();
     MARKERS.iter().any(|marker| lowered.contains(marker))
@@ -556,10 +544,7 @@ mod tests {
         assert!(looks_structured("deploy", "{\"ok\": true, \"id\": 3}"));
         assert!(looks_structured("deploy", "<?xml version=\"1.0\"?><a/>"));
         assert!(looks_structured("deploy", "<html><body>x</body></html>"));
-        assert!(looks_structured(
-            "deploy",
-            "diff --git a/x b/x\n@@ -1 +1 @@\n"
-        ));
+        assert!(looks_structured("deploy", "diff --git a/x b/x\n@@ -1 +1 @@\n"));
         assert_eq!(gate("cat src/main.rs", &build_output()), Gate::Document);
 
         // A search or a build is *not* a document: that is the case this lane is
@@ -618,11 +603,7 @@ mod tests {
         let chunks = chunk(&build_output());
         let questions = retention_questions(&chunks, OutputCategory::Build).expect("battery");
         assert_eq!(questions.len(), chunks.len(), "one question per chunk");
-        let Question::Noul {
-            instructions,
-            criteria,
-        } = questions.get("c1").expect("c1")
-        else {
+        let Question::Noul { instructions, criteria } = questions.get("c1").expect("c1") else {
             panic!("a retention question is a noul");
         };
         let text = instructions.to_string();
@@ -668,22 +649,19 @@ mod tests {
         let scored = vec![true; chunks.len()];
         let retention = compose_retention(Some(&dropped), &chunks, &scored, KEEP_THRESHOLD);
         assert!(retention.keep[0], "the first chunk stays");
-        assert!(
-            *retention.keep.last().expect("last"),
-            "the last chunk stays"
-        );
+        assert!(*retention.keep.last().expect("last"), "the last chunk stays");
         assert!(retention.drops_anything(), "the middle goes");
         let error_chunk = chunks
             .iter()
             .position(|chunk| chunk.text.contains("error: the build failed"))
             .expect("the error is in some chunk");
-        assert!(
-            retention.keep[error_chunk],
-            "a chunk carrying a failure stays"
-        );
+        assert!(retention.keep[error_chunk], "a chunk carrying a failure stays");
 
         // One chunk kept by the answer stays, with its reason recorded.
-        let keep_two = answers(&[(chunks[2].id.as_str(), 0.9), (chunks[3].id.as_str(), 0.1)]);
+        let keep_two = answers(&[
+            (chunks[2].id.as_str(), 0.9),
+            (chunks[3].id.as_str(), 0.1),
+        ]);
         let retention = compose_retention(Some(&keep_two), &chunks, &scored, KEEP_THRESHOLD);
         assert!(retention.keep[2]);
         assert_eq!(retention.reasons[2], "the answer kept it");
@@ -714,12 +692,7 @@ mod tests {
         let retention = compose_retention(Some(&dropped), &chunks, &scored, KEEP_THRESHOLD);
         assert!(retention.dropped_lines > 0);
 
-        let with_archive = apply(
-            &chunks,
-            &retention,
-            Some("/tmp/store/abc.txt"),
-            "cargo build",
-        );
+        let with_archive = apply(&chunks, &retention, Some("/tmp/store/abc.txt"), "cargo build");
         assert!(with_archive.contains("full output: /tmp/store/abc.txt"));
         assert!(with_archive.contains("trimmed"));
         assert!(with_archive.contains("lines"));
@@ -743,10 +716,7 @@ mod tests {
         // A state that leaves room for only a couple of questions per request:
         // the lane splits rather than sending an oversized request.
         let batches = batches(&chunks, MAX_REQUEST_TOKENS - 200, OutputCategory::Unknown);
-        assert!(
-            batches.len() > 1,
-            "a big payload needs more than one request"
-        );
+        assert!(batches.len() > 1, "a big payload needs more than one request");
         let flat: Vec<usize> = batches.iter().flatten().copied().collect();
         assert_eq!(flat, (0..chunks.len()).collect::<Vec<_>>(), "order is kept");
         assert_eq!(

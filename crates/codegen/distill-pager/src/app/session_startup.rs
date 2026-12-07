@@ -1672,13 +1672,7 @@ mod tests {
     #[test]
     fn fork_session_params_sets_new_session_id_and_workspace_dir() {
         let cwd = PathBuf::from("/wt");
-        let p = fork_session_params(
-            "parent-1",
-            &cwd,
-            Some("child-uuid"),
-            true,
-            ForkSessionKind::Fork,
-        );
+        let p = fork_session_params("parent-1", &cwd, Some("child-uuid"), true, ForkSessionKind::Fork);
         assert_eq!(j(&p, "sourceSessionId"), "parent-1");
         assert_eq!(j(&p, "newCwd"), "/wt");
         assert_eq!(j(&p, "newSessionId"), "child-uuid");

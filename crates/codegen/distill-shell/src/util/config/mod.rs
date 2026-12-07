@@ -26,8 +26,8 @@ pub use consent::*;
 pub use hints::*;
 pub use load::*;
 pub use mcp::*;
-pub(crate) use mcp_reenable::{McpDefinitionIndex, needs_definition_scan};
 pub use model_roles::migrate_model_roles;
+pub(crate) use mcp_reenable::{McpDefinitionIndex, needs_definition_scan};
 pub use permissions::*;
 pub use persist::*;
 // These types live in `distill-config-types`; the re-export keeps `crate::util::config::{RemoteSettings, GoalRoleModel}` working

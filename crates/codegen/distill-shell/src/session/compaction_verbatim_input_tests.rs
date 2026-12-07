@@ -45,10 +45,7 @@ fn start_verbatim_stays_verbatim_when_estimate_fits() {
         ConversationItem::user("hello"),
         ConversationItem::assistant("hi"),
     ];
-    assert_eq!(
-        verbatim_start_stage(&turns, 0, 500_000),
-        CompactInputStage::Verbatim
-    );
+    assert_eq!(verbatim_start_stage(&turns, 0, 500_000), CompactInputStage::Verbatim);
 }
 
 #[test]
@@ -80,23 +77,11 @@ fn p3_recorte_runs_only_on_a_cold_input_that_is_sampled() {
 #[test]
 fn compaction_fallback_prefers_policy_then_worker_never_main() {
     let some = |s: &str| Some(s.to_owned());
-    assert_eq!(
-        compaction_fallback_model(some("cheap"), some("worker"), "main"),
-        some("cheap")
-    );
-    assert_eq!(
-        compaction_fallback_model(None, some("worker"), "main"),
-        some("worker")
-    );
-    assert_eq!(
-        compaction_fallback_model(some("main"), some("worker"), "main"),
-        some("worker")
-    );
+    assert_eq!(compaction_fallback_model(some("cheap"), some("worker"), "main"), some("cheap"));
+    assert_eq!(compaction_fallback_model(None, some("worker"), "main"), some("worker"));
+    assert_eq!(compaction_fallback_model(some("main"), some("worker"), "main"), some("worker"));
     assert_eq!(compaction_fallback_model(None, some("main"), "main"), None);
-    assert_eq!(
-        compaction_fallback_model(Some(" ".into()), None, "main"),
-        None
-    );
+    assert_eq!(compaction_fallback_model(Some(" ".into()), None, "main"), None);
     assert_eq!(compaction_fallback_model(None, None, "main"), None);
 }
 
@@ -105,14 +90,8 @@ fn compaction_fallback_prefers_policy_then_worker_never_main() {
 /// and minutes of a blocking compaction, on nothing.
 #[test]
 fn the_cold_digest_waits_until_the_input_will_be_sampled() {
-    assert!(cold_digest_applies(
-        CompactInputStage::VerbatimFitted,
-        false
-    ));
-    assert!(!cold_digest_applies(
-        CompactInputStage::VerbatimFitted,
-        true
-    ));
+    assert!(cold_digest_applies(CompactInputStage::VerbatimFitted, false));
+    assert!(!cold_digest_applies(CompactInputStage::VerbatimFitted, true));
     assert!(!cold_digest_applies(CompactInputStage::Verbatim, false));
     assert!(!cold_digest_applies(CompactInputStage::Lossy, false));
 }
@@ -134,11 +113,7 @@ fn the_pass1_prompt_never_bounds_the_cold_digest() {
         ConversationItem::tool_result("cur", current),
     ];
     let pass1 = crate::session::two_pass::build_two_pass_pass1_history(&prefix, "Summarize.");
-    assert_eq!(
-        distill_chat_state::cold_compaction_candidates(&pass1).len(),
-        1,
-        "the trap"
-    );
+    assert_eq!(distill_chat_state::cold_compaction_candidates(&pass1).len(), 1, "the trap");
     let (history, prompt) = split_compaction_prompt(pass1);
     assert!(distill_chat_state::cold_compaction_candidates(&history).is_empty());
     assert_eq!(history.len(), prefix.len());

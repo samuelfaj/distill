@@ -171,14 +171,7 @@ fn s(v: &str) -> String {
 async fn execution_mode_activation_is_confirmed_before_prompt_and_default_sends_only_prompt() {
     use distill_acp_lib::AcpAgentMessage;
     use distill_tool_types::ExecutionModeChoice as C;
-    for mode in [
-        Some(C::Ultrafast),
-        Some(C::Ultracode),
-        Some(C::Ultrasave),
-        Some(C::Normal),
-        Some(C::Auto),
-        None,
-    ] {
+    for mode in [Some(C::Ultrafast), Some(C::Ultracode), Some(C::Ultrasave), Some(C::Normal), Some(C::Auto), None] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AcpAgentMessage>();
         let sending = tokio::spawn(async move {
             send_headless_prompt(
@@ -192,10 +185,7 @@ async fn execution_mode_activation_is_confirmed_before_prompt_and_default_sends_
             let AcpAgentMessage::ExtMethod(args) = rx.recv().await.unwrap() else {
                 panic!("activation must be the first request");
             };
-            assert_eq!(
-                args.request.method.as_ref(),
-                "x.ai/session/execution_mode/set"
-            );
+            assert_eq!(args.request.method.as_ref(), "x.ai/session/execution_mode/set");
             let params: serde_json::Value =
                 serde_json::from_str(args.request.params.get()).unwrap();
             assert_eq!(
@@ -242,11 +232,9 @@ async fn execution_mode_activation_failure_prevents_prompt() {
     };
     args.response_tx
         .send(Ok(acp::ExtResponse::new(
-            serde_json::value::to_raw_value(
-                &serde_json::json!({"mode": "ultracode", "choice": "ultracode"}),
-            )
-            .unwrap()
-            .into(),
+            serde_json::value::to_raw_value(&serde_json::json!({"mode": "ultracode", "choice": "ultracode"}))
+                .unwrap()
+                .into(),
         )))
         .unwrap();
     assert!(sending.await.unwrap().is_err());

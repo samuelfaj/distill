@@ -179,11 +179,7 @@ pub const fn effort_target(mode: ExecutionMode, kind: StepKind) -> Option<u8> {
     use ExecutionMode::{Normal, Ultracode, Ultrafast, Ultrasave, X100};
     use StepKind::*;
     // 100x takes UltraCode's levels.
-    let mode = if matches!(mode, X100) {
-        Ultracode
-    } else {
-        mode
-    };
+    let mode = if matches!(mode, X100) { Ultracode } else { mode };
     match (kind, mode) {
         (Lookup | Relay, Ultrasave) => None,
         (Lookup | Relay | EditSpecified, _) => Some(rank::LOW),

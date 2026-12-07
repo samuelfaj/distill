@@ -290,42 +290,14 @@ const AGENT_WORDS: &[&str] = &[
 ];
 
 const LAUNCH_VERBS: &[&str] = &[
-    "use",
-    "uses",
-    "using",
-    "usar",
-    "usa",
-    "utilize",
-    "utiliza",
-    "utilizar",
-    "spawn",
-    "spawns",
-    "spawning",
-    "launch",
-    "launches",
-    "launching",
-    "start",
-    "starts",
-    "starting",
-    "create",
-    "creates",
-    "creating",
-    "criar",
-    "crie",
-    "cria",
+    "use", "uses", "using", "usar", "usa", "utilize", "utiliza", "utilizar", "spawn", "spawns",
+    "spawning", "launch", "launches", "launching", "start", "starts", "starting", "create",
+    "creates", "creating", "criar", "crie", "cria",
 ];
 
 const DELEGATE_VERBS: &[&str] = &[
-    "delegate",
-    "delegates",
-    "delegated",
-    "delegating",
-    "delegue",
-    "delega",
-    "delegar",
-    "deleguen",
-    "delego",
-    "delegas",
+    "delegate", "delegates", "delegated", "delegating", "delegue", "delega", "delegar",
+    "deleguen", "delego", "delegas",
 ];
 
 /// Whether `ask` explicitly asks for subagents, delegation, several agents or
@@ -380,8 +352,7 @@ fn agent_within(after_verb: &[&str]) -> bool {
             return false;
         }
     }
-    false
-}
+    false}
 
 /// `"use 8 agents"` / `"8 agentes"`: the agents are the object of the ask, not
 /// a modifier of a following noun (`"3 agent tests"`).
@@ -632,9 +603,7 @@ pub fn format_subagent_completed(
 
 /// The `, model=<id>` field of a `<subagent_meta>` line; empty when the model is unknown.
 pub fn format_subagent_meta_model(model: Option<&str>) -> String {
-    model
-        .map(|model| format!(", model={model}"))
-        .unwrap_or_default()
+    model.map(|model| format!(", model={model}")).unwrap_or_default()
 }
 
 /// Render a resume footer from bare fields (when [`SubagentCompletedOutput`] is

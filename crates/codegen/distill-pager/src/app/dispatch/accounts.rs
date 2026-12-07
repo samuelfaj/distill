@@ -153,12 +153,7 @@ pub(super) fn auto_routing_set(
         ..
     }) = editor
     {
-        editor.auto_routing_result(
-            result
-                .as_ref()
-                .map(|(enabled, _)| *enabled)
-                .map_err(Clone::clone),
-        );
+        editor.auto_routing_result(result.as_ref().map(|(enabled, _)| *enabled).map_err(Clone::clone));
     }
     let (enabled, main) = match result {
         Ok(state) => state,

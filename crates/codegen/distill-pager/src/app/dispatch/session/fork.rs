@@ -190,8 +190,7 @@ fn dispatch_fork_resolved_kind(
     let new_id = AgentId(app.next_agent_id);
     app.next_agent_id += 1;
     let side_parent = (kind == ForkSessionKind::Side).then_some(parent_id);
-    let new_agent =
-        build_fork_placeholder(app, new_id, parent_id, &parent_cwd, worktree, side_parent);
+    let new_agent = build_fork_placeholder(app, new_id, parent_id, &parent_cwd, worktree, side_parent);
     let parent_marker = match (kind, directive.as_deref()) {
         (ForkSessionKind::Side, Some(d)) => format!("Side chat: {d}"),
         (ForkSessionKind::Side, None) => "Started a side chat".to_string(),

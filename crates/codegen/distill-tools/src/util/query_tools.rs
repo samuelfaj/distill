@@ -27,8 +27,8 @@ pub(crate) struct QueryTools {
 impl QueryTools {
     /// Probe `$PATH` for the tools the steer may suggest; resolved once.
     pub(crate) fn detect() -> Self {
-        use distill_config::shell::is_command_available;
         use std::sync::OnceLock;
+        use distill_config::shell::is_command_available;
         static DETECTED: OnceLock<QueryTools> = OnceLock::new();
         *DETECTED.get_or_init(|| {
             let present = |name: &'static str| is_command_available(name).then_some(name);

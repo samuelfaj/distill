@@ -541,8 +541,7 @@ impl distill_tool_runtime::Tool for ApplyPatchTool {
                             .await
                             .map_err(|e| {
                                 distill_tool_runtime::ToolError::execution(
-                                    distill_tool_protocol::ToolId::new("apply_patch")
-                                        .expect("valid"),
+                                    distill_tool_protocol::ToolId::new("apply_patch").expect("valid"),
                                     e.to_string(),
                                 )
                             })?;
@@ -986,7 +985,9 @@ mod tests {
         cwd: &std::path::Path,
     ) -> (
         Resources,
-        Arc<crate::implementations::distill_hashline::memory_v2_test_support::FakeMemoryV2Access>,
+        Arc<
+            crate::implementations::distill_hashline::memory_v2_test_support::FakeMemoryV2Access,
+        >,
     ) {
         use crate::implementations::distill_hashline::memory_v2_test_support::FakeMemoryV2Access;
         let access = Arc::new(FakeMemoryV2Access::new(&cwd.join("memory")));
@@ -1145,13 +1146,10 @@ mod tests {
         let move_out = wrap_patch(
             "*** Update File: memory/topics/rust.md\n*** Move to: stolen.md\n@@\n-keep\n+gone",
         );
-        let result = distill_tool_runtime::Tool::run(
-            &ApplyPatchTool,
-            test_ctx(shared),
-            make_input(&move_out),
-        )
-        .await
-        .unwrap();
+        let result =
+            distill_tool_runtime::Tool::run(&ApplyPatchTool, test_ctx(shared), make_input(&move_out))
+                .await
+                .unwrap();
         assert!(
             matches!(result, ApplyPatchOutput::ApplicationError(_)),
             "got {result:?}"

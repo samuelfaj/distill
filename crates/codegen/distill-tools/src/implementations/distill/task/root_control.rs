@@ -1,6 +1,8 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 //! Host-specific delivery and identity for a resident root agent.
-use crate::implementations::distill::task::coordinator::{ActiveMessageAdmission, SendBoxFuture};
+use crate::implementations::distill::task::coordinator::{
+    ActiveMessageAdmission, SendBoxFuture,
+};
 use crate::implementations::distill::task::types::ActiveAgentMessageDelivery;
 use distill_message_delivery_core::{AgentId, AttemptId};
 /// Human-input epoch used to bound one autonomous root turn.

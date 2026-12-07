@@ -858,17 +858,21 @@ async fn send_headless_prompt(
         }))
         .map_err(|e| distill_acp_lib::acp_internal_error(format!("{label} activation: {e}")))?;
         let response: acp::ExtResponse = acp_send(
-            acp::ExtRequest::new("x.ai/session/execution_mode/set", params.into()),
+            acp::ExtRequest::new(
+                "x.ai/session/execution_mode/set",
+                params.into(),
+            ),
             acp_tx,
         )
         .await?;
-        let response: serde_json::Value = serde_json::from_str(response.0.get())
-            .map_err(|e| distill_acp_lib::acp_internal_error(format!("{label} activation: {e}")))?;
+        let response: serde_json::Value = serde_json::from_str(response.0.get()).map_err(|e| {
+            distill_acp_lib::acp_internal_error(format!("{label} activation: {e}"))
+        })?;
         let confirmed = response.get("choice").or_else(|| response.get("mode"));
         if confirmed != Some(&serde_json::json!(choice)) {
-            return Err(distill_acp_lib::acp_internal_error(format!(
-                "{label} activation did not confirm the requested mode"
-            )));
+            return Err(distill_acp_lib::acp_internal_error(
+                format!("{label} activation did not confirm the requested mode"),
+            ));
         }
         eprint_line(&format!(
             "{label} enabled for session {}",

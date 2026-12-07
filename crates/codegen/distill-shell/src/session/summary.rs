@@ -762,10 +762,7 @@ mod tests {
         // Even reopened (`/rename --auto`), a content chunk starts no title call.
         generator.reset();
         generator.update("child prompt".to_owned());
-        assert!(
-            generator.is_idle(),
-            "a title call would have moved it to Done"
-        );
+        assert!(generator.is_idle(), "a title call would have moved it to Done");
         let ledger = recorder
             .try_get_session_usage()
             .await
@@ -896,17 +893,11 @@ mod tests {
             distill_test_support::ScriptedResponse::sse(title_text_events()),
         );
         let client = OaiCompatClient::new(title_sampler_config(server.url())).unwrap();
-        let generated = generate_session_summary(
-            "fix the parser race".to_owned(),
-            client,
-            "configured-title-model",
-        )
-        .await;
+        let generated =
+            generate_session_summary("fix the parser race".to_owned(), client, "configured-title-model")
+                .await;
         assert_eq!(generated.title, "Parser race fix and suite rerun");
-        assert_eq!(
-            generated.status,
-            distill_chat_state::UsageCallStatus::Completed
-        );
+        assert_eq!(generated.status, distill_chat_state::UsageCallStatus::Completed);
         let body = server
             .requests()
             .into_iter()

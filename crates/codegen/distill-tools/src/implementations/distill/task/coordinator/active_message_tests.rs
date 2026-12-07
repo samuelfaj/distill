@@ -225,7 +225,8 @@ pub(in crate::implementations::distill::task::coordinator) fn insert_child_with(
     spawner: Option<&str>,
     owner: SubagentOwner,
 ) -> String {
-    let mut request = crate::implementations::distill::task::coordinator::tests::request(id, true);
+    let mut request =
+        crate::implementations::distill::task::coordinator::tests::request(id, true);
     request.parent_session_id = parent.to_owned();
     request.owner = owner;
     request.surface_completion = false;
@@ -285,7 +286,8 @@ pub(in crate::implementations::distill::task::coordinator) fn insert_child_with(
 }
 
 pub(in super::super) fn insert_pending(coordinator: &mut TestCoordinator, id: &str, parent: &str) {
-    let mut request = crate::implementations::distill::task::coordinator::tests::request(id, true);
+    let mut request =
+        crate::implementations::distill::task::coordinator::tests::request(id, true);
     request.parent_session_id = parent.to_owned();
     request.surface_completion = false;
     coordinator.graph.insert_root_child(id, parent);
@@ -1175,7 +1177,8 @@ fn insert_queued(
     id: &str,
     parent: &str,
 ) -> oneshot::Receiver<SubagentResult> {
-    let mut request = crate::implementations::distill::task::coordinator::tests::request(id, true);
+    let mut request =
+        crate::implementations::distill::task::coordinator::tests::request(id, true);
     request.parent_session_id = parent.to_owned();
     request.surface_completion = false;
     let (result_tx, result_rx) = oneshot::channel();

@@ -7,18 +7,18 @@ use crate::handle::tests::{bind_resolver_fixture, handler_names};
 use crate::handle::{LocalWorkspaceConnectOptions, WorkspaceHandle, build_local_workspace};
 use crate::hub_ids::WORKSPACE_RPC_TOOL_ID;
 use crate::session::tool_config::resolve_session_toolset;
-use distill_computer_hub_sdk::{AuthCredential, SharedAuthProvider};
-use distill_tool_protocol::SessionId;
-use distill_tools::implementations::distill::image_gen::ImageGenClient;
-use distill_tools::implementations::distill::video_gen::VideoGenClient;
-use distill_tools::implementations::web_search::WebSearchConfig;
-use distill_tools::implementations::web_search::client::WebSearchClient;
-use distill_tools::registry::types::{FinalizedToolset, ToolServerConfig};
 use serde_json::json;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use distill_computer_hub_sdk::{AuthCredential, SharedAuthProvider};
+use distill_tools::implementations::distill::image_gen::ImageGenClient;
+use distill_tools::implementations::distill::video_gen::VideoGenClient;
+use distill_tools::implementations::web_search::WebSearchConfig;
+use distill_tools::implementations::web_search::client::WebSearchClient;
+use distill_tools::registry::types::{FinalizedToolset, ToolServerConfig};
+use distill_tool_protocol::SessionId;
 /// The tools a hub-only host must not offer: each one calls the API with the server's own credential.
 const API_BACKED_TOOLS: &[&str] = &[
     "web_search",

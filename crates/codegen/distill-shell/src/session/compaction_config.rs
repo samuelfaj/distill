@@ -343,10 +343,7 @@ mod prefire_state_tests {
     fn a_failed_pass1_blocks_refire_until_unblocked() {
         let state = PrefireState::default();
         state.record_failure();
-        assert!(
-            state.try_begin(),
-            "one failure (a 429, a timeout) is retried"
-        );
+        assert!(state.try_begin(), "one failure (a 429, a timeout) is retried");
         state.finish();
         state.record_failure();
         assert!(!state.try_begin(), "blocked after a second failure");

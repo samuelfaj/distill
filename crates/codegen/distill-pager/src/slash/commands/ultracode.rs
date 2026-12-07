@@ -10,32 +10,12 @@ use distill_tool_types::{ExecutionModeChoice, ExecutionModeOperation};
 pub struct ModeCommand;
 
 const MODE_ARGS: [(&str, ExecutionModeChoice, &str); 6] = [
-    (
-        "auto",
-        ExecutionModeChoice::Auto,
-        "Jev adapts the mode to each action",
-    ),
+    ("auto", ExecutionModeChoice::Auto, "Jev adapts the mode to each action"),
     ("normal", ExecutionModeChoice::Normal, "Standard execution"),
-    (
-        "ultrafast",
-        ExecutionModeChoice::Ultrafast,
-        "Direct execution and parallel independent work",
-    ),
-    (
-        "ultracode",
-        ExecutionModeChoice::Ultracode,
-        "Careful reasoning, refactoring and complex logic",
-    ),
-    (
-        "ultrasave",
-        ExecutionModeChoice::Ultrasave,
-        "Prioritize token economy",
-    ),
-    (
-        "100x",
-        ExecutionModeChoice::X100,
-        "The 100x pipeline: proof ledger, judge on another model, run to finish",
-    ),
+    ("ultrafast", ExecutionModeChoice::Ultrafast, "Direct execution and parallel independent work"),
+    ("ultracode", ExecutionModeChoice::Ultracode, "Careful reasoning, refactoring and complex logic"),
+    ("ultrasave", ExecutionModeChoice::Ultrasave, "Prioritize token economy"),
+    ("100x", ExecutionModeChoice::X100, "The 100x pipeline: proof ledger, judge on another model, run to finish"),
 ];
 
 impl SlashCommand for ModeCommand {
@@ -71,9 +51,10 @@ impl SlashCommand for ModeCommand {
                 operation: ExecutionModeOperation::Set,
             }),
             None if arg.is_empty() => CommandResult::Error(format!("usage: {}", self.usage())),
-            None => {
-                CommandResult::Error(format!("unknown argument '{arg}'; usage: {}", self.usage()))
-            }
+            None => CommandResult::Error(format!(
+                "unknown argument '{arg}'; usage: {}",
+                self.usage()
+            )),
         }
     }
 }
@@ -81,9 +62,9 @@ impl SlashCommand for ModeCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::model_state::ModelState;
     use crate::slash::commands::{builtin_commands, tests::make_ctx};
     use crate::slash::registry::CommandRegistry;
+    use crate::acp::model_state::ModelState;
 
     fn run(args: &str) -> CommandResult {
         let reg = CommandRegistry::new(builtin_commands());
@@ -148,16 +129,6 @@ mod tests {
         };
         let items = ModeCommand.suggest_args(&ctx, "").expect("arg items");
         let names: Vec<_> = items.iter().map(|item| item.insert_text.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "auto",
-                "normal",
-                "ultrafast",
-                "ultracode",
-                "ultrasave",
-                "100x"
-            ]
-        );
+        assert_eq!(names, ["auto", "normal", "ultrafast", "ultracode", "ultrasave", "100x"]);
     }
 }

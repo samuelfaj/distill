@@ -86,9 +86,7 @@ async fn persist_ack_waits_for_disk_flush_before_success() {
                 model_auth_memo: std::cell::RefCell::new(None),
                 jev_ledger: std::cell::RefCell::new(Default::default()),
                 jev_effort_auto: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-                execution_mode: std::sync::Arc::new(
-                    distill_tool_types::AtomicExecutionMode::default(),
-                ),
+                execution_mode: std::sync::Arc::new(distill_tool_types::AtomicExecutionMode::default()),
                 canonical_model_id: std::cell::RefCell::new(acp::ModelId::new("test-model")),
                 model_routing_locked: std::cell::Cell::new(false),
                 worker_prompt_pending: std::cell::Cell::new(false),
@@ -627,9 +625,7 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
                 model_auth_memo: std::cell::RefCell::new(None),
                 jev_ledger: std::cell::RefCell::new(Default::default()),
                 jev_effort_auto: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-                execution_mode: std::sync::Arc::new(
-                    distill_tool_types::AtomicExecutionMode::default(),
-                ),
+                execution_mode: std::sync::Arc::new(distill_tool_types::AtomicExecutionMode::default()),
                 canonical_model_id: std::cell::RefCell::new(acp::ModelId::new("test-model")),
                 model_routing_locked: std::cell::Cell::new(false),
                 worker_prompt_pending: std::cell::Cell::new(false),
@@ -982,9 +978,7 @@ async fn cancel_running_task_teardown_clears_running_and_pending_work() {
                 model_auth_memo: std::cell::RefCell::new(None),
                 jev_ledger: std::cell::RefCell::new(Default::default()),
                 jev_effort_auto: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-                execution_mode: std::sync::Arc::new(
-                    distill_tool_types::AtomicExecutionMode::default(),
-                ),
+                execution_mode: std::sync::Arc::new(distill_tool_types::AtomicExecutionMode::default()),
                 canonical_model_id: std::cell::RefCell::new(acp::ModelId::new("test-model")),
                 model_routing_locked: std::cell::Cell::new(false),
                 worker_prompt_pending: std::cell::Cell::new(false),
@@ -2515,9 +2509,7 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
                 model_auth_memo: std::cell::RefCell::new(None),
                 jev_ledger: std::cell::RefCell::new(Default::default()),
                 jev_effort_auto: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-                execution_mode: std::sync::Arc::new(
-                    distill_tool_types::AtomicExecutionMode::default(),
-                ),
+                execution_mode: std::sync::Arc::new(distill_tool_types::AtomicExecutionMode::default()),
                 canonical_model_id: std::cell::RefCell::new(acp::ModelId::new("test-model")),
                 model_routing_locked: std::cell::Cell::new(false),
                 worker_prompt_pending: std::cell::Cell::new(false),

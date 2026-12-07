@@ -59,9 +59,7 @@ fn split_harness_reminders(
     appended: Option<&str>,
 ) -> Option<(String, String)> {
     const TAG: &str = "<system-reminder>";
-    let suffix = appended
-        .filter(|suffix| rendered.ends_with(*suffix))
-        .unwrap_or_default();
+    let suffix = appended.filter(|suffix| rendered.ends_with(*suffix)).unwrap_or_default();
     let body = &rendered[..rendered.len() - suffix.len()];
     let placed = appended.is_some_and(|appended| appended == suffix);
     (!body.contains(TAG) || (placed && own.contains(TAG)))
@@ -654,10 +652,7 @@ impl SessionActor {
                         format!("Tool execution cancelled for tool `{}`", call.function.name)
                     }
                 };
-                self.push_tool_result(
-                    ConversationItem::tool_result(call.id.clone(), message),
-                    true,
-                );
+                self.push_tool_result(ConversationItem::tool_result(call.id.clone(), message), true);
                 continue;
             }
             self.emit_event(crate::session::events::Event::ToolStarted {
@@ -2957,22 +2952,13 @@ impl SessionActor {
                 .await;
         }
         // Archive only hook-approved content before rendering and insertion-time reduction.
-        let capture_command = tool_parsed_args
-            .get("command")
-            .or_else(|| tool_parsed_args.get("cmd"))
-            .or_else(|| tool_parsed_args.get("script"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let capture_failures = self
-            .capture_session_output(
-                effective_tool_name,
-                capture_command,
-                tool_parsed_args,
-                &call_id.to_string(),
-                &result.output,
-                model_output_override.as_deref(),
-            )
-            .await;
+        let capture_command = tool_parsed_args.get("command")
+            .or_else(|| tool_parsed_args.get("cmd")).or_else(|| tool_parsed_args.get("script"))
+            .and_then(serde_json::Value::as_str).unwrap_or_default();
+        let capture_failures = self.capture_session_output(
+            effective_tool_name, capture_command, tool_parsed_args, &call_id.to_string(),
+            &result.output, model_output_override.as_deref(),
+        ).await;
         let output_replaced = model_output_override.is_some();
         // The tool's own text, or the hook's replacement, that the harness
         // notices follow.
@@ -3002,9 +2988,7 @@ impl SessionActor {
         } else {
             result.prompt_text
         };
-        let appended_notices = prompt_text
-            .strip_prefix(own_text.as_str())
-            .map(str::to_owned);
+        let appended_notices = prompt_text.strip_prefix(own_text.as_str()).map(str::to_owned);
         let (prompt_text, inline_images, extracted_images) = if output_replaced {
             (
                 maybe_rewrite(path_rewriter.as_ref(), prompt_text),
@@ -3048,74 +3032,66 @@ impl SessionActor {
         );
         Box::pin(self.note_tool_outcome_facts(requested_tool_name, &result.output)).await;
         self.note_read_after_selection(&result.output, prompt_text.len());
-        let prompt_text =
-            match split_harness_reminders(&prompt_text, &own_text, appended_notices.as_deref()) {
-                None => prompt_text,
-                // A script filters and parses what it reads, so it gets the tool's own text as the tool wrote it. The
-                // harness notices are for the model and reach it after the script's result.
-                Some((body, notices)) if self.script_calls.is_script_call(call_id) => {
-                    self.script_calls.keep_notices(notices);
-                    body
-                }
-                // A hook chose this text: only a large one is narrowed, by the
-                // utility alone.
-                Some((body, notices))
-                    if matches!(effective_tool_name, "jev_decide" | "ask_stored_output") =>
-                {
-                    format!("{body}{notices}")
-                }
-                Some((body, notices)) if output_replaced => {
-                    let body = self
-                        .select_hook_output(
-                            requested_tool_name,
-                            tool_command,
-                            tool_parsed_args,
-                            &call_id.to_string(),
-                            &result.output,
-                            body,
-                        )
-                        .await;
-                    format!("{body}{notices}")
-                }
-                Some((body, notices)) => {
-                    let mcp_tool = if requested_tool_name == "use_tool" {
-                        tool_parsed_args
-                            .get("tool_name")
-                            .and_then(|value| value.as_str())
-                    } else if requested_tool_name.contains("__") {
-                        Some(requested_tool_name)
-                    } else {
-                        None
-                    };
-                    let body = self
-                        .jev_post_process_tool_result(
-                            requested_tool_name,
-                            tool_command,
-                            tool_parsed_args,
-                            &call_id.to_string(),
-                            mcp_tool,
-                            &result.output,
-                            body,
-                        )
-                        .await;
-                    format!("{body}{notices}")
-                }
-            };
+        let prompt_text = match split_harness_reminders(
+            &prompt_text,
+            &own_text,
+            appended_notices.as_deref(),
+        ) {
+            None => prompt_text,
+            // A script filters and parses what it reads, so it gets the tool's own text as the tool wrote it. The
+            // harness notices are for the model and reach it after the script's result.
+            Some((body, notices)) if self.script_calls.is_script_call(call_id) => {
+                self.script_calls.keep_notices(notices);
+                body
+            }
+            // A hook chose this text: only a large one is narrowed, by the
+            // utility alone.
+            Some((body, notices)) if matches!(effective_tool_name, "jev_decide" | "ask_stored_output") => format!("{body}{notices}"),
+            Some((body, notices)) if output_replaced => {
+                let body = self
+                    .select_hook_output(
+                        requested_tool_name,
+                        tool_command,
+                        tool_parsed_args,
+                        &call_id.to_string(),
+                        &result.output,
+                        body,
+                    )
+                    .await;
+                format!("{body}{notices}")
+            }
+            Some((body, notices)) => {
+                let mcp_tool = if requested_tool_name == "use_tool" {
+                    tool_parsed_args
+                        .get("tool_name")
+                        .and_then(|value| value.as_str())
+                } else if requested_tool_name.contains("__") {
+                    Some(requested_tool_name)
+                } else {
+                    None
+                };
+                let body = self
+                    .jev_post_process_tool_result(
+                        requested_tool_name,
+                        tool_command,
+                        tool_parsed_args,
+                        &call_id.to_string(),
+                        mcp_tool,
+                        &result.output,
+                        body,
+                    )
+                    .await;
+                format!("{body}{notices}")
+            }
+        };
         // 100x mode: the proof notice for the files this call wrote. A script
         // gets the tool's own text, so the notice reaches only the model.
         let prompt_text = match self.x100_write_notice(&result.output) {
-            Some(proof) if !self.script_calls.is_script_call(call_id) => {
-                format!("{prompt_text}{proof}")
-            }
+            Some(proof) if !self.script_calls.is_script_call(call_id) => format!("{prompt_text}{proof}"),
             _ => prompt_text,
         };
-        let prompt_text = if capture_failures.is_empty() {
-            prompt_text
-        } else {
-            format!(
-                "{prompt_text}\n[Session output search capture incomplete: {}]",
-                capture_failures.join("; ")
-            )
+        let prompt_text = if capture_failures.is_empty() { prompt_text } else {
+            format!("{prompt_text}\n[Session output search capture incomplete: {}]", capture_failures.join("; "))
         };
         let tool_chat = if inline_images.is_empty() {
             ConversationItem::tool_result(call_id.to_string(), prompt_text)

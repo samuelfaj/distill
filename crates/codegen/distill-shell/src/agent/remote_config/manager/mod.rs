@@ -237,16 +237,10 @@ impl ModelsManagerBuilder {
 fn subscription_catalog_pending() -> bool {
     let store = crate::accounts::AccountStore::default();
     store.list().unwrap_or_default().iter().any(|account| {
-        store
-            .status(&account.id, None)
-            .is_ok_and(|status| status.connected)
+        store.status(&account.id, None).is_ok_and(|status| status.connected)
             && match account.provider {
-                crate::accounts::Provider::Chatgpt => {
-                    crate::codex_models::cached_models().is_empty()
-                }
-                crate::accounts::Provider::Claude => {
-                    crate::claude_models::cached_models().is_empty()
-                }
+                crate::accounts::Provider::Chatgpt => crate::codex_models::cached_models().is_empty(),
+                crate::accounts::Provider::Claude => crate::claude_models::cached_models().is_empty(),
                 _ => false,
             }
     })

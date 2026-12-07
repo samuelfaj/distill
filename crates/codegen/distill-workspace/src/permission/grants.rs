@@ -29,7 +29,9 @@ use crate::permission::shell_access::{
 use crate::permission::state::PermissionState;
 use crate::permission::types::{AccessKind, Decision, RequestPathContext};
 use distill_mcp::servers::parse_mcp_qualified_name;
-use distill_tools::implementations::distill::web_fetch::{DomainMatcher, domain::normalize_domain};
+use distill_tools::implementations::distill::web_fetch::{
+    DomainMatcher, domain::normalize_domain,
+};
 use distill_tools::types::resources::resolve_model_path;
 
 mod bash_grants;

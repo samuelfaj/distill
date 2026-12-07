@@ -2,10 +2,10 @@
 #![allow(dead_code)] // Phase 1 internal helpers
 
 use crate::permission::types::EditPolicy;
-use distill_paths::AbsPathBuf;
-use distill_tools::util::distill_home::distill_home;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use distill_paths::AbsPathBuf;
+use distill_tools::util::distill_home::distill_home;
 
 const VALIDATED_MCP_SERVER_GRANTS_VERSION: i64 = 1;
 

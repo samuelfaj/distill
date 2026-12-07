@@ -100,13 +100,9 @@ async fn toplevel(root: &Path) -> Result<PathBuf, GitError> {
 }
 
 async fn untracked_paths(top: &Path) -> Option<BTreeSet<String>> {
-    let out = git_stdout(
-        top,
-        None,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-    )
-    .await
-    .ok()?;
+    let out = git_stdout(top, None, &["ls-files", "--others", "--exclude-standard", "-z"])
+        .await
+        .ok()?;
     Some(
         out.split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
@@ -120,9 +116,7 @@ async fn untracked_paths(top: &Path) -> Option<BTreeSet<String>> {
 async fn write_tree(top: &Path, extra: &[&String]) -> Option<String> {
     let dir = tempfile::tempdir().ok()?;
     let index = dir.path().join("index");
-    let real_index = git_line(top, &["rev-parse", "--git-path", "index"])
-        .await
-        .ok()?;
+    let real_index = git_line(top, &["rev-parse", "--git-path", "index"]).await.ok()?;
     // A copy keeps paths the user staged but never committed tracked.
     match tokio::fs::copy(top.join(real_index), &index).await {
         Ok(_) => {}
@@ -134,10 +128,7 @@ async fn write_tree(top: &Path, extra: &[&String]) -> Option<String> {
     // A path removed since it was listed would fail the whole `add`.
     let mut present = Vec::with_capacity(extra.len());
     for path in extra {
-        if tokio::fs::symlink_metadata(top.join(path.as_str()))
-            .await
-            .is_ok()
-        {
+        if tokio::fs::symlink_metadata(top.join(path.as_str())).await.is_ok() {
             present.push(path.as_str());
         }
     }
@@ -153,12 +144,7 @@ async fn write_tree(top: &Path, extra: &[&String]) -> Option<String> {
         git_stdout(
             top,
             Some(&index),
-            &[
-                "--literal-pathspecs",
-                "add",
-                &from_file,
-                "--pathspec-file-nul",
-            ],
+            &["--literal-pathspecs", "add", &from_file, "--pathspec-file-nul"],
         )
         .await
         .ok()?;
@@ -220,27 +206,18 @@ pub(crate) async fn capture_turn_patch(
             .ok_or_else(|| "could not write the end-of-turn tree".to_owned())?;
         let base = match base {
             Some(tree) => tree,
-            None => {
-                match git_line(&top, &["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).await {
-                    Ok(tree) => tree,
-                    // No commit yet: everything is new.
-                    Err(_) => git_line(&top, &["hash-object", "-t", "tree", "--stdin"])
-                        .await
-                        .map_err(|_| "could not resolve a base tree".to_owned())?,
-                }
-            }
+            None => match git_line(&top, &["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).await {
+                Ok(tree) => tree,
+                // No commit yet: everything is new.
+                Err(_) => git_line(&top, &["hash-object", "-t", "tree", "--stdin"])
+                    .await
+                    .map_err(|_| "could not resolve a base tree".to_owned())?,
+            },
         };
         let diff = git_stdout(
             &top,
             None,
-            &[
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                &base,
-                &end,
-            ],
+            &["diff", "--no-color", "--no-ext-diff", "--no-textconv", &base, &end],
         )
         .await
         .map_err(|_| "git diff failed".to_owned())?;

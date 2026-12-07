@@ -1138,10 +1138,7 @@ mod tests {
                 }
                 // main_variant / worker_variant: `[models]` keys with no UiConfig field; unset resolves to floor
                 ("main_variant" | "worker_variant", SettingKind::Enum { default, .. }) => {
-                    assert_eq!(
-                        *default, "floor",
-                        "unset OpenRouter variant resolves to floor"
-                    );
+                    assert_eq!(*default, "floor", "unset OpenRouter variant resolves to floor");
                 }
                 // fork_secondary_model: the empty-string default means "no opinion"
                 ("fork_secondary_model", SettingKind::DynamicEnum { default, .. }) => {

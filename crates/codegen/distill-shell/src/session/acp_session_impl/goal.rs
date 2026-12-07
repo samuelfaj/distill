@@ -1490,8 +1490,7 @@ impl SessionActor {
         let mut ctx = format!(
             "Objective: {objective}\nDo not restart this goal or revive a prior unrelated task. Continue from the current next step."
         );
-        if let Some(step) = resolve_goal_next_step(evaluator_step.as_deref(), plan_path.as_deref())
-        {
+        if let Some(step) = resolve_goal_next_step(evaluator_step.as_deref(), plan_path.as_deref()) {
             ctx.push_str("\nNext step: ");
             ctx.push_str(&step);
         }
@@ -3119,8 +3118,7 @@ impl SessionActor {
                     let owns_turn = self.x100_run_owns_turn(started);
                     match self.x100_proof_gaps(&root, &changed_files) {
                         Some(gaps) => {
-                            let round =
-                                self.jev_ledger.borrow_mut().ultracode_review.proof_rework();
+                            let round = self.jev_ledger.borrow_mut().ultracode_review.proof_rework();
                             match round {
                                 Some(round) => {
                                     crate::jev::record_policy(
@@ -3129,21 +3127,15 @@ impl SessionActor {
                                     );
                                     return Some(proof_reminder(
                                         round,
-                                        &crate::session::goal_classifier::neutralize_reminder_tags(
-                                            gaps,
-                                        ),
+                                        &crate::session::goal_classifier::neutralize_reminder_tags(gaps),
                                     ));
                                 }
                                 // A run's finish output ends the turn, so nothing is appended.
                                 None if owns_turn => return None,
-                                None => self
-                                    .jev_ledger
-                                    .borrow_mut()
-                                    .ultracode_review
-                                    .finish_with_gaps(
-                                        "the proof ledger does not cover the changed code",
-                                        gaps,
-                                    ),
+                                None => self.jev_ledger.borrow_mut().ultracode_review.finish_with_gaps(
+                                    "the proof ledger does not cover the changed code",
+                                    gaps,
+                                ),
                             }
                         }
                         // While a 100x run owns the turn its judge rounds review the work.
@@ -3166,13 +3158,11 @@ impl SessionActor {
             NextStep::Finish { status, gaps } => {
                 let extra = if x100 {
                     let reviewed = self.jev_ledger.borrow().ultracode_review.reviews() > 0;
-                    self.x100_status_lines(&root, &changed_files, reviewed)
-                        .await
+                    self.x100_status_lines(&root, &changed_files, reviewed).await
                 } else {
                     Vec::new()
                 };
-                self.finish_ultracode_review(&status, gaps.as_deref(), &extra)
-                    .await;
+                self.finish_ultracode_review(&status, gaps.as_deref(), &extra).await;
                 None
             }
             // `ultracode_review_round` runs the panel itself.
@@ -3189,12 +3179,7 @@ impl SessionActor {
         use crate::session::goal_classifier::turn_review::{
             NextStep, PANEL_SKEPTICS, latest_check_blocker,
         };
-        if let Some(step) = self
-            .jev_ledger
-            .borrow_mut()
-            .ultracode_review
-            .before_review()
-        {
+        if let Some(step) = self.jev_ledger.borrow_mut().ultracode_review.before_review() {
             return step;
         }
         let verdict = self.run_ultracode_review(root, patch, 1).await;
@@ -3211,12 +3196,7 @@ impl SessionActor {
         if step != NextStep::Panel {
             return step;
         }
-        if let Some(step) = self
-            .jev_ledger
-            .borrow_mut()
-            .ultracode_review
-            .before_review()
-        {
+        if let Some(step) = self.jev_ledger.borrow_mut().ultracode_review.before_review() {
             return step;
         }
         let verdict = self.run_ultracode_review(root, patch, PANEL_SKEPTICS).await;
@@ -3303,8 +3283,7 @@ impl SessionActor {
         let task_tool_name = self.resolve_goal_tool_names().await.task;
         let inherit_tool_names = self.resolve_inherit_role_tool_names().await;
         let x100_judge = (!escalation
-            && self.mode_policy().runtime.judge
-                == distill_tool_types::JudgeModel::OtherThanSession)
+            && self.mode_policy().runtime.judge == distill_tool_types::JudgeModel::OtherThanSession)
             .then(|| self.x100_judge_model(&model_id))
             .flatten();
         let (skeptic_overrides, tool_names) = if let Some(judge) = x100_judge {
@@ -3398,9 +3377,7 @@ impl SessionActor {
                 .find(|entry| entry.id == level)
                 .map(|entry| entry.value)
         {
-            self.jev_ledger
-                .borrow_mut()
-                .raise_effort_floor(level, value);
+            self.jev_ledger.borrow_mut().raise_effort_floor(level, value);
         }
     }
 
@@ -3589,12 +3566,9 @@ mod ultracode_turn_review_tests {
     use std::rc::Rc;
 
     const PASS: &str = r#"{"refuted":false,"evidence":"src/c.rs:1 correct","confidence":"high"}"#;
-    const REFUTE_A: &str =
-        r#"{"refuted":true,"evidence":"src/c.rs:1 off by one","confidence":"high"}"#;
-    const REFUTE_B: &str =
-        r#"{"refuted":true,"evidence":"src/c.rs:2 wrong sign","confidence":"high"}"#;
-    const REFUTE_C: &str =
-        r#"{"refuted":true,"evidence":"src/c.rs:3 missing case","confidence":"high"}"#;
+    const REFUTE_A: &str = r#"{"refuted":true,"evidence":"src/c.rs:1 off by one","confidence":"high"}"#;
+    const REFUTE_B: &str = r#"{"refuted":true,"evidence":"src/c.rs:2 wrong sign","confidence":"high"}"#;
+    const REFUTE_C: &str = r#"{"refuted":true,"evidence":"src/c.rs:3 missing case","confidence":"high"}"#;
 
     /// Restores the configured contract when a test ends.
     struct Contract;
@@ -3612,14 +3586,7 @@ mod ultracode_turn_review_tests {
 
     fn git(dir: &std::path::Path, args: &[&str]) {
         let output = std::process::Command::new(crate::util::subprocess::git_bin())
-            .args([
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "-c",
-                "commit.gpgsign=false",
-            ])
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(dir)
             .output()
@@ -3789,10 +3756,7 @@ mod ultracode_turn_review_tests {
                 let prompt = &seen.prompts[0];
                 assert!(prompt.contains("independent code reviewer"));
                 assert!(prompt.contains("- src/c.rs"));
-                assert!(
-                    !prompt.contains("- src/a.rs"),
-                    "the user's earlier edit is not the turn's"
-                );
+                assert!(!prompt.contains("- src/a.rs"), "the user's earlier edit is not the turn's");
                 assert!(seen.patches[0].contains("+fn c() { shell_edit(); }"));
                 assert!(!seen.patches[0].contains("user_edit"));
                 assert_eq!(
@@ -3869,10 +3833,7 @@ mod ultracode_turn_review_tests {
                 assert!(reason.contains("no subagent coordinator"), "{reason}");
                 drain_gateway_turns().await;
                 let last = seen.borrow().chunks.last().cloned().unwrap_or_default();
-                assert!(
-                    last.ends_with(&format!("Verification: UNVERIFIED ({reason})")),
-                    "{last}"
-                );
+                assert!(last.ends_with(&format!("Verification: UNVERIFIED ({reason})")), "{last}");
             })
             .await;
     }
@@ -3930,15 +3891,9 @@ mod ultracode_turn_review_tests {
                 drain_gateway_turns().await;
                 let seen = seen.borrow();
                 assert_eq!(seen.spawns, 3, "three sole reviews, no panel");
-                assert!(
-                    seen.prompts[1].contains("off by one"),
-                    "the re-review sees the prior gaps"
-                );
+                assert!(seen.prompts[1].contains("off by one"), "the re-review sees the prior gaps");
                 let last = seen.chunks.last().cloned().unwrap_or_default();
-                assert!(
-                    last.contains("missing case") && last.contains("/goal"),
-                    "{last}"
-                );
+                assert!(last.contains("missing case") && last.contains("/goal"), "{last}");
                 assert!(!actor.jev_ledger.borrow().ultracode_review.panel_used());
             })
             .await;
@@ -4017,9 +3972,7 @@ mod ultracode_turn_review_tests {
                 assert_eq!(review(&actor, "p1").await, None);
                 assert_eq!(
                     status(&actor, "p1"),
-                    Some(TurnStatus::Unverified(
-                        "latest check `cargo test` failed".into()
-                    ))
+                    Some(TurnStatus::Unverified("latest check `cargo test` failed".into()))
                 );
             })
             .await;
@@ -4096,7 +4049,8 @@ mod ultracode_turn_review_tests {
                             ScriptedResponse::sse(responses_api_script_exact(reply, "test")),
                         );
                     }
-                    let (mut actor, seen) = actor_in(repo.path(), Some(vec![REFUTE_A, PASS])).await;
+                    let (mut actor, seen) =
+                        actor_in(repo.path(), Some(vec![REFUTE_A, PASS])).await;
                     let (sampler_tx, mut sampler_rx) = tokio::sync::mpsc::unbounded_channel();
                     actor.sampler_handle = distill_sampler::SamplerActor::spawn(
                         distill_sampler::SamplerConfig {
@@ -4224,20 +4178,14 @@ mod ultracode_turn_review_tests {
         assert_eq!(turn.status, Some(TurnStatus::Reviewed));
         assert!(turn.reworked, "the refutation's gaps must reach the model");
         assert_eq!(turn.spawns, 2, "one review, one re-review");
-        assert!(
-            turn.first_prompt
-                .contains("OBJECTIVE:\nfix the off-by-one in c.rs")
-        );
+        assert!(turn.first_prompt.contains("OBJECTIVE:\nfix the off-by-one in c.rs"));
         assert!(turn.first_prompt.contains("- src/c.rs"));
         assert!(!turn.first_prompt.contains("- src/a.rs"));
         assert_eq!(
             turn.chunks.last().and_then(|chunk| chunk.lines().last()),
             Some("Verification: REVIEWED")
         );
-        assert_eq!(
-            turn.model_requests, 3,
-            "tool round, first answer, rework answer"
-        );
+        assert_eq!(turn.model_requests, 3, "tool round, first answer, rework answer");
     }
 
     /// Without the contract the same turn runs as today: it ends on the first
@@ -4248,12 +4196,7 @@ mod ultracode_turn_review_tests {
         assert_eq!(turn.status, None);
         assert!(!turn.reworked);
         assert_eq!(turn.spawns, 0);
-        assert!(
-            !turn
-                .chunks
-                .iter()
-                .any(|chunk| chunk.contains("Verification:"))
-        );
+        assert!(!turn.chunks.iter().any(|chunk| chunk.contains("Verification:")));
         assert_eq!(turn.model_requests, 2, "tool round, first answer");
     }
 

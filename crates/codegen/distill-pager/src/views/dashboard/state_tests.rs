@@ -7036,13 +7036,9 @@ fn workspace_identity_rebinds_selection_between_unloaded_and_loaded_rows() {
             session_id: "saved".into(),
         })
     );
-    assert!(
-        dashboard
-            .expanded_board
-            .contains(&DashboardRowId::Workspace {
-                session_id: "saved".into(),
-            })
-    );
+    assert!(dashboard.expanded_board.contains(&DashboardRowId::Workspace {
+        session_id: "saved".into(),
+    }));
 }
 
 #[test]

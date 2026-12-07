@@ -266,8 +266,12 @@ impl SessionActor {
                 .push(auxiliary_attempt(&sampling_client, &request));
             let rejected_responses = std::rc::Rc::clone(&rejected_responses);
             async move {
-                let (result, rejected) =
-                    collect_auxiliary(&client, request, std::time::Duration::from_secs(300)).await;
+                let (result, rejected) = collect_auxiliary(
+                    &client,
+                    request,
+                    std::time::Duration::from_secs(300),
+                )
+                .await;
                 rejected_responses.borrow_mut().push(rejected);
                 result
             }
@@ -525,14 +529,24 @@ impl SessionActor {
         let chat_history_for_artifact = request.items.clone();
 
         let call_started = std::time::Instant::now();
-        let (response_result, rejected_response) =
-            collect_auxiliary(&setup.client, request, std::time::Duration::from_secs(300)).await;
+        let (response_result, rejected_response) = collect_auxiliary(
+            &setup.client,
+            request,
+            std::time::Duration::from_secs(300),
+        )
+        .await;
         let response = match response_result {
             Ok(r) => r,
             Err(e) => {
                 if let Some(response) = rejected_response {
                     record_auxiliary_rejected_response(
-                        self, "recap", &model, &attempt, &response, None, false,
+                        self,
+                        "recap",
+                        &model,
+                        &attempt,
+                        &response,
+                        None,
+                        false,
                     );
                 } else {
                     record_auxiliary_failures(self, std::slice::from_ref(&attempt), false);
@@ -831,8 +845,12 @@ impl SessionActor {
 
         // Collect via the client so the LengthPolicy gate applies: a suggestion truncated at the 50-token cap must not become ghost text
         let call_started = std::time::Instant::now();
-        let (response_result, rejected_response) =
-            collect_auxiliary(&sampling_client, request, std::time::Duration::from_secs(5)).await;
+        let (response_result, rejected_response) = collect_auxiliary(
+            &sampling_client,
+            request,
+            std::time::Duration::from_secs(5),
+        )
+        .await;
         match response_result {
             Ok(response) => {
                 record_auxiliary_response(
@@ -1325,11 +1343,7 @@ mod tests {
         );
         let sent = user_contents(&server);
         assert_eq!(sent.len(), 2, "one try and one retry");
-        assert!(
-            sent[1].contains("ONE or TWO plain sentences"),
-            "{}",
-            sent[1]
-        );
+        assert!(sent[1].contains("ONE or TWO plain sentences"), "{}", sent[1]);
         assert!(sent[0].contains("newest answer") && !sent[0].contains("oldest ask"));
     }
 
@@ -1383,11 +1397,7 @@ mod tests {
         crate::jev::clear_test_flags();
 
         assert_eq!(recap, None);
-        assert_eq!(
-            server.request_count_for("/v1/chat/completions"),
-            1,
-            "no retry"
-        );
+        assert_eq!(server.request_count_for("/v1/chat/completions"), 1, "no retry");
     }
 
     fn sampler(model: &str, base_url: &str) -> distill_sampler::SamplerConfig {

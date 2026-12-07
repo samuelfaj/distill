@@ -53,15 +53,9 @@ fn fingerprint_survives_a_tool_result_shortened_in_place() {
         ]
     };
     let full = with("call-1", &"cargo output line\n".repeat(500));
-    let evicted = with(
-        "call-1",
-        "[evicted from history 25 rounds after this call: stored at /s/x]",
-    );
+    let evicted = with("call-1", "[evicted from history 25 rounds after this call: stored at /s/x]");
     assert_eq!(fingerprint_prefix(&full), fingerprint_prefix(&evicted));
-    assert_ne!(
-        fingerprint_prefix(&full),
-        fingerprint_prefix(&with("call-2", "x"))
-    );
+    assert_ne!(fingerprint_prefix(&full), fingerprint_prefix(&with("call-2", "x")));
 }
 
 /// A prompt refresh (the worker, the label, the memory section) rewrites a

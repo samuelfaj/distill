@@ -34,8 +34,8 @@ use crate::types::output::ToolOutput;
 use crate::types::requirements::{Expr, ToolRequirement};
 use crate::types::resources::{SessionFolder, SharedResources};
 use crate::types::tool::{ToolKind, ToolNamespace};
-use distill_tool_types::{SubagentCompletedOutput, SubagentIsolationMode, TaskToolInput};
 use regex::Regex;
+use distill_tool_types::{SubagentCompletedOutput, SubagentIsolationMode, TaskToolInput};
 
 pub const TASK_TOOL_NAME: &str = "task";
 
@@ -844,12 +844,14 @@ impl distill_tool_runtime::Tool for TaskTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::implementations::distill::task::backend::{ChannelBackend, SubagentBackendResource};
+    use crate::implementations::distill::task::backend::{
+        ChannelBackend, SubagentBackendResource,
+    };
     use crate::types::resources::Resources;
     use crate::types::tool_metadata::test_ctx;
-    use distill_tool_types::SubagentCapabilityMode;
     use std::sync::Arc;
     use tokio::sync::mpsc;
+    use distill_tool_types::SubagentCapabilityMode;
 
     /// Backend whose `ValidateType` events are auto-acked with `Ok`.
     fn make_backend() -> (
@@ -1043,9 +1045,7 @@ mod tests {
     #[tokio::test]
     async fn ultracode_task_inherits_shared_mode_and_capability_and_off_restores_depth() {
         let (backend, mut rx) = make_backend();
-        let enabled = Arc::new(distill_tool_types::AtomicExecutionMode::new(
-            distill_tool_types::ExecutionMode::Ultracode,
-        ));
+        let enabled = Arc::new(distill_tool_types::AtomicExecutionMode::new(distill_tool_types::ExecutionMode::Ultracode));
         let mut resources = Resources::new();
         resources.insert(backend);
         resources.insert(SubagentDepthCounter(2));
@@ -1635,8 +1635,7 @@ mod tests {
         input.model = Some("invented-model".to_string());
 
         let result =
-            distill_tool_runtime::Tool::run(&TaskTool, test_ctx(resources.into_shared()), input)
-                .await;
+            distill_tool_runtime::Tool::run(&TaskTool, test_ctx(resources.into_shared()), input).await;
 
         let msg = result
             .expect_err("invalid model must reject before spawn")

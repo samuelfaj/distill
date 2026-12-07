@@ -206,10 +206,9 @@ mod tests {
     /// it relies on. schemars puts `minimum` at the root for the same field, which is the precedent this follows.
     #[test]
     fn apply_to_schema_bounds_the_real_optional_u64_property() {
-        let generated = serde_json::to_value(schemars::schema_for!(
-            distill_tool_types::TaskOutputToolInput
-        ))
-        .unwrap();
+        let generated =
+            serde_json::to_value(schemars::schema_for!(distill_tool_types::TaskOutputToolInput))
+                .unwrap();
         let Some(timeout) = generated.pointer("/properties/timeout_ms") else {
             panic!("expected timeout_ms: {generated}");
         };

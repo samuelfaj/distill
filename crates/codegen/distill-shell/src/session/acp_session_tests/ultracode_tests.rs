@@ -7,60 +7,39 @@ use super::*;
 async fn execution_mode_reminder_supersedes_previous_modes_without_changing_effort() {
     use super::ultracode::EXPLICIT_REQUEST_OVERRIDE_SENTENCE;
     use distill_tool_types::{ExecutionMode, V2Modes};
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let (actor, _gateway_rx) = build_actor().await;
-            let all = V2Modes::default()
-                .with(ExecutionMode::Ultrafast)
-                .with(ExecutionMode::Ultrasave)
-                .with(ExecutionMode::Ultracode);
-            super::mode_policy::set_v2_modes_for_tests(Some(all));
-            let before = actor
-                .chat_state_handle
-                .get_sampling_config()
-                .await
-                .map(|cfg| cfg.reasoning_effort);
-            for (mode, expected, override_stated) in [
-                (
-                    ExecutionMode::Normal,
-                    "Normal execution mode is active",
-                    true,
-                ),
-                (ExecutionMode::Ultracode, "UltraCode mode is active", false),
-                (ExecutionMode::Ultrafast, "UltraFast mode is active", false),
-                (ExecutionMode::Ultrasave, "UltraSave mode is active", true),
-                (
-                    ExecutionMode::Normal,
-                    "Normal execution mode is active",
-                    true,
-                ),
-            ] {
-                actor.execution_mode.store(mode);
-                actor.inject_execution_mode_reminder();
-                let conversation = actor.chat_state_handle.get_conversation().await;
-                let text = conversation.last().unwrap().text_content();
-                assert!(text.contains(expected), "{text}");
-                assert!(text.contains("supersedes all earlier"), "{text}");
-                // This actor has no spawn tool, so UltraCode states its leaf text,
-                // which drops the override with the other delegation sentences, and
-                // the v2 UltraFast row allows no subagents.
-                assert_eq!(
-                    text.contains(EXPLICIT_REQUEST_OVERRIDE_SENTENCE),
-                    override_stated,
-                    "{mode:?}: {text}"
-                );
-            }
+    tokio::task::LocalSet::new().run_until(async {
+        let (actor, _gateway_rx) = build_actor().await;
+        let all = V2Modes::default()
+            .with(ExecutionMode::Ultrafast)
+            .with(ExecutionMode::Ultrasave)
+            .with(ExecutionMode::Ultracode);
+        super::mode_policy::set_v2_modes_for_tests(Some(all));
+        let before = actor.chat_state_handle.get_sampling_config().await.map(|cfg| cfg.reasoning_effort);
+        for (mode, expected, override_stated) in [
+            (ExecutionMode::Normal, "Normal execution mode is active", true),
+            (ExecutionMode::Ultracode, "UltraCode mode is active", false),
+            (ExecutionMode::Ultrafast, "UltraFast mode is active", false),
+            (ExecutionMode::Ultrasave, "UltraSave mode is active", true),
+            (ExecutionMode::Normal, "Normal execution mode is active", true),
+        ] {
+            actor.execution_mode.store(mode);
+            actor.inject_execution_mode_reminder();
+            let conversation = actor.chat_state_handle.get_conversation().await;
+            let text = conversation.last().unwrap().text_content();
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains("supersedes all earlier"), "{text}");
+            // This actor has no spawn tool, so UltraCode states its leaf text,
+            // which drops the override with the other delegation sentences, and
+            // the v2 UltraFast row allows no subagents.
             assert_eq!(
-                before,
-                actor
-                    .chat_state_handle
-                    .get_sampling_config()
-                    .await
-                    .map(|cfg| cfg.reasoning_effort)
+                text.contains(EXPLICIT_REQUEST_OVERRIDE_SENTENCE),
+                override_stated,
+                "{mode:?}: {text}"
             );
-            super::mode_policy::set_v2_modes_for_tests(None);
-        })
-        .await;
+        }
+        assert_eq!(before, actor.chat_state_handle.get_sampling_config().await.map(|cfg| cfg.reasoning_effort));
+        super::mode_policy::set_v2_modes_for_tests(None);
+    }).await;
 }
 
 /// Restating an unchanged mode at every turn start only adds an identical
@@ -103,19 +82,12 @@ async fn turn_start_states_the_mode_once_until_it_changes_or_history_is_compacte
             turn("four").await;
             let stated = directives(&actor.chat_state_handle.get_conversation().await);
             assert_eq!(stated.len(), 2);
-            assert!(
-                stated
-                    .last()
-                    .is_some_and(|text| text.contains("Normal execution mode is active"))
-            );
+            assert!(stated.last().is_some_and(|text| text.contains("Normal execution mode is active")));
 
             // Back to UltraSave: its old copy is superseded by the Normal one.
             actor.execution_mode.store(ExecutionMode::Ultrasave);
             turn("five").await;
-            assert_eq!(
-                directives(&actor.chat_state_handle.get_conversation().await).len(),
-                3
-            );
+            assert_eq!(directives(&actor.chat_state_handle.get_conversation().await).len(), 3);
 
             // A compaction output follows the copy: the next turn states the mode again.
             actor
@@ -136,10 +108,7 @@ async fn turn_start_states_the_mode_once_until_it_changes_or_history_is_compacte
 
             // The mid-turn path is unchanged: it always states the mode.
             actor.inject_execution_mode_reminder();
-            assert_eq!(
-                directives(&actor.chat_state_handle.get_conversation().await).len(),
-                5
-            );
+            assert_eq!(directives(&actor.chat_state_handle.get_conversation().await).len(), 5);
         })
         .await;
 }
@@ -264,12 +233,7 @@ fn v2_directives_are_short_distinct_and_free_of_delegation_advice() {
     }
     assert!(ULTRAFAST_V2_DIRECTIVE.ends_with(EXPLICIT_REQUEST_OVERRIDE_SENTENCE));
     assert!(ULTRASAVE_V2_DIRECTIVE.ends_with(EXPLICIT_REQUEST_OVERRIDE_SENTENCE));
-    let sentences = |text: &str| {
-        text.split_inclusive(". ")
-            .map(str::trim)
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
+    let sentences = |text: &str| text.split_inclusive(". ").map(str::trim).map(str::to_owned).collect::<Vec<_>>();
     for (index, text) in v2.into_iter().enumerate() {
         for other in v2.into_iter().skip(index + 1) {
             let other = body(other);
@@ -415,10 +379,7 @@ async fn a_mode_without_subagents_withdraws_the_delegation_default() {
                 } else {
                     actor.execution_mode.store(mode);
                 }
-                assert_eq!(
-                    actor.mode_offers_spawn(),
-                    auto || mode != ExecutionMode::Ultrafast
-                );
+                assert_eq!(actor.mode_offers_spawn(), auto || mode != ExecutionMode::Ultrafast);
                 let text = stated(&actor).await;
                 assert_eq!(
                     text.contains(NO_SUBAGENTS_SENTENCE),
@@ -481,11 +442,7 @@ fn execution_modes_prune_tool_definitions_to_direct_work() {
     let all: Vec<String> = offered.iter().map(|name| name.to_string()).collect();
     for mode in [ExecutionMode::Normal, ExecutionMode::Ultracode] {
         assert_eq!(
-            names(&super::execution_mode_tool_definitions(
-                mode,
-                defs.clone(),
-                true
-            )),
+            names(&super::execution_mode_tool_definitions(mode, defs.clone(), true)),
             all
         );
     }
@@ -497,41 +454,20 @@ fn execution_modes_prune_tool_definitions_to_direct_work() {
         defs.clone(),
         false,
     ));
-    assert!(
-        !direct.iter().any(|name| name == "spawn_subagent"),
-        "{direct:?}"
-    );
-    assert!(
-        direct.iter().any(|name| name == "run_terminal_command"),
-        "{direct:?}"
-    );
+    assert!(!direct.iter().any(|name| name == "spawn_subagent"), "{direct:?}");
+    assert!(direct.iter().any(|name| name == "run_terminal_command"), "{direct:?}");
     for mode in [ExecutionMode::Ultrafast, ExecutionMode::Ultrasave] {
-        let kept = names(&super::execution_mode_tool_definitions(
-            mode,
-            defs.clone(),
-            true,
-        ));
+        let kept = names(&super::execution_mode_tool_definitions(mode, defs.clone(), true));
         for name in &kept {
             assert!(
                 super::EXECUTION_MODE_TOOLS.contains(&name.as_str())
-                    || name == "spawn_subagent"
-                    || name == "browser__screenshot",
+                    || name == "spawn_subagent" || name == "browser__screenshot",
                 "{mode:?} kept {name}"
             );
         }
         // scheduler_create: /loop expands into a scheduler_create call in every mode.
-        for required in [
-            "read_file",
-            "write",
-            "search_replace",
-            "run_terminal_command",
-            "browser__screenshot",
-            "scheduler_create",
-        ] {
-            assert!(
-                kept.iter().any(|name| name == required),
-                "{mode:?}: {kept:?}"
-            );
+        for required in ["read_file", "write", "search_replace", "run_terminal_command", "browser__screenshot", "scheduler_create"] {
+            assert!(kept.iter().any(|name| name == required), "{mode:?}: {kept:?}");
         }
         // Both modes delegate: UltraFast to fan independent work out in parallel,
         // UltraSave to the cheaper worker model.
@@ -618,26 +554,18 @@ async fn auto_never_shrinks_the_tools_array_once_the_full_list_went_out() {
             let [lean, lean_again, full, rest @ ..] = arrays.as_slice() else {
                 unreachable!()
             };
-            assert!(
-                lean.len() < full.len(),
-                "the session started on the lean list"
-            );
+            assert!(lean.len() < full.len(), "the session started on the lean list");
             assert_eq!(lean, lean_again, "a lean start stays lean until a move up");
             for (index, array) in rest.iter().enumerate() {
-                assert_eq!(
-                    array, full,
-                    "step {index} after the move up changed the tools array"
-                );
+                assert_eq!(array, full, "step {index} after the move up changed the tools array");
             }
 
             // A compaction rewrote the prompt: the lean list may come back,
             // and the next move up grows the array once again.
             actor.jev_ledger.borrow_mut().note_compaction();
-            let arrays = auto_tool_arrays(
-                &actor,
-                &[(Ultrasave, None), (Normal, None), (Ultrafast, Some(LARGE))],
-            )
-            .await;
+            let arrays =
+                auto_tool_arrays(&actor, &[(Ultrasave, None), (Normal, None), (Ultrafast, Some(LARGE))])
+                    .await;
             assert_eq!(arrays, [lean.clone(), full.clone(), full.clone()]);
 
             // Under 16k prompt tokens a miss is cheap, so the lean list is free to return.
@@ -675,19 +603,11 @@ async fn without_stable_tools_auto_reprojects_on_every_pick() {
             actor.execution_mode.store_auto(Normal);
             let arrays = auto_tool_arrays(
                 &actor,
-                &[
-                    (Normal, None),
-                    (Ultrasave, Some(LARGE)),
-                    (Ultrafast, Some(LARGE)),
-                    (Normal, Some(LARGE)),
-                ],
+                &[(Normal, None), (Ultrasave, Some(LARGE)), (Ultrafast, Some(LARGE)), (Normal, Some(LARGE))],
             )
             .await;
             assert_eq!(arrays[0], arrays[3]);
-            assert_eq!(
-                arrays[1], arrays[2],
-                "the two lean modes send the same list"
-            );
+            assert_eq!(arrays[1], arrays[2], "the two lean modes send the same list");
             assert!(arrays[1].len() < arrays[0].len());
             assert!(!actor.jev_ledger.borrow().auto_full_tools_sent);
             crate::jev::clear_test_decision_answers();
@@ -702,9 +622,7 @@ async fn execution_policy_survives_agent_rebuild_and_shared_off() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let mut spec = crate::session::agent_rebuild::test_rebuild_spec_default();
-            let enabled = std::sync::Arc::new(distill_tool_types::AtomicExecutionMode::new(
-                distill_tool_types::ExecutionMode::Ultracode,
-            ));
+            let enabled = std::sync::Arc::new(distill_tool_types::AtomicExecutionMode::new(distill_tool_types::ExecutionMode::Ultracode));
             let mutable = std::sync::Arc::get_mut(&mut spec).unwrap();
             mutable.execution_policy = Some(ExecutionPolicy {
                 mode: enabled.clone(),

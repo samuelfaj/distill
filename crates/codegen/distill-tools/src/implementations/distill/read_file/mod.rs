@@ -1109,10 +1109,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileNotFound(msg) => {
                 assert!(msg.contains("does not exist"), "got: {msg}");
@@ -1133,13 +1132,10 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result = distill_tool_runtime::Tool::run(
-            &ReadFileTool,
-            test_ctx(resources.into_shared()),
-            input,
-        )
-        .await
-        .unwrap();
+        let result =
+            distill_tool_runtime::Tool::run(&ReadFileTool, test_ctx(resources.into_shared()), input)
+                .await
+                .unwrap();
         match result {
             ReadFileOutput::FileNotFound(msg) => msg,
             other => panic!("Expected FileNotFound, got {other:?}"),
@@ -1298,10 +1294,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::IsADirectory(msg) => {
                 assert!(msg.contains("is a directory, not a file"), "got: {msg}");
@@ -1322,10 +1317,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 assert_eq!(content.content, "");
@@ -1349,10 +1343,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 assert!(content.content.contains("2"));
@@ -1376,10 +1369,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 assert!(content.raw_output.contains("content"));
@@ -1400,10 +1392,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 assert_eq!(content.content, "1→hello\n");
@@ -1425,10 +1416,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 let concise = content.content_concise.unwrap();
@@ -1458,10 +1448,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileTooLarge(msg) => {
                 assert!(msg.contains("exceeds maximum allowed tokens"));
@@ -1495,10 +1484,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileTooLarge(msg) => {
                 assert!(msg.contains("requested line range"));
@@ -1731,10 +1719,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 assert!(
@@ -1767,10 +1754,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::ImageSizeError(msg) => {
                 assert!(msg.contains("incomplete PNG") || msg.contains("SVG"));
@@ -1815,10 +1801,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 assert!(
@@ -1852,10 +1837,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileReadError(msg) => {
                 assert!(
@@ -1923,10 +1907,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 assert!(content.raw_output.contains("fn main()"));
@@ -1952,10 +1935,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(content) => {
                 assert!(content.raw_output.contains("log data for read_file test"));
@@ -1983,10 +1965,9 @@ mod tests {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(_) => {}
             other => {
@@ -2273,10 +2254,9 @@ pub fn verify(req: &HttpRequest) -> Result<Claims, Error> {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(fc) => {
                 assert!(
@@ -2321,10 +2301,9 @@ pub fn verify(req: &HttpRequest) -> Result<Claims, Error> {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         assert!(
             matches!(result, ReadFileOutput::FileTooLarge(_)),
             "got {:?}",
@@ -2344,10 +2323,9 @@ pub fn verify(req: &HttpRequest) -> Result<Claims, Error> {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(fc) => {
                 assert_eq!((Some(3), Some(2)), (fc.offset, fc.limit));
@@ -2376,10 +2354,9 @@ pub fn verify(req: &HttpRequest) -> Result<Claims, Error> {
             pages: None,
             format: None,
         };
-        let result =
-            distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
-                .await
-                .unwrap();
+        let result = distill_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
         match result {
             ReadFileOutput::FileContent(fc) => {
                 assert!(

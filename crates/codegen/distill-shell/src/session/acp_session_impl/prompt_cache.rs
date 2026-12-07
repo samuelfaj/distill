@@ -205,7 +205,9 @@ fn round_context(items: &[ConversationItem]) -> (bool, bool) {
         return (false, false);
     };
     let after = items.get(last_reply + 1..).unwrap_or_default();
-    let user = |item: &ConversationItem, pick: fn(&SyntheticReason) -> bool| matches!(item, ConversationItem::User(user) if pick(&user.synthetic_reason));
+    let user = |item: &ConversationItem, pick: fn(&SyntheticReason) -> bool| {
+        matches!(item, ConversationItem::User(user) if pick(&user.synthetic_reason))
+    };
     if after
         .iter()
         .any(|item| user(item, SyntheticReason::starts_prompt_turn))
@@ -398,10 +400,7 @@ mod tests {
             serde_json::json!({"command": "make", "is_background": "true"}),
         );
         for started in [spawn, server] {
-            assert!(long_wait_likely(&turn(vec![
-                vec![read()],
-                vec![started.clone()]
-            ])));
+            assert!(long_wait_likely(&turn(vec![vec![read()], vec![started.clone()]])));
             assert!(
                 !long_wait_likely(&turn(vec![vec![started], vec![read()], vec![read()]])),
                 "an older start must not keep the rest of the turn on the 2x one-hour write"

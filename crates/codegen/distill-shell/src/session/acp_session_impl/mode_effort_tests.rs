@@ -823,9 +823,7 @@ fn run_ultrafast_turn(modes: Option<V2Modes>) -> (Vec<crate::jev::TestAsk>, Vec<
 /// The step battery's answer for one round: `kind` per step kind, and how
 /// likely a wrong step is to be expensive.
 fn battery_answer(kind: &[(&str, f64)], costly: f64) -> JevAnswerSet {
-    use distill_workspace::jev::catalog::battery::{
-        STEP_KIND_QUESTION, WRONG_STEP_COSTLY_QUESTION,
-    };
+    use distill_workspace::jev::catalog::battery::{STEP_KIND_QUESTION, WRONG_STEP_COSTLY_QUESTION};
     let choice = kind
         .iter()
         .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -863,57 +861,22 @@ async fn the_step_battery_sets_the_level_from_the_mode_table() {
     let menu = ["low", "medium", "high", "xhigh", "max"];
     with_rows(v2(), async {
         for (mode, kind, costly, expected) in [
-            (
-                ExecutionMode::Normal,
-                &[("lookup", 0.9), ("relay", 0.1)][..],
-                0.1,
-                ReasoningEffort::Low,
-            ),
-            (
-                ExecutionMode::Normal,
-                &[("diagnose", 0.9), ("lookup", 0.1)][..],
-                0.1,
-                ReasoningEffort::High,
-            ),
-            (
-                ExecutionMode::Normal,
-                &[("implement", 1.0)][..],
-                0.9,
-                ReasoningEffort::High,
-            ),
-            (
-                ExecutionMode::Ultrasave,
-                &[("diagnose", 0.9), ("lookup", 0.1)][..],
-                0.1,
-                ReasoningEffort::Medium,
-            ),
-            (
-                ExecutionMode::Ultracode,
-                &[("design", 1.0)][..],
-                0.1,
-                ReasoningEffort::Xhigh,
-            ),
+            (ExecutionMode::Normal, &[("lookup", 0.9), ("relay", 0.1)][..], 0.1, ReasoningEffort::Low),
+            (ExecutionMode::Normal, &[("diagnose", 0.9), ("lookup", 0.1)][..], 0.1, ReasoningEffort::High),
+            (ExecutionMode::Normal, &[("implement", 1.0)][..], 0.9, ReasoningEffort::High),
+            (ExecutionMode::Ultrasave, &[("diagnose", 0.9), ("lookup", 0.1)][..], 0.1, ReasoningEffort::Medium),
+            (ExecutionMode::Ultracode, &[("design", 1.0)][..], 0.1, ReasoningEffort::Xhigh),
         ] {
             let actor = actor_with_menu(mode, &menu, None).await;
             crate::jev::set_test_flags(distill_workspace::jev::JevFlags::harness_default());
             crate::jev::set_test_decision_answers([Some(battery_answer(kind, costly))]);
             let prepared = prepare(&actor, session).await;
-            assert_eq!(
-                prepared.reasoning_effort,
-                Some(expected),
-                "{mode:?} {kind:?} costly={costly}"
-            );
+            assert_eq!(prepared.reasoning_effort, Some(expected), "{mode:?} {kind:?} costly={costly}");
             let bodies = crate::jev::take_test_asked_bodies();
             assert_eq!(bodies.len(), 1, "one battery request per round");
             assert!(bodies[0].contains("step_kind") && bodies[0].contains("wrong_step_costly"));
-            assert!(
-                !bodies[0].contains("execution_policy"),
-                "the policy lives in code"
-            );
-            assert!(
-                !bodies[0].contains("\"model\""),
-                "no model in the battery state"
-            );
+            assert!(!bodies[0].contains("execution_policy"), "the policy lives in code");
+            assert!(!bodies[0].contains("\"model\""), "no model in the battery state");
         }
         let _ = rows(session);
     })

@@ -1004,7 +1004,7 @@ fn decode_text(bytes: Vec<u8>, name: &str) -> Result<(String, Encoding), Fail> {
     if let Some(encoding) = order {
         let mut units = Vec::with_capacity(bytes.len() / 2);
         let body = &bytes[2..];
-        if body.len() % 2 != 0 {
+        if !body.len().is_multiple_of(2) {
             return Err(usage(format!(
                 "{name} starts like UTF-16 text but is not valid UTF-16. Convert it first, for example: iconv -f UTF-16 -t UTF-8 {name}"
             )));

@@ -762,6 +762,7 @@ async fn foreground_deadline_hands_off_without_stopping_child() {
         SubagentOutstandingReply {
             live_ids: Vec::new(),
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: false,
         }
     );
@@ -1026,6 +1027,7 @@ async fn drain_resolves_when_child_backgrounds_at_deadline() {
         SubagentOutstandingReply {
             live_ids: Vec::new(),
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: false,
         },
         "an auto-backgrounded child leaves the turn-blocking set and is background_live"
@@ -1067,6 +1069,7 @@ async fn drain_resolves_when_caller_goes_away() {
         SubagentOutstandingReply {
             live_ids: Vec::new(),
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: false,
         },
         "the parked drain resolves via the abandonment reap, not a completion"
@@ -1113,8 +1116,13 @@ async fn drain_resolves_when_queued_spawn_is_cancelled() {
     harness.backend.cancel_parent_prompt("prompt").await;
     assert_eq!(
         drained.await.expect("remove_queued wakes the parked drain"),
-        SubagentOutstandingReply::default(),
-        "a cancelled queued spawn leaves the scope empty"
+        SubagentOutstandingReply {
+            live_ids: Vec::new(),
+            background_live: false,
+            session_background_live: true,
+            subagent_usage_not_applied: false,
+        },
+        "a cancelled queued spawn leaves the prompt scope empty but the filler session-live"
     );
     let result = queued.await.expect("join").expect("spawn round-trips");
     assert!(
@@ -1158,9 +1166,16 @@ async fn drain_resolves_when_pending_child_starts_background() {
         SubagentOutstandingReply {
             live_ids: Vec::new(),
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: false,
         },
         "a definition_background child is background_live once started"
+    );
+    let other_prompt = outstanding(&harness.backend, "other-prompt").await;
+    assert!(!other_prompt.background_live);
+    assert!(
+        other_prompt.session_background_live,
+        "a background child from an earlier prompt is still live session-wide"
     );
 
     let _ = harness.finish.send(());
@@ -1296,6 +1311,7 @@ async fn abandoned_foreground_caller_clears_outstanding() {
         SubagentOutstandingReply {
             live_ids: Vec::new(),
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: false,
         },
         "caller-gone foreground is handle-only for Outstanding"
@@ -2063,6 +2079,7 @@ async fn usage_events_feed_sorted_outstanding_reply() {
         SubagentOutstandingReply {
             live_ids: vec!["a-foreground".to_owned(), "z-foreground".to_owned()],
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: true,
         }
     );
@@ -2082,6 +2099,7 @@ async fn usage_events_feed_sorted_outstanding_reply() {
         SubagentOutstandingReply {
             live_ids: vec!["a-foreground".to_owned(), "z-foreground".to_owned()],
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: false,
         }
     );
@@ -3002,6 +3020,7 @@ async fn definition_background_counts_as_background_for_outstanding() {
         SubagentOutstandingReply {
             live_ids: Vec::new(),
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: false,
         }
     );
@@ -3879,6 +3898,7 @@ async fn a_queued_spawn_auto_backgrounds_its_caller_at_the_await_budget() {
         SubagentOutstandingReply {
             live_ids: Vec::new(),
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: false,
         }
     );
@@ -3918,6 +3938,7 @@ async fn an_abandoned_queued_caller_stops_turn_blocking() {
         SubagentOutstandingReply {
             live_ids: Vec::new(),
             background_live: true,
+            session_background_live: true,
             subagent_usage_not_applied: false,
         }
     );

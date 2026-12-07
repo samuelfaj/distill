@@ -159,11 +159,15 @@ impl SessionActor {
             return None;
         }
         // A subagent or background task still at work ends the turn; no answer
-        // from the coordinator counts as one at work, never as none.
+        // from the coordinator counts as one at work, never as none. A
+        // background child an earlier prompt started is outside the
+        // prompt-scoped reply, so the session-wide flag also stops the turn.
         if self
             .outstanding_reply_for_prompt(prompt_id)
             .await
-            .is_none_or(|reply| !reply.live_ids.is_empty() || reply.background_live)
+            .is_none_or(|reply| {
+                !reply.live_ids.is_empty() || reply.background_live || reply.session_background_live
+            })
             || self
                 .collect_todo_gate_input(prompt_id)
                 .await
@@ -473,6 +477,7 @@ mod tests {
                             let _ = request.respond_to.send(SubagentOutstandingReply {
                                 live_ids: Vec::new(),
                                 background_live: true,
+                                session_background_live: true,
                                 subagent_usage_not_applied: false,
                             });
                         }
@@ -521,6 +526,7 @@ mod tests {
                             let _ = request.respond_to.send(SubagentOutstandingReply {
                                 live_ids: Vec::new(),
                                 background_live: false,
+                                session_background_live: false,
                                 subagent_usage_not_applied: false,
                             });
                         }
@@ -542,6 +548,55 @@ mod tests {
                     "STATE.md closed the reminder frame: {reminder}"
                 );
                 assert!(reminder.contains("<\u{200b}/system-reminder>"));
+            })
+            .await;
+    }
+
+    /// A background child from an earlier prompt is outside the prompt-scoped
+    /// reply; the session-wide flag must still stop the driver.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_run_driver_stops_while_a_background_child_of_an_earlier_prompt_is_live() {
+        use distill_tools::implementations::distill::task::types::{
+            SubagentEvent, SubagentOutstandingReply,
+        };
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let home = tempfile::tempdir().unwrap();
+                let _home = distill_test_support::EnvGuard::set("X100_HOME", home.path());
+                let project = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(project.path().join(".100x")).unwrap();
+                std::fs::write(
+                    project.path().join(".100x/STATE.md"),
+                    "Stage: build\nNext: test\n",
+                )
+                .unwrap();
+                let mut actor = super::support::plain_actor().await;
+                actor
+                    .execution_mode
+                    .store(distill_tool_types::ExecutionMode::X100);
+                actor.tool_context.cwd =
+                    distill_paths::AbsPathBuf::new(std::path::PathBuf::from(project.path()))
+                        .unwrap();
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                tokio::task::spawn_local(async move {
+                    while let Some(event) = rx.recv().await {
+                        if let SubagentEvent::Outstanding(request) = event {
+                            let _ = request.respond_to.send(SubagentOutstandingReply {
+                                live_ids: Vec::new(),
+                                background_live: false,
+                                session_background_live: true,
+                                subagent_usage_not_applied: false,
+                            });
+                        }
+                    }
+                });
+                actor.tool_context.subagent_event_tx = Some(tx);
+                actor.jev_ledger.borrow_mut().ultracode_review =
+                    crate::session::goal_classifier::turn_review::TurnReviewState::begin(
+                        "prompt-2",
+                        crate::session::goal_classifier::turn_snapshot::TurnSnapshot::NoRepository,
+                    );
+                assert!(actor.x100_run_driver("prompt-2").await.is_none());
             })
             .await;
     }

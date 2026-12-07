@@ -4,7 +4,7 @@
 //! `lib/validate-prose.mjs`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use regex::Regex;
 use serde_json::{Value, json};
@@ -71,6 +71,7 @@ impl Finding {
 struct Repo {
     files: BTreeMap<String, String>,
     dirs: BTreeSet<String>,
+    root: Option<PathBuf>,
 }
 
 impl Repo {
@@ -85,7 +86,10 @@ impl Repo {
     }
 
     fn from_dir(root: &Path) -> Self {
-        let mut repo = Self::default();
+        let mut repo = Self {
+            root: Some(root.to_owned()),
+            ..Self::default()
+        };
         repo.dirs.insert(String::new());
         for folder in ["skills", "docs"] {
             let top = root.join(folder);
@@ -148,6 +152,12 @@ impl Repo {
 
     fn exists(&self, path: &str) -> bool {
         self.files.contains_key(path) || self.dirs.contains(path)
+    }
+
+    fn exists_on_disk(&self, path: &str) -> bool {
+        self.root
+            .as_ref()
+            .is_some_and(|root| root.join(path).exists())
     }
 
     fn is_dir(&self, path: &str) -> bool {
@@ -916,7 +926,11 @@ fn validate_repo(repo: &Repo, check_invocations: bool) -> Result<Vec<Finding>, F
                 }
                 let beside = resolve(dirname(file), target);
                 let here = resolve(&dir, target);
-                if !repo.exists(&beside) && !repo.exists(&here) {
+                if !repo.exists(&beside)
+                    && !repo.exists(&here)
+                    && !repo.exists_on_disk(&beside)
+                    && !repo.exists_on_disk(&here)
+                {
                     add(
                         file,
                         "link-missing",
@@ -1513,6 +1527,18 @@ mod tests {
             &[],
         );
         assert!(rules(&root).contains(&"link-missing".to_owned()));
+    }
+
+    #[test]
+    fn a_link_to_a_file_beside_the_root_resolves_on_disk() {
+        let box_ = tempfile::tempdir().expect("tempdir");
+        let root = repository(
+            &box_,
+            Some(&format!("{GOOD}\nSee [license](../../LICENSE).\n")),
+            None,
+            &[("LICENSE", "MIT\n")],
+        );
+        assert!(!rules(&root).contains(&"link-missing".to_owned()));
     }
 
     #[test]

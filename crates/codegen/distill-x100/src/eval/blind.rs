@@ -580,10 +580,10 @@ pub fn leak_patterns(arms: &[String], allow: &[String], labels: bool) -> Vec<Pat
     };
     let mut base = vec![
         plain("100x", r"(?i)100x"),
-        plain("SKILL.md", r"\bSKILL\.md\b"),
-        plain("STATE.md", r"\bSTATE\.md\b"),
-        plain("bakeoff", r"(?i)\bbake-?off\b"),
-        plain("an arm folder", r"(?i)\barm-[12]\b"),
+        plain("SKILL.md", r"(?-u:\b)SKILL\.md(?-u:\b)"),
+        plain("STATE.md", r"(?-u:\b)STATE\.md(?-u:\b)"),
+        plain("bakeoff", r"(?i)(?-u:\b)bake-?off(?-u:\b)"),
+        plain("an arm folder", r"(?i)(?-u:\b)arm-[12](?-u:\b)"),
     ];
     if labels {
         base.extend(label_patterns());
@@ -607,11 +607,11 @@ pub fn label_patterns() -> Vec<Pattern> {
     vec![
         Pattern {
             word: "unreviewed".to_owned(),
-            pattern: Regex::new(r"(?i)\bunreviewed\b").expect("label"),
+            pattern: Regex::new(r"(?i)(?-u:\b)unreviewed(?-u:\b)").expect("label"),
         },
         Pattern {
             word: "mockup".to_owned(),
-            pattern: Regex::new(r"(?i)\bmock-?ups?\b").expect("label"),
+            pattern: Regex::new(r"(?i)(?-u:\b)mock-?ups?(?-u:\b)").expect("label"),
         },
     ]
 }
@@ -665,18 +665,26 @@ fn take_chars(text: &str, count: usize) -> String {
     text.chars().take(count).collect()
 }
 
-fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool, scan: &mut Scan) {
-    let Ok(entries) = fs::read_dir(current) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.flatten().collect();
+fn walk_scan(
+    folder: &Path,
+    current: &Path,
+    patterns: &[Pattern],
+    product: bool,
+    scan: &mut Scan,
+) -> Result<(), Fail> {
+    let unreadable =
+        |error: std::io::Error| Fail::new(format!("Could not read {}: {error}", current.display()));
+    let entries = fs::read_dir(current).map_err(unreadable)?;
+    let mut entries: Vec<_> = entries
+        .map(|entry| entry.map_err(|error| Fail::new(error.to_string())))
+        .collect::<Result<_, _>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
+        let kind = entry
+            .file_type()
+            .map_err(|error| Fail::new(format!("Could not read {}: {error}", path.display())))?;
         let is_directory = kind.is_dir();
         if product && not_product(&name, is_directory) {
             continue;
@@ -702,12 +710,12 @@ fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool,
             continue;
         }
         if is_directory {
-            walk_scan(folder, &path, patterns, product, scan);
+            walk_scan(folder, &path, patterns, product, scan)?;
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
+        let metadata = entry
+            .metadata()
+            .map_err(|error| Fail::new(format!("Could not read {}: {error}", path.display())))?;
         let size = metadata.len();
         if size > MAX_SCAN_BYTES {
             scan.unscanned.push(Unscanned {
@@ -722,12 +730,9 @@ fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool,
             continue;
         }
         let mut bytes = Vec::new();
-        if fs::File::open(&path)
+        fs::File::open(&path)
             .and_then(|mut file| file.read_to_end(&mut bytes))
-            .is_err()
-        {
-            continue;
-        }
+            .map_err(|error| Fail::new(format!("Could not read {}: {error}", path.display())))?;
         let sniff = &bytes[..bytes.len().min(SNIFF_BYTES)];
         if sniff.contains(&0) {
             scan.binary += 1;
@@ -761,17 +766,18 @@ fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool,
             }
         }
     }
+    Ok(())
 }
 
-pub fn scan_for_leaks(folder: &Path, patterns: &[Pattern], product: bool) -> Scan {
+pub fn scan_for_leaks(folder: &Path, patterns: &[Pattern], product: bool) -> Result<Scan, Fail> {
     let mut scan = Scan {
         scanned: 0,
         binary: 0,
         unscanned: Vec::new(),
         hits: Vec::new(),
     };
-    walk_scan(folder, folder, patterns, product, &mut scan);
-    scan
+    walk_scan(folder, folder, patterns, product, &mut scan)?;
+    Ok(scan)
 }
 
 fn posix_join(a: &str, b: &str) -> String {
@@ -931,6 +937,10 @@ pub struct Captured {
 
 /// The screenshots the pairs carry, through the same DevTools driver as
 /// `100x shots` (the upstream used Playwright).
+fn page_url(path: &Path) -> String {
+    crate::gallery::page::file_url(path)
+}
+
 pub fn capture(folder: &Path, out_dir: &Path) -> Result<Captured, Fail> {
     let Some(browser_path) = crate::shots::find_browser() else {
         return Err(Fail::new(format!(
@@ -945,7 +955,7 @@ pub fn capture(folder: &Path, out_dir: &Path) -> Result<Captured, Fail> {
         &crate::shots::LaunchOptions { sound: false },
     )?;
     let entry = folder.join("index.html");
-    let url = format!("file://{}", entry.display());
+    let url = page_url(&entry);
     let mut screens = Vec::new();
     let mut rendered = Vec::new();
     for (name, width, height, density) in
@@ -954,24 +964,18 @@ pub fn capture(folder: &Path, out_dir: &Path) -> Result<Captured, Fail> {
         let mut page = browser.new_page()?;
         page.set_viewport(width, height, density, name == "phone", name == "phone")?;
         page.goto(&url, 30_000)?;
+        crate::shots::checks::settle_animations(&mut page);
+        for text in crate::shots::checks::collect_strings(&mut page) {
+            if !rendered.contains(&text) {
+                rendered.push(text);
+            }
+        }
         let png = page.screenshot(false)?;
         let file = out_dir.join(format!(
             "custom-{width}x{height}-{density:.0}x__initial.png"
         ));
         fs::write(&file, png)?;
         screens.push(file);
-        if rendered.is_empty() {
-            let text = page
-                .evaluate("document.body ? document.body.innerText : ''")
-                .unwrap_or(Value::String(String::new()));
-            if let Some(text) = text.as_str() {
-                rendered = text
-                    .split('\n')
-                    .filter(|line| !line.trim().is_empty())
-                    .map(|line| line.trim().to_owned())
-                    .collect();
-            }
-        }
     }
     Ok(Captured { screens, rendered })
 }
@@ -1248,7 +1252,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
             let mut hits = Vec::new();
             let mut unscanned = Vec::new();
             for made in &sources {
-                let scan = scan_for_leaks(&made.folder, &patterns, false);
+                let scan = scan_for_leaks(&made.folder, &patterns, false)?;
                 hits.extend(scan.hits.into_iter().map(|hit| Hit {
                     file: posix_join(&made.origin, &hit.file),
                     copies: made.copies,
@@ -1353,7 +1357,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
         packs.sort_by_key(|entry| entry.file_name());
         for pack in packs {
             let name = pack.file_name().to_string_lossy().into_owned();
-            let scan = scan_for_leaks(&pack.path(), &patterns, false);
+            let scan = scan_for_leaks(&pack.path(), &patterns, false)?;
             scanned += scan.scanned;
             binary += scan.binary;
             hits.extend(scan.hits.into_iter().map(|hit| Hit {
@@ -1442,6 +1446,69 @@ mod tests {
             true,
         );
         assert!(!allowed.iter().any(|entry| entry.word == "mockup"));
+    }
+
+    #[test]
+    fn the_rendered_text_comes_from_every_viewport() {
+        if crate::shots::find_browser().is_none() {
+            println!("no browser found; skipping the rendered text test");
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let folder = temp.path().join("page");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(
+            folder.join("index.html"),
+            include_str!("fixtures/viewports.html"),
+        )
+        .expect("page");
+        let mut attempt = 0;
+        let captured = loop {
+            attempt += 1;
+            match capture(&folder, &temp.path().join("screens")) {
+                Ok(captured) => break captured,
+                Err(error) if attempt < 3 => {
+                    println!("capture attempt {attempt} failed: {}", error.message);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Err(error) => panic!("capture: {error:?}"),
+            }
+        };
+        for text in ["Common copy", "Phone only", "Wide only"] {
+            assert!(
+                captured.rendered.iter().any(|shown| shown == text),
+                "{text} missing from {:?}",
+                captured.rendered
+            );
+        }
+        assert_eq!(
+            captured
+                .rendered
+                .iter()
+                .filter(|text| text.as_str() == "Common copy")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_page_url_encodes_a_hash_and_a_question_mark() {
+        assert_eq!(
+            page_url(Path::new("/tmp/run#1/index.html")),
+            "file:///tmp/run%231/index.html"
+        );
+        assert_eq!(
+            page_url(Path::new("/tmp/run?1/index.html")),
+            "file:///tmp/run%3F1/index.html"
+        );
+    }
+
+    #[test]
+    fn a_leak_word_beside_a_non_ascii_letter_is_still_a_whole_word() {
+        let patterns = leak_patterns(&["skill-off".to_owned()], &[], true);
+        assert!(patterns.iter().any(|entry| entry.matches("éSKILL.md")));
+        assert!(patterns.iter().any(|entry| entry.matches("这是mockup页面")));
+        assert!(patterns.iter().any(|entry| entry.matches("éunreviewed")));
     }
 
     #[test]
@@ -1549,6 +1616,39 @@ mod tests {
         assert!(source.message.contains("--source is sdk, app, self"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_or_folder_stops_the_scan() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("NOTES");
+        fs::write(&file, "hidden").expect("write");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let Err(error) = scan_for_leaks(temp.path(), &[], false) else {
+            panic!("an unreadable file must stop the scan");
+        };
+        assert!(
+            error.message.contains("Could not read"),
+            "{}",
+            error.message
+        );
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        let folder = temp.path().join("inner");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let Err(error) = scan_for_leaks(temp.path(), &[], false) else {
+            panic!("an unreadable folder must stop the scan");
+        };
+        assert!(
+            error.message.contains("Could not read"),
+            "{}",
+            error.message
+        );
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
     #[test]
     fn the_scan_reads_what_a_file_holds() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -1559,7 +1659,7 @@ mod tests {
         )
         .expect("png");
         let patterns = leak_patterns(&["skill-off".to_owned(), "skill-on".to_owned()], &[], true);
-        let scan = scan_for_leaks(temp.path(), &patterns, false);
+        let scan = scan_for_leaks(temp.path(), &patterns, false).expect("scan");
         assert_eq!(
             scan.hits.len(),
             1,
@@ -1587,7 +1687,7 @@ mod tests {
         copy_product(&from, &to).expect("copy");
         let kept = fs::symlink_metadata(to.join("secret")).expect("link metadata");
         assert!(kept.file_type().is_symlink(), "the link must stay a link");
-        let scan = scan_for_leaks(&to, &[], false);
+        let scan = scan_for_leaks(&to, &[], false).expect("scan");
         assert_eq!(scan.unscanned.len(), 1);
         assert_eq!(scan.unscanned[0].file, "secret");
     }

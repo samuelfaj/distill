@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Viewport copy</title>
+<style>
+  .only-wide { display: none; }
+  @media (min-width: 1000px) {
+    .only-phone { display: none; }
+    .only-wide { display: block; }
+  }
+</style>
+<body>
+  <p>Common copy</p>
+  <p class="only-phone">Phone only</p>
+  <p class="only-wide">Wide only</p>
+</body>

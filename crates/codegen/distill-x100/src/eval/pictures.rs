@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::Fail;
+use crate::gallery::page::file_url;
 
 use super::blind::{ORDERS, load_config, paths, read_json};
 use super::tally::{ScoreOptions, bakeoff_report, score_bakeoff};
@@ -48,10 +49,6 @@ fn array(value: Option<&Value>) -> &[Value] {
 
 fn string(value: Option<&Value>) -> String {
     value.and_then(Value::as_str).unwrap_or("").to_owned()
-}
-
-fn file_url(path: &Path) -> String {
-    format!("file://{}", path.display())
 }
 
 fn jpeg(png: &[u8], quality: u8) -> Result<Vec<u8>, Fail> {

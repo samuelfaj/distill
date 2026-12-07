@@ -19,7 +19,7 @@ use super::blind::{
 };
 use super::receipt::{receipt_state, sha256_hex};
 use super::stats::{median, sign_test, wilson};
-use super::words::{are, duration, plural, shell_path};
+use super::words::{are, duration, plural, shell_path, to_fixed};
 
 /// "Ahead" needs at least 6 decisive pairs and an exact two-sided sign test
 /// under 0.05.
@@ -130,10 +130,10 @@ fn read_verdict(dir: &Path, id: &str, order: &str) -> Verdict {
                     missing: true,
                     invalid: Some(format!(
                         "winner is {}, it must be \"A\", \"B\" or \"tie\"",
-                        serde_json::to_string(
-                            &verdict.get("winner").cloned().unwrap_or(Value::Null)
+                        verdict.get("winner").map_or_else(
+                            || "undefined".to_owned(),
+                            |value| serde_json::to_string(value).unwrap_or_default()
                         )
-                        .unwrap_or_default()
                     )),
                     winner: String::new(),
                     why: String::new(),
@@ -863,29 +863,25 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         ));
     }
 
-    let labelled: Vec<(String, String)> = if labels_on {
-        Vec::new()
-    } else {
-        array(key.get("items"))
+    let mut labelled: Vec<(String, String)> = Vec::new();
+    if !labels_on {
+        for item in array(key.get("items"))
             .iter()
             .filter(|item| string(item.get("kind")) == "real")
-            .flat_map(|item| {
-                let brief = string(item.get("brief"));
-                let mut found = Vec::new();
-                for arm in &key_arms {
-                    let folder = arm_folder(dir, &key_arms, &brief, arm);
-                    if folder.exists()
-                        && !scan_for_leaks(&folder, &label_patterns(), true)
-                            .hits
-                            .is_empty()
-                    {
-                        found.push((brief.clone(), arm.clone()));
-                    }
+        {
+            let brief = string(item.get("brief"));
+            for arm in &key_arms {
+                let folder = arm_folder(dir, &key_arms, &brief, arm);
+                if folder.exists()
+                    && !scan_for_leaks(&folder, &label_patterns(), true)?
+                        .hits
+                        .is_empty()
+                {
+                    labelled.push((brief.clone(), arm.clone()));
                 }
-                found
-            })
-            .collect()
-    };
+            }
+        }
+    }
     let aside = (!labelled.is_empty()).then(|| set_aside(&labelled, real_items, &pairs, &key_arms));
     let (counted_wins, counted_decisive, counted_p) = match &aside {
         Some(aside) => (
@@ -934,27 +930,7 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
                 are(array(aside.get("briefs")).len())
             )
         });
-        let why = if n < options.min_decisive {
-            if aside.is_some() {
-                format!(
-                    "{} left and {} needed",
-                    plural(n as usize, "decisive pair"),
-                    options.min_decisive
-                )
-            } else {
-                format!(
-                    "{}, {} needed",
-                    plural(n as usize, "decisive pair"),
-                    options.min_decisive
-                )
-            }
-        } else {
-            format!(
-                "p = {counted_p} over {}{}, not under {ALPHA}",
-                if aside.is_some() { "the " } else { "" },
-                plural(n as usize, "decisive pair")
-            )
-        };
+        let why = not_shown_reason(n, options.min_decisive, counted_p, aside.is_some());
         json!({ "word": "not shown", "withheld": false, "reasons": [format!("{kept}{why}")] })
     };
 
@@ -1339,8 +1315,37 @@ fn model_with_settings(model: &Value) -> String {
     }
 }
 
+/// Why a count did not reach "ahead", with the words upstream prints.
+fn not_shown_reason(n: u64, min_decisive: u64, p: f64, aside: bool) -> String {
+    if n < min_decisive {
+        if aside {
+            format!(
+                "{} {} left and {} {} needed",
+                plural(n as usize, "decisive pair"),
+                are(n as usize),
+                min_decisive,
+                are(min_decisive as usize)
+            )
+        } else {
+            format!(
+                "{}, {} {} needed",
+                plural(n as usize, "decisive pair"),
+                min_decisive,
+                are(min_decisive as usize)
+            )
+        }
+    } else {
+        format!(
+            "p = {p} over {}{}{}, not under {ALPHA}",
+            if aside { "the " } else { "" },
+            plural(n as usize, "decisive pair"),
+            if aside { " left" } else { "" }
+        )
+    }
+}
+
 fn pct(value: f64) -> String {
-    format!("{value:.3}")
+    to_fixed(value, 3)
 }
 
 /// The whole `report.md` of a bake-off.
@@ -1700,6 +1705,49 @@ mod tests {
             mtime_ms: None,
         };
         assert_eq!(decide(&item, &first, &second).outcome, "win");
+    }
+
+    #[test]
+    fn a_count_short_of_ahead_says_are_and_left_as_upstream_does() {
+        assert_eq!(
+            not_shown_reason(3, 6, 0.5, false),
+            "3 decisive pairs, 6 are needed"
+        );
+        assert_eq!(
+            not_shown_reason(1, 6, 0.5, false),
+            "1 decisive pair, 6 are needed"
+        );
+        assert_eq!(
+            not_shown_reason(3, 6, 0.5, true),
+            "3 decisive pairs are left and 6 are needed"
+        );
+        assert_eq!(
+            not_shown_reason(6, 6, 0.03125, false),
+            "p = 0.03125 over 6 decisive pairs, not under 0.05"
+        );
+        assert_eq!(
+            not_shown_reason(6, 6, 0.5, true),
+            "p = 0.5 over the 6 decisive pairs left, not under 0.05"
+        );
+    }
+
+    #[test]
+    fn a_verdict_without_a_winner_says_undefined_as_upstream_does() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let folder = temp.path().join("judge").join("pair-01-o1");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(folder.join("verdict.json"), r#"{"why":"nothing"}"#).expect("verdict");
+        let missing = read_verdict(temp.path(), "pair-01", "o1");
+        assert_eq!(
+            missing.invalid.as_deref(),
+            Some("winner is undefined, it must be \"A\", \"B\" or \"tie\"")
+        );
+        fs::write(folder.join("verdict.json"), r#"{"winner":null}"#).expect("verdict");
+        let null = read_verdict(temp.path(), "pair-01", "o1");
+        assert_eq!(
+            null.invalid.as_deref(),
+            Some("winner is null, it must be \"A\", \"B\" or \"tie\"")
+        );
     }
 
     #[test]

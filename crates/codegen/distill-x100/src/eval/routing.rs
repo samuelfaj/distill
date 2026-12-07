@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::Fail;
 
 use super::receipt::sha256_hex;
-use super::words::{plural, wrap};
+use super::words::{plural, to_fixed, wrap};
 
 pub const NONE: &str = "none";
 pub const SETS: [&str; 3] = ["tune", "holdout", "all"];
@@ -567,7 +567,7 @@ pub fn record_holdout_look(global: &Path, result: &Value) -> Result<usize, Fail>
 }
 
 fn show(value: Option<f64>) -> String {
-    value.map_or_else(|| "-".to_owned(), |value| format!("{value:.3}"))
+    value.map_or_else(|| "-".to_owned(), |value| to_fixed(value, 3))
 }
 
 fn near_words(wrong: &Value) -> String {

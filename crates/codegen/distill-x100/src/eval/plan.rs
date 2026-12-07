@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::stats::sign_test;
 use super::tally::{ALPHA, MIN_DECISIVE, ScoreOptions, score_bakeoff};
-use super::words::plural;
+use super::words::{plural, to_fixed};
 
 pub const SHIPPED_RUNS: &[&str] = &[];
 
@@ -212,14 +212,14 @@ fn rates_of(dir: &Path, global: &Path) -> Option<Rates> {
 }
 
 fn millions(tokens: f64) -> String {
-    format!("{:.1}M", tokens / 1e6)
+    format!("{}M", to_fixed(tokens / 1e6, 1))
 }
 
 fn hours(minutes: f64) -> String {
     if minutes < 90.0 {
         format!("{} minutes", minutes.round() as i64)
     } else {
-        format!("{:.1} hours", minutes / 60.0)
+        format!("{} hours", to_fixed(minutes / 60.0, 1))
     }
 }
 
@@ -299,12 +299,12 @@ pub fn plan_text(briefs: u64, dir: Option<&Path>, global: &Path) -> String {
         )
     } else if let Some(need) = need {
         format!(
-            "At that rate {} give about {}. \"Ahead\" then needs {need} of {expected} (p = {:.3}), and {} of {expected} is p = {:.3}.",
+            "At that rate {} give about {}. \"Ahead\" then needs {need} of {expected} (p = {}), and {} of {expected} is p = {}.",
             plural(briefs as usize, "brief"),
             plural(expected as usize, "decisive pair"),
-            sign_test(need, expected - need),
+            to_fixed(sign_test(need, expected - need), 3),
             need - 1,
-            sign_test(need - 1, expected - need + 1)
+            to_fixed(sign_test(need - 1, expected - need + 1), 3)
         )
     } else {
         format!(

@@ -234,10 +234,7 @@ fn rounds_chat(review: &Value) -> Vec<String> {
 }
 
 fn polish_text(root: &Path, global: &Path, run: &Value) -> String {
-    let done = run
-        .get("polishPasses")
-        .and_then(whole_number)
-        .unwrap_or(0);
+    let done = run.get("polishPasses").and_then(whole_number).unwrap_or(0);
     let wanted = if text(run, "mode") == "mockup" {
         None
     } else {

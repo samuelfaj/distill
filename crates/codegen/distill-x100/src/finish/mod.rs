@@ -530,8 +530,10 @@ mod tests {
         let checked = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())
             .expect("checked");
         assert!(
-            checked.errors.iter().any(|error| error
-                .contains("this run has polish passes (polishPasses 3)")),
+            checked
+                .errors
+                .iter()
+                .any(|error| error.contains("this run has polish passes (polishPasses 3)")),
             "{:?}",
             checked.errors
         );
@@ -596,7 +598,10 @@ mod tests {
         let temp = project(r#"{"title":"Glow"}"#);
         fs::write(temp.path().join("index.ts"), "").expect("script");
         fs::write(temp.path().join("server.js"), "").expect("script");
-        assert_eq!(checks::run_cmd_problem(temp.path(), "bun run index.ts"), None);
+        assert_eq!(
+            checks::run_cmd_problem(temp.path(), "bun run index.ts"),
+            None
+        );
         assert_eq!(
             checks::run_cmd_problem(temp.path(), "pnpm run server.js"),
             None

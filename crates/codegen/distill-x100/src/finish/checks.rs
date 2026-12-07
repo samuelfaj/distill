@@ -1187,10 +1187,7 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
         Value::String(root.to_string_lossy().into_owned()),
     );
     let hero_rel = hero_rel(root, run);
-    entry.insert(
-        "heroRel".to_owned(),
-        Value::String(hero_rel),
-    );
+    entry.insert("heroRel".to_owned(), Value::String(hero_rel));
     entry.insert("startedAt".to_owned(), Value::String(started));
     entry.insert(
         "finishedAt".to_owned(),
@@ -1305,7 +1302,11 @@ pub(super) fn hero_rel(root: &Path, run: &Value) -> String {
         .get("hero")
         .and_then(Value::as_str)
         .and_then(|hero| dunce::canonicalize(root.join(hero)).ok())
-        .and_then(|source| source.extension().map(|ext| ext.to_string_lossy().into_owned()))
+        .and_then(|source| {
+            source
+                .extension()
+                .map(|ext| ext.to_string_lossy().into_owned())
+        })
         .unwrap_or_else(|| "png".to_owned());
     format!(".100x/hero.{extension}")
 }

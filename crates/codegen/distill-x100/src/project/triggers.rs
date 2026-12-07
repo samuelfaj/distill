@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-const COUNT: &str = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)";
+const COUNT: &str = r"(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten)";
 
 struct Phrase {
     word: &'static str,
@@ -27,7 +27,7 @@ fn phrases() -> &'static [Phrase] {
                 word: "a length of work",
                 turns: "a clock that uses all the time",
                 pattern: format!(
-                    r"\bfor {COUNT} (?:hours?|days?)\b|\buntil \d{{1,2}}(?::\d{{2}})? ?(?:am|pm)\b|\buse all (?:the )?(?:night|day)\b"
+                    r"\bfor {COUNT} (?:hours?|days?)\b|\buntil [0-9]{{1,2}}(?::[0-9]{{2}})? ?(?:am|pm)\b|\buse all (?:the )?(?:night|day)\b"
                 ),
             },
             Phrase {
@@ -156,5 +156,11 @@ mod tests {
     fn the_same_words_on_one_line_are_reported_once() {
         let hits = trigger_hits("3 versions and 3 versions");
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn digits_in_a_number_phrase_are_ascii_only() {
+        assert!(trigger_hits("until ٦am").is_empty());
+        assert!(trigger_hits("٦ versions").is_empty());
     }
 }

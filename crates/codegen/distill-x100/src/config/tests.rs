@@ -713,6 +713,47 @@ fn a_planted_helper_key_does_not_trap_unrelated_writes_and_can_be_removed() {
 }
 
 #[test]
+fn helper_only_is_a_string_or_null_so_a_number_cannot_drop_the_lock() {
+    let sandbox = Box::new();
+    let (code, _, err) = sandbox.run(&["config", "set", "helper.only", "5", "--global"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("must be string or null"), "{err}");
+    assert!(!sandbox.global_file().exists());
+    assert_eq!(
+        sandbox
+            .run(&["config", "set", "helper.only", "null", "--global"])
+            .0,
+        0
+    );
+}
+
+#[test]
+fn non_whole_settings_print_the_way_node_prints_them() {
+    let sandbox = Box::new();
+    sandbox.run(&["config", "set", "polish.passes", "1.5", "--local"]);
+    sandbox.run(&["config", "set", "review.rounds", "2.5", "--local"]);
+    sandbox.run(&["config", "set", "budget.tokens", "1500.5", "--local"]);
+    sandbox.run(&["config", "set", "morning.windowHours", "1.5", "--local"]);
+    let out = sandbox.run(&["config"]).1;
+    assert!(out.contains("Polish. 1.5 passes after the build."), "{out}");
+    assert!(out.contains("Up to 2.5 rounds before it ships."), "{out}");
+    assert!(
+        out.contains("A run stops starting helpers at 1,500.5 tokens."),
+        "{out}"
+    );
+    assert!(
+        out.contains("The last 1.5 hours of finished runs."),
+        "{out}"
+    );
+}
+
+#[test]
+fn judge_calls_adds_the_fractional_passes_and_rounds() {
+    let effective = serde_json::json!({"polish": {"passes": 1.5}, "review": {"rounds": 2.5}});
+    assert_eq!(format!("{}", super::judge_calls(&effective)), "4");
+}
+
+#[test]
 fn a_config_file_that_is_not_an_object_is_refused_naming_the_file() {
     for shape in ["\"x\"", "5", "null", "[]", "true"] {
         let sandbox = Box::new();

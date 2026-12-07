@@ -605,6 +605,41 @@ fn an_invalid_byte_does_not_hide_valid_helper_rows() {
 }
 
 #[test]
+fn one_bad_byte_does_not_hide_the_open_round_or_a_loop_judge() {
+    let temp = project();
+    solo_project(&temp);
+    fs::create_dir_all(temp.path().join(".100x/review")).expect("review");
+    let round = findings_text().replacen(
+        "Seat: a staff engineer who is paged when this breaks and did not write it\n",
+        "",
+        1,
+    );
+    let mut bytes = round.into_bytes();
+    bytes.push(0xff);
+    fs::write(temp.path().join(".100x/review/findings.md"), bytes).expect("findings");
+    fs::create_dir_all(temp.path().join(".100x/loops/pass-1")).expect("loop");
+    let judge = loop_text().replace(
+        "Rechecked: a user on the slowest phone found no clipped button at 320px\n",
+        "",
+    );
+    let mut bytes = judge.into_bytes();
+    bytes.push(0xff);
+    fs::write(temp.path().join(".100x/loops/pass-1/judge.md"), bytes).expect("judge");
+    let problems = solo_problems(temp.path(), &json!({"mode":"solo"}));
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("the open round, findings.md has no \"Seat:\" line")),
+        "{problems:?}"
+    );
+    assert!(
+        problems.iter().any(|problem| problem
+            .starts_with("solo. loop pass-1, judge.md has no findings and no \"Rechecked:\"")),
+        "{problems:?}"
+    );
+}
+
+#[test]
 fn a_solo_round_that_lost_a_broken_suspicion_fails() {
     let temp = project();
     solo_project(&temp);

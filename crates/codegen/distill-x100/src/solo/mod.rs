@@ -778,7 +778,9 @@ fn loop_findings_file(root: &Path, name: &str) -> PathBuf {
 }
 
 fn read(file: &Path) -> Option<String> {
-    fs::read_to_string(file).ok()
+    fs::read(file)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn needed_challenges(root: &Path, run: &Value) -> Vec<&'static str> {

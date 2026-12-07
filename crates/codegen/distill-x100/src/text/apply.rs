@@ -11,73 +11,12 @@ use super::check::{CheckOptions, check_rewrite, format_check};
 use super::report::counted;
 use super::strings_cmd::{STRING_FILES, strings_format};
 use super::structured::apply_structured;
+use super::{Encoding, read_text};
 use crate::text::js_number;
 use crate::{CmdResult, Ctx, Fail, args};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Encoding {
-    Utf8,
-    Utf16Le,
-    Utf16Be,
-}
-
 fn usage(message: impl Into<String>) -> Fail {
     Fail::code(2, message)
-}
-
-fn read_text(path: &str) -> Result<(String, Encoding), Fail> {
-    let name = if path == "-" { "stdin" } else { path };
-    if path != "-" && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
-        return Err(usage(format!(
-            "{name} is a folder. Name one file, or use \"100x text begin {name}\" and \"100x text finish\" to check every file in it"
-        )));
-    }
-    let bytes = if path == "-" {
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes).map_err(Fail::from)?;
-        bytes
-    } else {
-        std::fs::read(path).map_err(Fail::from)?
-    };
-    let order = match bytes.first() {
-        Some(0xff) if bytes.get(1) == Some(&0xfe) => Some(Encoding::Utf16Le),
-        Some(0xfe) if bytes.get(1) == Some(&0xff) => Some(Encoding::Utf16Be),
-        _ => None,
-    };
-    if let Some(encoding) = order {
-        let mut units = Vec::with_capacity(bytes.len() / 2);
-        let body = &bytes[2..];
-        if body.len() % 2 != 0 {
-            return Err(usage(format!(
-                "{name} starts like UTF-16 text but is not valid UTF-16. Convert it first, for example: iconv -f UTF-16 -t UTF-8 {name}"
-            )));
-        }
-        for pair in body.chunks(2) {
-            let value = if encoding == Encoding::Utf16Be {
-                u16::from_be_bytes([pair[0], pair[1]])
-            } else {
-                u16::from_le_bytes([pair[0], pair[1]])
-            };
-            units.push(value);
-        }
-        return String::from_utf16(&units)
-            .map(|text| (text, encoding))
-            .map_err(|_| {
-                usage(format!(
-                    "{name} starts like UTF-16 text but is not valid UTF-16. Convert it first, for example: iconv -f UTF-16 -t UTF-8 {name}"
-                ))
-            });
-    }
-    if bytes.contains(&0) {
-        return Err(usage(format!(
-            "{name} looks like a binary file: it contains NUL bytes. Convert UTF-16 text without a byte order mark to UTF-8 first"
-        )));
-    }
-    String::from_utf8(bytes).map(|text| (text, Encoding::Utf8)).map_err(|_| {
-        usage(format!(
-            "{name} is not valid UTF-8, and a rewrite would corrupt it. Convert it first, for example: iconv -f latin1 -t utf-8 {name}"
-        ))
-    })
 }
 
 fn encode_text(text: &str, encoding: Encoding) -> Vec<u8> {
@@ -117,7 +56,7 @@ fn apply_edits(
             .captures(key)
             .and_then(|caps| caps.get(1))
             .and_then(|digits| digits.as_str().parse::<usize>().ok())
-            .map(|line| line.saturating_sub(1));
+            .and_then(|line| line.checked_sub(1));
         let Some(index) =
             index.filter(|index| *index < lines.len() && !lines[*index].trim().is_empty())
         else {
@@ -249,7 +188,8 @@ pub(crate) fn run_apply(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ("write", false),
         ("force", false),
     ];
-    let parsed = args::parse(argv, OPTIONS, true)?;
+    let parsed = super::parse_command("apply", argv, OPTIONS)?;
+    super::check_stdin_twice("apply", &parsed.positionals)?;
     if parsed.positionals.len() != 2 {
         return Err(usage("apply needs <file> <edits.json>"));
     }
@@ -355,6 +295,13 @@ mod tests {
             encode_text("Hi", Encoding::Utf16Be),
             vec![0xfe, 0xff, 0, b'H', 0, b'i']
         );
+    }
+
+    #[test]
+    fn line_zero_is_not_the_first_line() {
+        let edits = vec![("line 0".to_owned(), "x".to_owned())];
+        let error = apply_edits("one\ntwo\n", "lines", &edits, None).unwrap_err();
+        assert_eq!(error, "No string at key \"line 0\"");
     }
 
     #[test]

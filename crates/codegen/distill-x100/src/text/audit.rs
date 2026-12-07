@@ -999,7 +999,8 @@ pub(crate) fn run_audit(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         return Ok(0);
     }
     const OPTIONS: &[args::Opt] = &[("format", true), ("column", true), ("json", false)];
-    let parsed = args::parse(argv, OPTIONS, true)?;
+    let parsed = super::parse_command("audit", argv, OPTIONS)?;
+    super::check_stdin_twice("audit", &parsed.positionals)?;
     if parsed.positionals.len() != 1 {
         return Err(Fail::code(2, "audit needs one file"));
     }

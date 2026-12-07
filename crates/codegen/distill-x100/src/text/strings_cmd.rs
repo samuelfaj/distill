@@ -148,7 +148,8 @@ pub(crate) fn run_strings(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ("limit", true),
         ("out", true),
     ];
-    let parsed = args::parse(argv, OPTIONS, true)?;
+    let parsed = super::parse_command("strings", argv, OPTIONS)?;
+    super::check_stdin_twice("strings", &parsed.positionals)?;
     if parsed.positionals.len() != 1 {
         return Err(Fail::code(2, "strings needs one file"));
     }

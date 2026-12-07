@@ -258,7 +258,7 @@ fn scan_comments(source: &str) -> (String, Vec<String>) {
     (String::from_utf8_lossy(&masked).into_owned(), comments)
 }
 
-fn escaped(text: &str, pattern: &str) -> String {
+fn escaped(text: &str, pattern: &str, escapes: &[(char, &str)]) -> String {
     let re = Regex::new(pattern).unwrap();
     let mut units: Vec<u16> = Vec::new();
     let mut cursor = 0usize;
@@ -271,7 +271,7 @@ fn escaped(text: &str, pattern: &str) -> String {
             }
         } else if let Some(ch) = caps.get(2) {
             let value = ch.as_str().chars().next().unwrap();
-            if let Some((_, decoded)) = PROPERTY_ESCAPES.iter().find(|(key, _)| *key == value) {
+            if let Some((_, decoded)) = escapes.iter().find(|(key, _)| *key == value) {
                 units.extend(decoded.encode_utf16());
             } else {
                 let mut buffer = [0u16; 2];
@@ -284,8 +284,16 @@ fn escaped(text: &str, pattern: &str) -> String {
     String::from_utf16_lossy(&units)
 }
 
+const STRINGS_ESCAPES: &[(char, &str)] = &[
+    ('n', "\n"),
+    ('t', "\t"),
+    ('r', "\r"),
+    ('"', "\""),
+    ('\\', "\\"),
+];
+
 fn decode_strings(text: &str) -> String {
-    escaped(text, r"\\[uU]([0-9a-fA-F]{4})|\\(.)")
+    escaped(text, r"\\[uU]([0-9a-fA-F]{4})|\\(.)", STRINGS_ESCAPES)
 }
 
 fn encode_strings(value: &str) -> String {
@@ -455,6 +463,13 @@ pub(crate) fn apply_structured(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strings_files_do_not_decode_a_form_feed_escape() {
+        assert_eq!(decode_strings("a\\fb"), "afb");
+        assert_eq!(decode_strings("a\\\"b"), "a\"b");
+        assert_eq!(decode_strings("a\\\\b"), "a\\b");
+    }
 
     #[test]
     fn json_entries_carry_keys_and_values() {

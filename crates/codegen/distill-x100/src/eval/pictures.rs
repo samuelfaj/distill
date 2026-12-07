@@ -94,7 +94,9 @@ fn outcome(pair: Option<&Value>) -> String {
     };
     match string(pair.get("outcome")).as_str() {
         "win" => format!("{} won in both orders", string(pair.get("winner"))),
-        "flip" => "a flip: each order picked the page in its own A place, counted as a tie".to_owned(),
+        "flip" => {
+            "a flip: each order picked the page in its own A place, counted as a tie".to_owned()
+        }
         _ => "a tie".to_owned(),
     }
 }
@@ -107,9 +109,13 @@ pub fn build_pictures(
 ) -> Result<Pictures, Fail> {
     let where_ = paths(dir);
     let config = load_config(dir)?;
-    let result = score_bakeoff(dir, global, ScoreOptions {
-        min_decisive: super::tally::MIN_DECISIVE,
-    })?;
+    let result = score_bakeoff(
+        dir,
+        global,
+        ScoreOptions {
+            min_decisive: super::tally::MIN_DECISIVE,
+        },
+    )?;
     let missing_count = array(result.get("missing")).len();
     let voided_count = array(result.get("voided")).len();
     if missing_count > 0 || voided_count > 0 {
@@ -157,7 +163,12 @@ pub fn build_pictures(
         }
     }
     if !missing.is_empty() {
-        let shown = missing.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+        let shown = missing
+            .iter()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
         let more = if missing.len() > 2 { ", ..." } else { "" };
         return Err(Fail::new(format!(
             "The pairs were built without screenshots ({shown}{more}), so there is nothing to put in a picture. Build them without --no-capture."
@@ -171,10 +182,7 @@ pub fn build_pictures(
     };
 
     fs::create_dir_all(out)?;
-    let work = std::env::temp_dir().join(format!(
-        "bakeoff-pictures-{}",
-        std::process::id()
-    ));
+    let work = std::env::temp_dir().join(format!("bakeoff-pictures-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work)?;
     let mut written: Vec<(String, String, usize)> = Vec::new();
@@ -229,16 +237,15 @@ pub fn build_pictures(
                 )));
             }
             fs::write(out.join(format!("{brief_id}.jpg")), &chosen)?;
-            written.push((
-                brief_id.clone(),
-                format!("{brief_id}.jpg"),
-                chosen.len(),
-            ));
+            written.push((brief_id.clone(), format!("{brief_id}.jpg"), chosen.len()));
             progress(&format!(
                 "  picture {} of {}: {}, {} KB",
                 written.len(),
                 real.len(),
-                written.last().map(|entry| entry.0.clone()).unwrap_or_default(),
+                written
+                    .last()
+                    .map(|entry| entry.0.clone())
+                    .unwrap_or_default(),
                 (chosen.len() as f64 / 1024.0).round() as i64
             ));
         }

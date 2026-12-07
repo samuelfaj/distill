@@ -61,7 +61,10 @@ pub fn bakeoff_screen(result: &Value, options: ScreenOptions<'_>) -> String {
     } else {
         lines.push("No pair has both its verdicts yet.".to_owned());
     }
-    let missing: Vec<String> = array(result.get("missing")).iter().map(|item| string(Some(item))).collect();
+    let missing: Vec<String> = array(result.get("missing"))
+        .iter()
+        .map(|item| string(Some(item)))
+        .collect();
     if !missing.is_empty() {
         let more = if missing.len() > 3 {
             format!(", and {}", plural(missing.len() - 3, "more folder"))

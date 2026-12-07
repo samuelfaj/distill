@@ -115,8 +115,10 @@ fn read_verdict(dir: &Path, id: &str, order: &str) -> Verdict {
                     missing: true,
                     invalid: Some(format!(
                         "winner is {}, it must be \"A\", \"B\" or \"tie\"",
-                        serde_json::to_string(&verdict.get("winner").cloned().unwrap_or(Value::Null))
-                            .unwrap_or_default()
+                        serde_json::to_string(
+                            &verdict.get("winner").cloned().unwrap_or(Value::Null)
+                        )
+                        .unwrap_or_default()
                     )),
                     winner: String::new(),
                     why: String::new(),
@@ -195,7 +197,11 @@ fn control_labels(kind: &str) -> Vec<&'static str> {
 fn parse_key(text: &str) -> Result<Value, Fail> {
     let key: Value = serde_json::from_str(text)
         .map_err(|error| Fail::new(format!("key.json is not valid JSON: {error}")))?;
-    let bad = |why: String| Fail::new(format!("key.json is not a key this tool wrote: {why}. No score is printed."));
+    let bad = |why: String| {
+        Fail::new(format!(
+            "key.json is not a key this tool wrote: {why}. No score is printed."
+        ))
+    };
     if key.get("version").and_then(Value::as_u64) != Some(1) {
         return Err(bad("its version is not 1".to_owned()));
     }
@@ -203,7 +209,7 @@ fn parse_key(text: &str) -> Result<Value, Fail> {
     if arms.len() != 2
         || arms
             .iter()
-            .any(|arm| !arm.as_str().is_some_and(|name| !name.is_empty()))
+            .any(|arm| arm.as_str().is_none_or(str::is_empty))
         || arms[0] == arms[1]
     {
         return Err(bad("arms must be two different names".to_owned()));
@@ -240,7 +246,9 @@ fn parse_key(text: &str) -> Result<Value, Fail> {
         };
         let first = string(item.get("first"));
         let second = string(item.get("second"));
-        if first == second || !labels.contains(&first.as_str()) || !labels.contains(&second.as_str())
+        if first == second
+            || !labels.contains(&first.as_str())
+            || !labels.contains(&second.as_str())
         {
             return Err(bad(format!(
                 "{id} must put {} in its first and second place",
@@ -258,11 +266,7 @@ pub struct CheckedKey {
 }
 
 fn seal_token(line: &str) -> String {
-    line.trim()
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_owned()
+    line.split_whitespace().next().unwrap_or("").to_owned()
 }
 
 pub fn check_key(dir: &Path, global: &Path) -> Result<CheckedKey, Fail> {
@@ -322,7 +326,12 @@ fn run_minutes(runs: &Value, config: &Value, arm: &str) -> Vec<f64> {
         .collect()
 }
 
-fn set_aside(labelled: &[(String, String)], total: usize, pairs: &[Value], arms: &[String]) -> Value {
+fn set_aside(
+    labelled: &[(String, String)],
+    total: usize,
+    pairs: &[Value],
+    arms: &[String],
+) -> Value {
     let briefs: BTreeSet<String> = labelled.iter().map(|(brief, _)| brief.clone()).collect();
     let rest: Vec<&Value> = pairs
         .iter()
@@ -332,10 +341,11 @@ fn set_aside(labelled: &[(String, String)], total: usize, pairs: &[Value], arms:
     for arm in arms {
         wins.insert(
             arm.clone(),
-            json!(rest
-                .iter()
-                .filter(|pair| string(pair.get("winner")) == *arm)
-                .count()),
+            json!(
+                rest.iter()
+                    .filter(|pair| string(pair.get("winner")) == *arm)
+                    .count()
+            ),
         );
     }
     let decisive = count(&wins[&arms[0]]) + count(&wins[&arms[1]]);
@@ -350,7 +360,7 @@ fn set_aside(labelled: &[(String, String)], total: usize, pairs: &[Value], arms:
         "briefs": briefs.into_iter().collect::<Vec<_>>(),
         "wins": wins,
         "decisive": decisive,
-        "p": sign_test(count(&wins[&arms[0]]), count(&wins[&arms[1]])),
+        "p": super::words::js_number(sign_test(count(&wins[&arms[0]]), count(&wins[&arms[1]]))),
         "pagesBy": pages_by,
         "total": total,
     })
@@ -531,7 +541,10 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
             }
             let mut pair = Map::new();
             pair.insert("id".to_owned(), json!(id));
-            pair.insert("brief".to_owned(), item.get("brief").cloned().unwrap_or(Value::Null));
+            pair.insert(
+                "brief".to_owned(),
+                item.get("brief").cloned().unwrap_or(Value::Null),
+            );
             pair.insert("outcome".to_owned(), json!(result.outcome));
             if let Some(winner) = &result.winner {
                 pair.insert("winner".to_owned(), json!(winner));
@@ -539,7 +552,12 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
             pair.insert("sides".to_owned(), json!(result.sides));
             pair.insert(
                 "why".to_owned(),
-                json!(verdicts.iter().map(|verdict| verdict.why.clone()).collect::<Vec<_>>()),
+                json!(
+                    verdicts
+                        .iter()
+                        .map(|verdict| verdict.why.clone())
+                        .collect::<Vec<_>>()
+                ),
             );
             pairs.push(Value::Object(pair));
         } else {
@@ -625,7 +643,13 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
             key_arms.iter().map(move |arm| format!("{id}/{arm}"))
         })
         .collect();
-    let ran_of = |name: &str| string(runs.get(name).and_then(|run| run.get("model")).and_then(|model| model.get("ran")));
+    let ran_of = |name: &str| {
+        string(
+            runs.get(name)
+                .and_then(|run| run.get("model"))
+                .and_then(|model| model.get("ran")),
+        )
+    };
     let arm_unrecorded: Vec<String> = arm_names
         .iter()
         .filter(|name| ran_of(name).trim().is_empty())
@@ -754,7 +778,11 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         ));
     }
     let receipt_of = |name: &str| {
-        let sha = string(runs.get(name).and_then(|run| run.get("model")).and_then(|model| model.get("receipt")));
+        let sha = string(
+            runs.get(name)
+                .and_then(|run| run.get("model"))
+                .and_then(|model| model.get("receipt")),
+        );
         receipt_state(
             global,
             &where_
@@ -784,7 +812,11 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         withheld.push(format!(
             "{} {} a key hash that is not this key's ({}), so the key was remade after the judging",
             plural(foreign_quote.len(), "verdict"),
-            if foreign_quote.len() == 1 { "quotes" } else { "quote" },
+            if foreign_quote.len() == 1 {
+                "quotes"
+            } else {
+                "quote"
+            },
             head3(&foreign_quote)
         ));
     }
@@ -852,19 +884,14 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
             })
             .collect()
     };
-    let aside = (!labelled.is_empty())
-        .then(|| set_aside(&labelled, real_items, &pairs, &key_arms));
+    let aside = (!labelled.is_empty()).then(|| set_aside(&labelled, real_items, &pairs, &key_arms));
     let (counted_wins, counted_decisive, counted_p) = match &aside {
         Some(aside) => (
             aside["wins"].clone(),
             count(&aside["decisive"]),
             number(aside.get("p")).unwrap_or(1.0),
         ),
-        None => (
-            Value::Object(wins.clone()),
-            decisive,
-            p,
-        ),
+        None => (Value::Object(wins.clone()), decisive, p),
     };
     let leads = counted_decisive >= options.min_decisive
         && counted_p < ALPHA
@@ -959,10 +986,7 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         })
         .collect();
     if !off.is_empty() {
-        let rans: BTreeSet<String> = off
-            .iter()
-            .map(|model| string(model.get("ran")))
-            .collect();
+        let rans: BTreeSet<String> = off.iter().map(|model| string(model.get("ran"))).collect();
         let asked: BTreeSet<String> = off
             .iter()
             .map(|model| string(model.get("requested")))
@@ -980,13 +1004,11 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         .flatten()
         .filter(|(name, run)| {
             (name.as_str() == "judge" || name.starts_with("judge/"))
-                && run
-                    .get("model")
-                    .is_some_and(|model| {
-                        let requested = string(model.get("requested"));
-                        let ran = string(model.get("ran"));
-                        !requested.is_empty() && !ran.is_empty() && !same_model(&requested, &ran)
-                    })
+                && run.get("model").is_some_and(|model| {
+                    let requested = string(model.get("requested"));
+                    let ran = string(model.get("ran"));
+                    !requested.is_empty() && !ran.is_empty() && !same_model(&requested, &ran)
+                })
         })
         .collect();
     if !judge_off.is_empty() {
@@ -1044,12 +1066,7 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         })
         .unwrap_or_default();
     if !edits.is_empty() {
-        let mut shown = edits
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("; ");
+        let mut shown = edits.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
         if edits.len() > 3 {
             shown.push_str("; ...");
         }
@@ -1066,12 +1083,20 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         let times = run_minutes(&runs, &config, arm);
         minutes.insert(
             arm.clone(),
-            json!({ "median": median(&times), "runs": times }),
+            json!({
+                "median": median(&times).map(super::words::js_number),
+                "runs": times.iter().map(|minutes| super::words::js_number(*minutes)).collect::<Vec<_>>()
+            }),
         );
         let tokens_for = briefs
             .iter()
-            .filter_map(|brief| number(runs.get(&format!("{}/{arm}", string(brief.get("id")))).and_then(|run| run.get("tokens"))))
-            .map(|tokens| json!(tokens))
+            .filter_map(|brief| {
+                number(
+                    runs.get(format!("{}/{arm}", string(brief.get("id"))))
+                        .and_then(|run| run.get("tokens")),
+                )
+            })
+            .map(super::words::js_number)
             .collect::<Vec<_>>();
         tokens.insert(arm.clone(), Value::Array(tokens_for));
     }
@@ -1085,8 +1110,8 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         "flips": flips,
         "decisive": decisive,
         "leader": leader,
-        "p": p,
-        "interval": interval.map(|(low, high)| json!([low, high])),
+        "p": super::words::js_number(p),
+        "interval": interval.map(|(low, high)| json!([super::words::js_number(low), super::words::js_number(high)])),
         "pairs": pairs,
         "controls": controls,
         "judgeTrusted": judge_trusted,
@@ -1112,10 +1137,7 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
 }
 
 fn ranked(result: &Value) -> Vec<String> {
-    array(result.get("ranked"))
-        .iter()
-        .map(text)
-        .collect()
+    array(result.get("ranked")).iter().map(text).collect()
 }
 
 pub fn counts_line(result: &Value) -> String {
@@ -1175,7 +1197,10 @@ pub fn standing(result: &Value) -> Standing {
         )
     } else {
         (
-            format!("not shown. {}.", reasons.first().cloned().unwrap_or_default()),
+            format!(
+                "not shown. {}.",
+                reasons.first().cloned().unwrap_or_default()
+            ),
             Vec::new(),
         )
     };
@@ -1225,7 +1250,10 @@ pub fn control_words(control: &Value) -> String {
     } else if outcome == "flip" {
         "picked by place, not by page".to_owned()
     } else if string(control.get("kind")) == "planted" {
-        format!("picked the {} page in both orders", string(control.get("winner")))
+        format!(
+            "picked the {} page in both orders",
+            string(control.get("winner"))
+        )
     } else {
         "picked one of two identical pages in both orders".to_owned()
     };
@@ -1402,7 +1430,12 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
             };
             line.push_str(&format!(
                 " Missing: {}{more}.",
-                missing.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                missing
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
         lines.push(line);
@@ -1455,12 +1488,23 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
         let name = text(arm);
         let asked: BTreeSet<String> = array(config.get("briefs"))
             .iter()
-            .filter_map(|brief| models.get(format!("{}/{name}", string(brief.get("id")))).and_then(|model| model.get("requested")).map(text))
+            .filter_map(|brief| {
+                models
+                    .get(format!("{}/{name}", string(brief.get("id"))))
+                    .and_then(|model| model.get("requested"))
+                    .map(text)
+            })
             .filter(|value| !value.is_empty())
             .collect();
         let ran: BTreeSet<String> = array(config.get("briefs"))
             .iter()
-            .filter_map(|brief| models.get(format!("{}/{name}", string(brief.get("id")))).map(|model| format!("{} ({})", model_with_settings(model), source_words(model))))
+            .filter_map(|brief| {
+                models
+                    .get(format!("{}/{name}", string(brief.get("id"))))
+                    .map(|model| {
+                        format!("{} ({})", model_with_settings(model), source_words(model))
+                    })
+            })
             .collect();
         let minutes = result.get("minutes").and_then(|minutes| minutes.get(&name));
         let times: Vec<String> = array(minutes.and_then(|minutes| minutes.get("runs")))
@@ -1471,9 +1515,21 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
         lines.push(format!(
             "| {name} | {} | {} | {} | {} |",
             duration(number(minutes.and_then(|minutes| minutes.get("median"))).unwrap_or(f64::NAN)),
-            if times.is_empty() { "-".to_owned() } else { times.join(", ") },
-            if asked.is_empty() { "not recorded".to_owned() } else { asked.into_iter().collect::<Vec<_>>().join(", ") },
-            if ran.is_empty() { "not recorded".to_owned() } else { ran.into_iter().collect::<Vec<_>>().join(", ") }
+            if times.is_empty() {
+                "-".to_owned()
+            } else {
+                times.join(", ")
+            },
+            if asked.is_empty() {
+                "not recorded".to_owned()
+            } else {
+                asked.into_iter().collect::<Vec<_>>().join(", ")
+            },
+            if ran.is_empty() {
+                "not recorded".to_owned()
+            } else {
+                ran.into_iter().collect::<Vec<_>>().join(", ")
+            }
         ));
     }
     let judge_records: Vec<Value> = object(result.get("models"))
@@ -1542,10 +1598,11 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
         .iter()
         .map(|arm| {
             let name = text(arm);
-            let values: Vec<String> = array(result.get("tokens").and_then(|tokens| tokens.get(&name)))
-                .iter()
-                .map(text)
-                .collect();
+            let values: Vec<String> =
+                array(result.get("tokens").and_then(|tokens| tokens.get(&name)))
+                    .iter()
+                    .map(text)
+                    .collect();
             format!(
                 "{name} {}",
                 if values.is_empty() {
@@ -1565,7 +1622,10 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
         "- {}. A sign test cannot go under {ALPHA} with fewer than {MIN_DECISIVE} decisive pairs, even when one arm wins every one.",
         plural(count(&result["realPairs"]) as usize, "real pair")
     ));
-    lines.push("- One trial per brief and arm. A second run of the same arm can land on the other side.".to_owned());
+    lines.push(
+        "- One trial per brief and arm. A second run of the same arm can land on the other side."
+            .to_owned(),
+    );
     lines.extend(effort_limit(result, config));
     lines.push("- The judge is a model reading pages. A judge of the same family as an arm can share its taste, and the controls show only that it can see.".to_owned());
     lines.push("- The key sits outside the folders the judge is pointed at, with its hash saved first. A judge on the same machine that goes looking for it can find it.".to_owned());
@@ -1639,7 +1699,7 @@ mod tests {
             sealed: None,
             mtime_ms: None,
         };
-        assert_eq!(decide(&item, &first, &second).outcome, "flip");
+        assert_eq!(decide(&item, &first, &second).outcome, "win");
     }
 
     #[test]

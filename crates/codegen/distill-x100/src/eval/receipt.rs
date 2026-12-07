@@ -80,10 +80,10 @@ fn pairs_selection(params: &[Value]) -> Selection {
         if !matches!(folded.as_str(), "context" | "contextwindow") {
             continue;
         }
-        if let Some(value) = param.get("value").and_then(text_of) {
-            if !windows.contains(&value) {
-                windows.push(value);
-            }
+        if let Some(value) = param.get("value").and_then(text_of)
+            && !windows.contains(&value)
+        {
+            windows.push(value);
         }
         if !param.get("value").is_none_or(Value::is_null)
             && !matches!(param.get("value"), Some(Value::String(_)))
@@ -145,7 +145,10 @@ pub fn receipt_params(receipt: &Value) -> BTreeMap<String, Value> {
     {
         for param in list {
             if let Some(id) = param.get("id").and_then(Value::as_str) {
-                params.insert(id.to_owned(), param.get("value").cloned().unwrap_or(Value::Null));
+                params.insert(
+                    id.to_owned(),
+                    param.get("value").cloned().unwrap_or(Value::Null),
+                );
             }
         }
     }
@@ -170,18 +173,9 @@ pub fn read_receipt(global: &Path, file: &Path) -> Result<(Value, String), Fail>
         )));
     }
     let text = fs::read_to_string(file)?;
-    let receipt: Value = serde_json::from_str(&text).map_err(|error| {
-        Fail::new(format!(
-            "{} is not valid JSON: {error}",
-            file.display()
-        ))
-    })?;
-    let bad = |why: &str| {
-        Fail::new(format!(
-            "{} is not a receipt: {why}.",
-            file.display()
-        ))
-    };
+    let receipt: Value = serde_json::from_str(&text)
+        .map_err(|error| Fail::new(format!("{} is not valid JSON: {error}", file.display())))?;
+    let bad = |why: &str| Fail::new(format!("{} is not a receipt: {why}.", file.display()));
     if receipt.get("version").and_then(Value::as_u64) != Some(1) {
         return Err(bad("its version is not 1"));
     }

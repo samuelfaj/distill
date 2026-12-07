@@ -19,10 +19,8 @@ pub const ORDERS: [&str; 2] = ["o1", "o2"];
 pub const MODEL_SOURCES: [&str; 3] = ["sdk", "app", "self"];
 pub const DEFAULT_ARMS: [&str; 2] = ["skill-off", "skill-on"];
 pub const SEALED_LENGTH: usize = 16;
-pub const VIEWPORTS: [(&str, u32, u32, f64); 2] = [
-    ("phone", 390, 844, 2.0),
-    ("desktop", 1280, 800, 1.0),
-];
+pub const VIEWPORTS: [(&str, u32, u32, f64); 2] =
+    [("phone", 390, 844, 2.0), ("desktop", 1280, 800, 1.0)];
 
 const SKIP_DIRS: [&str; 4] = [".git", ".100x", "node_modules", ".DS_Store"];
 const SKIP_FILES: [&str; 5] = ["RUN.md", "STATE.md", "TASK.md", "MOCKUP.md", ".DS_Store"];
@@ -108,9 +106,7 @@ pub struct Rng {
 
 impl Rng {
     pub fn new(seed: u64) -> Self {
-        Self {
-            state: seed as u32,
-        }
+        Self { state: seed as u32 }
     }
 
     pub fn next(&mut self) -> f64 {
@@ -133,10 +129,7 @@ fn shuffle<T: Clone>(list: &[T], next: &mut Rng) -> Vec<T> {
 
 pub fn arm_folder(dir: &Path, arms: &[String], brief: &str, arm: &str) -> PathBuf {
     let at = arms.iter().position(|name| name == arm).unwrap_or(0);
-    paths(dir)
-        .arms
-        .join(brief)
-        .join(format!("arm-{}", at + 1))
+    paths(dir).arms.join(brief).join(format!("arm-{}", at + 1))
 }
 
 fn task_text(brief: &str, folder: &Path, minutes: u64) -> String {
@@ -150,7 +143,7 @@ fn task_text(brief: &str, folder: &Path, minutes: u64) -> String {
 
 pub struct InitOptions<'a> {
     pub briefs: &'a [Value],
-    pub arms: [String; 2],
+    pub arms: Vec<String>,
     pub seed: Option<u64>,
     pub notes: &'a [(String, String)],
     pub minutes: u64,
@@ -171,8 +164,8 @@ pub struct Init {
 
 fn valid_id(id: &str) -> bool {
     id.chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
@@ -187,11 +180,7 @@ fn method_text(global: &Path, pin: &Pinned) -> String {
     )
 }
 
-pub fn init_bakeoff(
-    dir: &Path,
-    global: &Path,
-    options: InitOptions<'_>,
-) -> Result<Init, Fail> {
+pub fn init_bakeoff(dir: &Path, global: &Path, options: InitOptions<'_>) -> Result<Init, Fail> {
     let briefs = options.briefs;
     if briefs.is_empty() {
         return Err(Fail::new(
@@ -215,7 +204,7 @@ pub fn init_bakeoff(
         }
     }
     let arms = options.arms;
-    if arms[0] == arms[1] || !valid_id(&arms[0]) || !valid_id(&arms[1]) {
+    if arms.len() != 2 || arms[0] == arms[1] || !valid_id(&arms[0]) || !valid_id(&arms[1]) {
         return Err(Fail::new(format!(
             "A bake-off compares exactly two arms, named with lowercase letters, digits and hyphens. Got {}.",
             serde_json::to_string(&arms).unwrap_or_default()
@@ -245,9 +234,9 @@ pub fn init_bakeoff(
             dir.display()
         )));
     }
-    let drawn = options.seed.unwrap_or_else(|| {
-        u64::from(rand::random::<u32>() % (2u32.pow(31) - 1)) + 1
-    });
+    let drawn = options
+        .seed
+        .unwrap_or_else(|| u64::from(rand::random::<u32>() % (2u32.pow(31) - 1)) + 1);
     fs::create_dir_all(&where_.tasks)?;
     let pinned = options.pin.then(|| Pinned {
         hash: crate::embedded::content_hash(),
@@ -359,15 +348,15 @@ pub struct MarkOptions<'a> {
     pub now: DateTime<Utc>,
 }
 
-pub fn mark_run(
-    dir: &Path,
-    global: &Path,
-    options: MarkOptions<'_>,
-) -> Result<Value, Fail> {
+pub fn mark_run(dir: &Path, global: &Path, options: MarkOptions<'_>) -> Result<Value, Fail> {
     let config = load_config(dir)?;
     let where_ = paths(dir);
     let mut valid = vec!["judge".to_owned()];
-    valid.extend(judge_folders(dir).into_iter().map(|folder| format!("judge/{folder}")));
+    valid.extend(
+        judge_folders(dir)
+            .into_iter()
+            .map(|folder| format!("judge/{folder}")),
+    );
     for brief in config
         .get("briefs")
         .and_then(Value::as_array)
@@ -443,17 +432,15 @@ pub fn mark_run(
             )));
         }
         if let Some(finished) = entry.get("finishedAt").and_then(Value::as_str) {
-            return Err(Fail::new(format!(
-                "{key} already stopped at {finished}."
-            )));
+            return Err(Fail::new(format!("{key} already stopped at {finished}.")));
         }
         entry["finishedAt"] = json!(options.now.to_rfc3339_opts(SecondsFormat::Millis, true));
-        if let Some(started) = entry.get("startedAt").and_then(Value::as_str) {
-            if let Ok(started) = DateTime::parse_from_rfc3339(started) {
-                let minutes =
-                    (options.now - started.with_timezone(&Utc)).num_milliseconds() as f64 / 60_000.0;
-                entry["minutes"] = json!((minutes * 100.0).round() / 100.0);
-            }
+        if let Some(started) = entry.get("startedAt").and_then(Value::as_str)
+            && let Ok(started) = DateTime::parse_from_rfc3339(started)
+        {
+            let minutes =
+                (options.now - started.with_timezone(&Utc)).num_milliseconds() as f64 / 60_000.0;
+            entry["minutes"] = crate::eval::words::js_number((minutes * 100.0).round() / 100.0);
         }
     }
     if let Some(receipt_path) = options.receipt {
@@ -499,12 +486,7 @@ pub fn mark_run(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let params = Value::Object(
-            receipt_params(&said)
-                .into_iter()
-                .map(|(id, value)| (id, value))
-                .collect(),
-        );
+        let params = Value::Object(receipt_params(&said).into_iter().collect());
         entry["model"] = json!({
             "requested": requested,
             "ran": ran,
@@ -585,10 +567,7 @@ fn named_pattern(arm: &str) -> Regex {
         .map(regex::escape)
         .collect::<Vec<_>>()
         .join(r"\s*[-_]\s*");
-    Regex::new(&format!(
-        r"(?i)(?:^|[^A-Za-z0-9]){parts}(?:$|[^A-Za-z0-9])"
-    ))
-    .expect("a named arm")
+    Regex::new(&format!(r"(?i)(?:^|[^A-Za-z0-9]){parts}(?:$|[^A-Za-z0-9])")).expect("a named arm")
 }
 
 /// The words a judge must never meet: the skill, its files, the labels the
@@ -802,7 +781,11 @@ fn posix_join(a: &str, b: &str) -> String {
     }
 }
 
-fn group_by_source<T>(items: &[T], line: impl Fn(&T) -> String, copies: impl Fn(&T) -> usize) -> Vec<String> {
+fn group_by_source<T>(
+    items: &[T],
+    line: impl Fn(&T) -> String,
+    copies: impl Fn(&T) -> usize,
+) -> Vec<String> {
     let mut order: Vec<(String, usize)> = Vec::new();
     for item in items {
         let text = line(item);
@@ -947,14 +930,16 @@ pub fn capture(folder: &Path, out_dir: &Path) -> Result<Captured, Fail> {
     let url = format!("file://{}", entry.display());
     let mut screens = Vec::new();
     let mut rendered = Vec::new();
-    for (name, width, height, density) in VIEWPORTS.map(|(name, width, height, density)| {
-        (name, width, height, density)
-    }) {
+    for (name, width, height, density) in
+        VIEWPORTS.map(|(name, width, height, density)| (name, width, height, density))
+    {
         let mut page = browser.new_page()?;
         page.set_viewport(width, height, density, name == "phone", name == "phone")?;
         page.goto(&url, 30_000)?;
         let png = page.screenshot(false)?;
-        let file = out_dir.join(format!("custom-{width}x{height}-{density:.0}x__initial.png"));
+        let file = out_dir.join(format!(
+            "custom-{width}x{height}-{density:.0}x__initial.png"
+        ));
         fs::write(&file, png)?;
         screens.push(file);
         if rendered.is_empty() {
@@ -1023,11 +1008,7 @@ pub struct Build {
     pub blank: Vec<String>,
 }
 
-pub fn build_pairs(
-    dir: &Path,
-    global: &Path,
-    options: BuildOptions<'_>,
-) -> Result<Build, Fail> {
+pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Result<Build, Fail> {
     let where_ = paths(dir);
     let config = load_config(dir)?;
     if where_.key.exists() {
@@ -1059,10 +1040,7 @@ pub fn build_pairs(
             ));
         }
     }
-    let missing: Vec<_> = runs
-        .iter()
-        .filter(|(_, _, page)| !page.exists())
-        .collect();
+    let missing: Vec<_> = runs.iter().filter(|(_, _, page)| !page.exists()).collect();
     if !missing.is_empty() && !options.blank {
         let lines = missing
             .iter()
@@ -1217,10 +1195,7 @@ pub fn build_pairs(
                 return *at;
             }
             let folder = work.join("sources").join(&id);
-            let origin = crate::paths::relative(
-                dir,
-                &arm_folder(dir, &arms, &item.brief, &arm),
-            );
+            let origin = crate::paths::relative(dir, &arm_folder(dir, &arms, &item.brief, &arm));
             copy_product(&arm_folder(dir, &arms, &item.brief, &arm), &folder);
             if !folder.join("index.html").exists() {
                 let _ = fs::write(folder.join("index.html"), BLANK_PAGE);
@@ -1230,7 +1205,9 @@ pub fn build_pairs(
             }
             let brief_rank = briefs
                 .iter()
-                .position(|brief| brief.get("id").and_then(Value::as_str) == Some(item.brief.as_str()))
+                .position(|brief| {
+                    brief.get("id").and_then(Value::as_str) == Some(item.brief.as_str())
+                })
                 .unwrap_or(0) as i64;
             let arm_rank = arms.iter().position(|name| name == &arm).unwrap_or(0);
             sources.push(Source {
@@ -1334,9 +1311,7 @@ pub fn build_pairs(
                     [("A", &item.second), ("B", &item.first)]
                 };
                 for (side, label) in sides {
-                    let from = *picked
-                        .get(&(id.clone(), label.clone()))
-                        .unwrap_or(&0);
+                    let from = *picked.get(&(id.clone(), label.clone())).unwrap_or(&0);
                     copy_product(&sources[from].folder, &pack.join(side));
                     for (screen_index, png) in sources[from].screens.iter().enumerate() {
                         let screens = pack.join(side).join("screens");
@@ -1349,7 +1324,10 @@ pub fn build_pairs(
                         fs::copy(png, screens.join(name))?;
                     }
                 }
-                fs::write(pack.join("ask.md"), ask_text(&brief, &sealed, options.capture))?;
+                fs::write(
+                    pack.join("ask.md"),
+                    ask_text(&brief, &sealed, options.capture),
+                )?;
             }
         }
         let mut hits = Vec::new();
@@ -1392,7 +1370,10 @@ pub fn build_pairs(
         let key_secret = crate::seal::signing_key(global, true)?.unwrap_or_default();
         fs::write(
             &where_.seal,
-            format!("{hash}  key.json\n{}  signature\n", crate::seal::sign(hash.as_bytes(), &key_secret)),
+            format!(
+                "{hash}  key.json\n{}  signature\n",
+                crate::seal::sign(hash.as_bytes(), &key_secret)
+            ),
         )?;
         Ok(Build {
             pairs: numbered.len(),
@@ -1431,21 +1412,147 @@ mod tests {
     #[test]
     fn an_arm_name_is_matched_when_it_is_a_whole_word() {
         let patterns = leak_patterns(&["skill-off".to_owned(), "skill-on".to_owned()], &[], true);
-        assert!(patterns.iter().any(|entry| entry.matches("built by the skill-on arm")));
-        assert!(!patterns.iter().any(|entry| entry.matches("switch the skill on or off")));
+        assert!(
+            patterns
+                .iter()
+                .any(|entry| entry.matches("built by the skill-on arm"))
+        );
+        assert!(
+            !patterns
+                .iter()
+                .any(|entry| entry.matches("switch the skill on or off"))
+        );
         assert!(patterns.iter().any(|entry| entry.matches("a MOCKUP page")));
-        let allowed = leak_patterns(&["skill-off".to_owned(), "skill-on".to_owned()], &["mockup".to_owned()], true);
+        let allowed = leak_patterns(
+            &["skill-off".to_owned(), "skill-on".to_owned()],
+            &["mockup".to_owned()],
+            true,
+        );
         assert!(!allowed.iter().any(|entry| entry.word == "mockup"));
+    }
+
+    #[test]
+    fn mark_run_takes_times_from_the_clock_and_refuses_a_second_start_or_an_unknown_key() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let dir = temp.path().join("run");
+        let briefs = [json!({ "id": "b-1", "title": "B", "text": "Make a clock." })];
+        init_bakeoff(
+            &dir,
+            &global,
+            InitOptions {
+                briefs: &briefs,
+                arms: vec!["skill-off".to_owned(), "skill-on".to_owned()],
+                seed: Some(1),
+                notes: &[],
+                minutes: 20,
+                pin: false,
+            },
+        )
+        .expect("init");
+        let t0 = DateTime::parse_from_rfc3339("2026-11-20T10:00:00Z")
+            .expect("time")
+            .with_timezone(&Utc);
+        let at = |minutes: i64| t0 + chrono::Duration::minutes(minutes);
+        let start = mark_run(
+            &dir,
+            &global,
+            MarkOptions {
+                key: Some("b-1/skill-on"),
+                action: Some("start"),
+                model: Some("muse-wonder-1.0-xhigh"),
+                ran: Some("composer-2.5-fast"),
+                source: Some("app"),
+                tokens: Some(1005),
+                receipt: None,
+                now: t0,
+            },
+        )
+        .expect("start");
+        assert_eq!(start["key"], "b-1/skill-on");
+        let stop = mark_run(
+            &dir,
+            &global,
+            MarkOptions {
+                key: Some("b-1/skill-on"),
+                action: Some("stop"),
+                model: None,
+                ran: None,
+                source: None,
+                tokens: None,
+                receipt: None,
+                now: at(10),
+            },
+        )
+        .expect("stop");
+        assert_eq!(stop["minutes"], 10);
+        let again = mark_run(
+            &dir,
+            &global,
+            MarkOptions {
+                key: Some("b-1/skill-on"),
+                action: Some("start"),
+                model: None,
+                ran: None,
+                source: None,
+                tokens: None,
+                receipt: None,
+                now: at(11),
+            },
+        )
+        .expect_err("second start");
+        assert!(again.message.contains("was already started at"));
+        let unknown = mark_run(
+            &dir,
+            &global,
+            MarkOptions {
+                key: Some("b-9/skill-on"),
+                action: Some("start"),
+                model: None,
+                ran: None,
+                source: None,
+                tokens: None,
+                receipt: None,
+                now: t0,
+            },
+        )
+        .expect_err("unknown");
+        assert!(unknown.message.contains("is not a run in this bake-off"));
+        let source = mark_run(
+            &dir,
+            &global,
+            MarkOptions {
+                key: Some("b-1/skill-off"),
+                action: Some("stop"),
+                model: None,
+                ran: None,
+                source: Some("the-cloud"),
+                tokens: None,
+                receipt: None,
+                now: t0,
+            },
+        )
+        .expect_err("source");
+        assert!(source.message.contains("--source is sdk, app, self"));
     }
 
     #[test]
     fn the_scan_reads_what_a_file_holds() {
         let temp = tempfile::tempdir().expect("tempdir");
         std::fs::write(temp.path().join("NOTES"), "written by the skill-on arm\n").expect("write");
-        std::fs::write(temp.path().join("shot.png"), [0x89, 0x50, 0x4e, 0x47, 0, 49, 48, 48, 120, 0]).expect("png");
+        std::fs::write(
+            temp.path().join("shot.png"),
+            [0x89, 0x50, 0x4e, 0x47, 0, 49, 48, 48, 120, 0],
+        )
+        .expect("png");
         let patterns = leak_patterns(&["skill-off".to_owned(), "skill-on".to_owned()], &[], true);
         let scan = scan_for_leaks(temp.path(), &patterns, false);
-        assert_eq!(scan.hits.len(), 1, "{:?}", scan.hits.iter().map(|hit| &hit.text).collect::<Vec<_>>());
+        assert_eq!(
+            scan.hits.len(),
+            1,
+            "{:?}",
+            scan.hits.iter().map(|hit| &hit.text).collect::<Vec<_>>()
+        );
         assert_eq!(scan.hits[0].line, 1);
         assert_eq!(scan.binary, 1);
     }

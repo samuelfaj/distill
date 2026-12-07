@@ -70,7 +70,10 @@ pub fn sign_test(wins: u64, losses: u64) -> f64 {
     if n == 0 {
         return 1.0;
     }
-    assert!(n <= 1000, "the sign test here is exact up to 1000 decisive pairs");
+    assert!(
+        n <= 1000,
+        "the sign test here is exact up to 1000 decisive pairs"
+    );
     let mut tail = Big(vec![0]);
     let mut term = Big::one();
     for k in 0..=wins.min(losses) {
@@ -94,7 +97,11 @@ pub fn wilson(k: u64, n: u64) -> Option<(f64, f64)> {
     let center = (share + (z * z) / (2.0 * n as f64)) / denominator;
     let half = (z * ((share * (1.0 - share)) / n as f64 + (z * z) / (4.0 * (n * n) as f64)).sqrt())
         / denominator;
-    let low = if k == 0 { 0.0 } else { (center - half).max(0.0) };
+    let low = if k == 0 {
+        0.0
+    } else {
+        (center - half).max(0.0)
+    };
     let high = if k == n {
         1.0
     } else {

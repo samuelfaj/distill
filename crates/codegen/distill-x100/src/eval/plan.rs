@@ -107,9 +107,15 @@ pub fn reach_line(result: &Value) -> Option<String> {
 /// Status is asked in every state a folder can be in. When the score cannot be
 /// worked out, status says nothing here.
 pub fn reach_of(dir: &Path, global: &Path) -> Option<String> {
-    score_bakeoff(dir, global, ScoreOptions { min_decisive: MIN_DECISIVE })
-        .ok()
-        .and_then(|result| reach_line(&result))
+    score_bakeoff(
+        dir,
+        global,
+        ScoreOptions {
+            min_decisive: MIN_DECISIVE,
+        },
+    )
+    .ok()
+    .and_then(|result| reach_line(&result))
 }
 
 struct Rates {
@@ -145,9 +151,13 @@ fn sum(entries: &[&Value], field: &str) -> f64 {
 fn rates_of(dir: &Path, global: &Path) -> Option<Rates> {
     let text = std::fs::read_to_string(dir.join("runs.json")).ok()?;
     let runs: Value = serde_json::from_str(&text).ok()?;
-    let result = score_bakeoff(dir, global, ScoreOptions {
-        min_decisive: MIN_DECISIVE,
-    })
+    let result = score_bakeoff(
+        dir,
+        global,
+        ScoreOptions {
+            min_decisive: MIN_DECISIVE,
+        },
+    )
     .ok()?;
     let pairs = runs.as_object()?;
     let arms: Vec<&Value> = pairs
@@ -183,7 +193,10 @@ fn rates_of(dir: &Path, global: &Path) -> Option<Rates> {
         .map(|found| found.as_str().to_owned());
     let decisive = value_u64(&result, "decisive");
     Some(Rates {
-        label: date.map_or_else(|| "an earlier run".to_owned(), |date| format!("the run of {date}")),
+        label: date.map_or_else(
+            || "an earlier run".to_owned(),
+            |date| format!("the run of {date}"),
+        ),
         briefs,
         arm_tokens: sum(&arms, "tokens") / briefs as f64,
         arm_minutes: sum(&arms, "minutes") / briefs as f64,
@@ -251,7 +264,11 @@ pub fn plan_text(briefs: u64, dir: Option<&Path>, global: &Path) -> String {
     let cost = format!(
         "{}{} used {} tokens for the arms of {} and {} for its {}. At those rates this run is about {} tokens and {} of helper time.",
         cap(&rates.label),
-        if dir.is_some() { "" } else { ", the largest on record," },
+        if dir.is_some() {
+            ""
+        } else {
+            ", the largest on record,"
+        },
         millions(rates.arm_total),
         plural(rates.briefs as usize, "brief"),
         millions(rates.judge_total),
@@ -271,7 +288,9 @@ pub fn plan_text(briefs: u64, dir: Option<&Path>, global: &Path) -> String {
             String::new()
         }
     );
-    let need = (expected >= MIN_DECISIVE).then(|| wins_needed(expected)).flatten();
+    let need = (expected >= MIN_DECISIVE)
+        .then(|| wins_needed(expected))
+        .flatten();
     let power = if expected < MIN_DECISIVE {
         format!(
             "At that rate {} give about {}, under the {MIN_DECISIVE} the word needs, so the run would end \"not shown\".",
@@ -310,12 +329,7 @@ pub fn plan_text(briefs: u64, dir: Option<&Path>, global: &Path) -> String {
             )
         })
         .collect();
-    let mut parts = vec![
-        head,
-        cost,
-        share,
-        power,
-    ];
+    let mut parts = vec![head, cost, share, power];
     parts.extend(beside);
     parts.push(
         "`100x eval bakeoff status` says when \"ahead\" can no longer be reached, and that is the time to stop judging.".to_owned(),

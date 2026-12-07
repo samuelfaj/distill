@@ -246,7 +246,10 @@ pub struct Staged {
 }
 
 fn pretty(value: &Value) -> String {
-    format!("{}\n", serde_json::to_string_pretty(value).unwrap_or_default())
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    )
 }
 
 /// Writes what a model needs to answer and nothing it could answer from.
@@ -275,7 +278,10 @@ pub fn stage(
             })
         })
         .collect();
-    fs::write(out_dir.join("prompts.json"), pretty(&Value::Array(messages)))?;
+    fs::write(
+        out_dir.join("prompts.json"),
+        pretty(&Value::Array(messages)),
+    )?;
     fs::write(
         out_dir.join("skills.json"),
         pretty(&Value::Array(list.clone())),
@@ -315,8 +321,8 @@ fn class_value(class: &Class) -> Value {
         "tp": class.tp,
         "fp": class.fp,
         "fn": class.fn_,
-        "precision": ratio(class.tp, class.tp + class.fp),
-        "recall": ratio(class.tp, class.tp + class.fn_),
+        "precision": ratio(class.tp, class.tp + class.fp).map(super::words::js_number),
+        "recall": ratio(class.tp, class.tp + class.fn_).map(super::words::js_number),
     })
 }
 
@@ -415,7 +421,7 @@ pub fn score_routing(
         "set": set,
         "prompts": prompts.len(),
         "correct": correct,
-        "accuracy": ratio(correct, prompts.len() as u64),
+        "accuracy": ratio(correct, prompts.len() as u64).map(super::words::js_number),
         "unanswered": unanswered,
         "descriptions": description_hash(&list),
         "classes": classes,
@@ -496,7 +502,9 @@ pub fn replay_run(bundle: &Value, where_: &str) -> Result<Value, Fail> {
     {
         let good = prompt.get("id").is_some_and(Value::is_string)
             && prompt.get("text").is_some_and(Value::is_string)
-            && prompt.get("expect").is_some_and(|value| value.is_null() || value.is_string());
+            && prompt
+                .get("expect")
+                .is_some_and(|value| value.is_null() || value.is_string());
         if !good {
             return Err(Fail::new(format!(
                 "{where_} holds a message without an id, a text or an expected skill: {}.",
@@ -576,7 +584,10 @@ pub fn routing_report(result: &Value, look: Option<usize>, all: bool) -> String 
     let set = shown(result.get("set").unwrap_or(&Value::Null));
     let correct = result.get("correct").and_then(Value::as_u64).unwrap_or(0);
     let prompts = result.get("prompts").and_then(Value::as_u64).unwrap_or(0);
-    let unanswered = result.get("unanswered").and_then(Value::as_u64).unwrap_or(0);
+    let unanswered = result
+        .get("unanswered")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let mut lines = vec![format!(
         "Routing, {set} set. {correct} of {prompts} right, accuracy {}{}. Descriptions {} (a hash of the descriptions scored).",
         show(result.get("accuracy").and_then(Value::as_f64)),
@@ -670,7 +681,7 @@ pub fn routing_report(result: &Value, look: Option<usize>, all: bool) -> String 
                 wrong
                     .get("answered")
                     .filter(|value| !value.is_null())
-                    .map(|value| shown(value))
+                    .map(shown)
                     .unwrap_or_else(|| "nothing".to_owned()),
                 near_words(wrong)
             ));
@@ -728,9 +739,7 @@ mod tests {
     fn every_embedded_skill_has_a_description_and_a_name_that_is_the_folder() {
         let skills = installed_skills();
         assert!(skills.iter().any(|skill| skill.name == "100x"));
-        assert!(skills
-            .iter()
-            .all(|skill| !skill.description.is_empty()));
+        assert!(skills.iter().all(|skill| !skill.description.is_empty()));
     }
 
     #[test]

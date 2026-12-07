@@ -5,6 +5,17 @@
 
 use std::path::Path;
 
+use serde_json::{Value, json};
+
+/// A number as JavaScript writes it in JSON: a whole number has no decimal part.
+pub fn js_number(value: f64) -> Value {
+    if value.fract() == 0.0 && value.abs() < 9e15 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    }
+}
+
 /// `1 run`, `2 runs`.
 pub fn plural(count: usize, one: &str) -> String {
     plural_many(count, one, &format!("{one}s"))

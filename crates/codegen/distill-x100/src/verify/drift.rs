@@ -50,6 +50,7 @@ fn scripts_of(root: &Path, command: &str) -> Vec<String> {
             || name.starts_with('-')
             || name.contains(['$', '*', '?', '<', '>', '|', ';', '&'])
             || Path::new(name).is_absolute()
+            || Path::new(name).has_root()
             || name.split('/').any(|part| part == "..")
         {
             continue;

@@ -506,7 +506,10 @@ pub fn red_proof(
     command: Option<&str>,
 ) -> Result<RedBy, String> {
     let named = named.filter(|name| {
-        !name.is_empty() && !Path::new(name).is_absolute() && !name.split('/').any(|p| p == "..")
+        !name.is_empty()
+            && !Path::new(name).is_absolute()
+            && !Path::new(name).has_root()
+            && !name.split('/').any(|p| p == "..")
     });
     let file = match named {
         Some(name) => root.join(name),
@@ -653,10 +656,11 @@ fn check_row(root: &Path, row: &Row) -> Vec<String> {
             names.join(", ")
         ));
     }
-    if covers
-        .iter()
-        .any(|entry| Path::new(entry).is_absolute() || entry.split('/').any(|part| part == ".."))
-    {
+    if covers.iter().any(|entry| {
+        Path::new(entry).is_absolute()
+            || Path::new(entry).has_root()
+            || entry.split('/').any(|part| part == "..")
+    }) {
         errors.push("covers must stay inside the project".to_owned());
     }
     errors

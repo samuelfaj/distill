@@ -168,7 +168,8 @@ pub fn load_plan(global: &Path, id: Option<&str>) -> Result<Value, Fail> {
     };
     let plan = name
         .as_deref()
-        .and_then(|name| read_json(&plan_file(global, name)));
+        .and_then(|name| read_json(&plan_file(global, name)))
+        .filter(truthy);
     let Some(plan) = plan else {
         return Err(Fail::new(
             "No night is planned. Start one with `100x night start --until 07:00 --brief \"...\" --brief \"...\"`.",
@@ -1238,6 +1239,23 @@ mod tests {
                 .message
                 .contains("No night is planned")
         );
+    }
+
+    #[test]
+    fn a_falsy_plan_file_reads_as_no_plan() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        fs::create_dir_all(night_dir(&global)).expect("night dir");
+        fs::write(current_file(&global), "night-1").expect("current");
+        for shape in ["null", "false", "0", "\"\""] {
+            fs::write(plan_file(&global, "night-1"), shape).expect("plan");
+            let error = night_status(&global, None, at(22)).expect_err(shape);
+            assert!(
+                error.message.contains("No night is planned"),
+                "{shape}: {}",
+                error.message
+            );
+        }
     }
 
     #[test]

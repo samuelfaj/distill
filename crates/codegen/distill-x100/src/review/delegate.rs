@@ -4,8 +4,8 @@
 use regex::Regex;
 use serde_json::Value;
 
-use crate::{Fail, config};
 use crate::config::helper;
+use crate::{Fail, config};
 
 fn text(value: &Value) -> Option<String> {
     let raw = match value {
@@ -436,15 +436,10 @@ mod tests {
         let provider = json!("cursor");
         let provider = Some(&provider);
         assert!(
-            check_command(
-                "agent --model \"\" --context 1m",
-                provider,
-                "review",
-                None
-            )
-            .expect_err("max")
-            .message
-            .contains("MAX mode")
+            check_command("agent --model \"\" --context 1m", provider, "review", None)
+                .expect_err("max")
+                .message
+                .contains("MAX mode")
         );
     }
 

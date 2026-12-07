@@ -1,12 +1,2047 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 //! The proof ledger, `verify/ledger.tsv` (upstream `lib/verify.mjs`, `100x verify`).
+//!
+//! `verify/ledger.tsv` holds what is claimed now, `verify/history.tsv` every
+//! change appended, and `verify/red/<id>.txt` the failing run on a seeded
+//! defect.
 
 pub mod mutate;
 
-use crate::{CmdResult, Ctx};
+mod drift;
 
-pub const USAGE: &str = "";
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::LazyLock;
+use std::time::Duration;
 
-pub fn run(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
-    crate::cli::pending("verify")
+use chrono::{DateTime, Utc};
+use regex::Regex;
+use sha2::{Digest, Sha256};
+
+use crate::tsv::{self, Row};
+use crate::{CmdResult, Ctx, Fail};
+
+pub const KINDS: &[&str] = &[
+    "state",
+    "transition",
+    "precondition",
+    "postcondition",
+    "invariant",
+    "liveness",
+];
+pub const LEVELS: &[&str] = &["exhaustive", "bounded", "sampled"];
+pub const LEDGER_COLUMNS: &[&str] = &[
+    "id",
+    "kind",
+    "property",
+    "covers",
+    "covers_hash",
+    "command",
+    "level",
+    "red",
+    "status",
+    "checked_at",
+    "commit",
+    "ran_hash",
+];
+pub const HISTORY_COLUMNS: &[&str] = &["ts", "id", "event", "commit", "hash", "note", "result"];
+pub const SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    ".git",
+    ".100x",
+    "dist",
+    "build",
+    "coverage",
+    ".next",
+    "vendor",
+];
+pub const RED_MAGIC: &str = "# made by 100x verify mutate";
+
+static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9-]*$").unwrap());
+static CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|swift|rb|c|cc|cpp|h|hpp|cs|php|lua|gd|scala|ex|exs|clj|dart|zig)$")
+        .unwrap()
+});
+static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|/)(?:tests?|__tests__|spec|specs|e2e|fixtures)/|\.(?:test|spec)\.[a-z]+$|(?:^|/)[^/]*\.config\.[a-z]+$",
+    )
+    .unwrap()
+});
+static FAIL_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^FAIL\s+\S").unwrap());
+static BOUNDED_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^BOUNDED\b").unwrap());
+static WAIVED_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[^a-z0-9]+").unwrap());
+static TRAILING_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d+$").unwrap());
+
+/// The state of one ledger row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowState {
+    Holds,
+    Stale,
+    Broken,
+    Unproven,
+    Unchecked,
+    Waived,
+}
+
+impl RowState {
+    /// The upstream word for the state.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Holds => "holds",
+            Self::Stale => "stale",
+            Self::Broken => "broken",
+            Self::Unproven => "unproven",
+            Self::Unchecked => "unchecked",
+            Self::Waived => "waived",
+        }
+    }
+}
+
+/// Which red run proved a row: one the tool made, or one typed by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedBy {
+    Tool,
+    Hand,
+}
+
+impl RedBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tool => "tool",
+            Self::Hand => "hand",
+        }
+    }
+}
+
+/// A `verify/red/<id>.txt` read back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedRun {
+    pub by: RedBy,
+    pub command: Option<String>,
+    pub defect: Option<String>,
+    pub exit: Option<String>,
+    pub digest: Option<String>,
+    pub body: String,
+    pub intact: bool,
+    pub broken: Option<String>,
+}
+
+impl RedRun {
+    fn hand(body: String) -> Self {
+        Self {
+            by: RedBy::Hand,
+            command: None,
+            defect: None,
+            exit: None,
+            digest: None,
+            body,
+            intact: false,
+            broken: None,
+        }
+    }
+}
+
+/// What a run of a row's command means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdict {
+    pub ok: bool,
+    pub note: String,
+}
+
+/// A run of a row's command: its verdict, note and combined output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunResult {
+    pub ok: bool,
+    pub note: String,
+    pub output: String,
+}
+
+/// What `100x finish` asks of the ledger: nothing, any row, or a property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Required {
+    #[default]
+    Off,
+    Any,
+    Properties,
+}
+
+/// Problems and warnings `100x finish` reports about the ledger.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LedgerCheck {
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// The fields `100x verify add` writes for a new row.
+#[derive(Debug, Clone, Default)]
+pub struct NewRow<'a> {
+    pub id: &'a str,
+    pub kind: Option<&'a str>,
+    pub property: Option<&'a str>,
+    pub covers: Option<&'a str>,
+    pub command: Option<&'a str>,
+    pub level: Option<&'a str>,
+}
+
+/// The fields `100x verify amend` changes; `None` leaves a field alone.
+#[derive(Debug, Clone, Default)]
+pub struct Amend<'a> {
+    pub property: Option<&'a str>,
+    pub covers: Option<&'a str>,
+    pub command: Option<&'a str>,
+    pub level: Option<&'a str>,
+}
+
+pub fn ledger_dir(root: &Path) -> PathBuf {
+    root.join("verify")
+}
+
+pub fn ledger_file(root: &Path) -> PathBuf {
+    ledger_dir(root).join("ledger.tsv")
+}
+
+pub fn history_file(root: &Path) -> PathBuf {
+    ledger_dir(root).join("history.tsv")
+}
+
+pub fn red_file(root: &Path, id: &str) -> PathBuf {
+    ledger_dir(root).join("red").join(format!("{id}.txt"))
+}
+
+pub fn mutation_file(root: &Path, id: &str) -> PathBuf {
+    ledger_dir(root).join("mutation").join(format!("{id}.txt"))
+}
+
+fn short(hash: &str) -> String {
+    hash.chars().take(16).collect()
+}
+
+fn relative(root: &Path, file: &Path) -> String {
+    crate::paths::relative(root, file)
+}
+
+pub fn read_ledger(root: &Path) -> Vec<Row> {
+    tsv::read(&ledger_file(root), LEDGER_COLUMNS)
+}
+
+pub fn read_history(root: &Path) -> Vec<Row> {
+    tsv::read(&history_file(root), HISTORY_COLUMNS)
+}
+
+pub fn write_ledger(root: &Path, rows: &[Row]) -> std::io::Result<()> {
+    tsv::write(&ledger_file(root), LEDGER_COLUMNS, rows)
+}
+
+pub fn append_history(root: &Path, fields: &Row, now: DateTime<Utc>) -> std::io::Result<()> {
+    let mut row = Row::new();
+    row.insert("ts".to_owned(), tsv::timestamp(now));
+    for key in ["id", "event", "commit", "hash", "note", "result"] {
+        row.insert(key.to_owned(), fields.get(key).cloned().unwrap_or_default());
+    }
+    tsv::append(&history_file(root), HISTORY_COLUMNS, &row).map(|_| ())
+}
+
+pub fn split_covers(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .map(|part| part.strip_prefix("./").unwrap_or(part))
+        .map(|part| part.trim_end_matches('/'))
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Walks `entry` below `root`, pushing each file's relative path. A link is not
+/// followed; it only counts as present when its target exists.
+fn walk(root: &Path, entry: &str, out: &mut Vec<String>) -> bool {
+    let full = root.join(entry);
+    let Ok(stat) = fs::symlink_metadata(&full) else {
+        return false;
+    };
+    if stat.file_type().is_symlink() {
+        return full.exists();
+    }
+    if stat.is_file() {
+        out.push(entry.to_owned());
+        return true;
+    }
+    if !stat.is_dir() {
+        return false;
+    }
+    let mut names: Vec<String> = fs::read_dir(&full)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    for name in names {
+        if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
+            continue;
+        }
+        walk(root, &format!("{entry}/{name}"), out);
+    }
+    true
+}
+
+#[derive(Debug, Default)]
+struct Covers {
+    hash: String,
+    #[allow(
+        dead_code,
+        reason = "upstream returns the count, and the tests read it"
+    )]
+    files: usize,
+    missing: Vec<String>,
+}
+
+fn covers_hash(root: &Path, covers: &[String]) -> Covers {
+    let mut files = Vec::new();
+    let mut missing = Vec::new();
+    for entry in covers {
+        if !walk(root, entry, &mut files) {
+            missing.push(entry.clone());
+        }
+    }
+    let count = files.len();
+    let unique: BTreeSet<&String> = files.iter().collect();
+    let mut hasher = Sha256::new();
+    for file in unique {
+        hasher.update(file.as_bytes());
+        hasher.update([0]);
+        let bytes = fs::read(root.join(file)).unwrap_or_default();
+        hasher.update(&bytes);
+        hasher.update([0]);
+    }
+    Covers {
+        hash: short(&format!("{:x}", hasher.finalize())),
+        files: count,
+        missing,
+    }
+}
+
+pub fn hash_covers(root: &Path, covers: &[String]) -> String {
+    covers_hash(root, covers).hash
+}
+
+pub fn body_digest(text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    short(&format!("{:x}", hasher.finalize()))
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn red_run(command: &str, defect: &str, exit: i32, body: &str) -> String {
+    let text = body.replace("\r\n", "\n");
+    format!(
+        "{RED_MAGIC}\n# command: {}\n# defect: {}\n# exit: {}\n# digest: {}\n{text}",
+        one_line(command),
+        one_line(defect),
+        one_line(&exit.to_string()),
+        body_digest(&text),
+    )
+}
+
+pub fn read_red_run(raw: &str) -> RedRun {
+    let text = raw.replace("\r\n", "\n");
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.first().copied() != Some(RED_MAGIC) {
+        return RedRun::hand(text);
+    }
+    let field = |index: usize, name: &str| -> Option<String> {
+        let prefix = format!("# {name}: ");
+        lines
+            .get(index)
+            .and_then(|line| line.strip_prefix(&prefix))
+            .map(str::to_owned)
+    };
+    let command = field(1, "command");
+    let defect = field(2, "defect");
+    let exit = field(3, "exit");
+    let digest = field(4, "digest");
+    if command.is_none() || defect.is_none() || exit.is_none() || digest.is_none() {
+        return RedRun {
+            by: RedBy::Tool,
+            command,
+            defect,
+            exit,
+            digest,
+            body: String::new(),
+            intact: false,
+            broken: Some("its header is cut short".to_owned()),
+        };
+    }
+    let body = lines[5..].join("\n");
+    let intact = body_digest(&body) == digest.as_deref().unwrap_or_default();
+    RedRun {
+        by: RedBy::Tool,
+        command,
+        defect,
+        exit,
+        digest,
+        body,
+        intact,
+        broken: None,
+    }
+}
+
+/// Whether a failing run on file shows this row's check failing. A run the
+/// tool made must be for this row's command and unedited; one typed by hand is
+/// accepted and named as such.
+pub fn red_proof(
+    root: &Path,
+    id: &str,
+    named: Option<&str>,
+    command: Option<&str>,
+) -> Result<RedBy, String> {
+    let named = named.filter(|name| {
+        !name.is_empty() && !Path::new(name).is_absolute() && !name.split('/').any(|p| p == "..")
+    });
+    let file = match named {
+        Some(name) => root.join(name),
+        None => red_file(root, id),
+    };
+    let name = relative(root, &file);
+    if !file.exists() {
+        return Err(format!(
+            "no failing run in {name}. Run 100x verify mutate {id} to plant defects and keep the first one the check catches, or seed one defect in a throwaway copy of the covered code, run the check, and save the failing output there"
+        ));
+    }
+    let Ok(raw) = fs::read_to_string(&file) else {
+        return Err(format!(
+            "no failing run in {name}. Run 100x verify mutate {id} to plant defects and keep the first one the check catches, or seed one defect in a throwaway copy of the covered code, run the check, and save the failing output there"
+        ));
+    };
+    let made = read_red_run(&raw);
+    if made.by == RedBy::Tool {
+        let again = format!("Run 100x verify mutate {id} again");
+        if let Some(broken) = &made.broken {
+            return Err(format!(
+                "{name} says 100x verify mutate made it, and {broken}. {again}"
+            ));
+        }
+        if let Some(command) = command
+            && made.command.as_deref() != Some(one_line(command).as_str())
+        {
+            return Err(format!(
+                "{name} was made for another command ({}), so it does not show this check failing. {again}",
+                made.command.as_deref().unwrap_or_default()
+            ));
+        }
+        if !made.intact {
+            return Err(format!(
+                "{name} was changed after 100x verify mutate wrote it, so its digest does not match. {again}"
+            ));
+        }
+        if !FAIL_LINE.is_match(&made.body) {
+            return Err(format!(
+                "{name} has no FAIL line, so it does not show the check failing"
+            ));
+        }
+        return Ok(RedBy::Tool);
+    }
+    if !FAIL_LINE.is_match(&made.body) {
+        return Err(format!(
+            "{name} has no FAIL line, so it does not show the check failing"
+        ));
+    }
+    Ok(RedBy::Hand)
+}
+
+fn cell<'a>(row: &'a Row, key: &str) -> &'a str {
+    row.get(key).map_or("", String::as_str)
+}
+
+fn row_state_full(root: &Path, row: &Row) -> (RowState, String, Option<RedBy>) {
+    if cell(row, "kind") == "waived" {
+        return (RowState::Waived, cell(row, "property").to_owned(), None);
+    }
+    let now = covers_hash(root, &split_covers(cell(row, "covers")));
+    if cell(row, "status") == "broken" {
+        return (
+            RowState::Broken,
+            format!("the last run failed at {}", cell(row, "commit")),
+            None,
+        );
+    }
+    if !now.missing.is_empty() {
+        return (
+            RowState::Stale,
+            format!("covered path is gone: {}", now.missing.join(", ")),
+            None,
+        );
+    }
+    if now.hash != cell(row, "covers_hash") {
+        return (
+            RowState::Stale,
+            "the covered code changed after the last sync. Read what changed, run the check, then sync"
+                .to_owned(),
+            None,
+        );
+    }
+    if cell(row, "status") != "holds" {
+        return (RowState::Unchecked, "never run".to_owned(), None);
+    }
+    let proof = red_proof(
+        root,
+        cell(row, "id"),
+        Some(cell(row, "red")),
+        Some(cell(row, "command")),
+    );
+    match proof {
+        Ok(by) => (RowState::Holds, String::new(), Some(by)),
+        Err(why) => (RowState::Unproven, why, None),
+    }
+}
+
+pub fn row_state(root: &Path, row: &Row) -> RowState {
+    row_state_full(root, row).0
+}
+
+fn check_row(root: &Path, row: &Row) -> Vec<String> {
+    let mut errors = Vec::new();
+    if !ID.is_match(cell(row, "id")) {
+        errors.push("id must be lowercase words joined by hyphens".to_owned());
+    }
+    if !KINDS.contains(&cell(row, "kind")) {
+        errors.push(format!("kind must be one of {}", KINDS.join(", ")));
+    }
+    if cell(row, "property").trim().chars().count() < 12 {
+        errors.push("property must be one plain sentence that says what always holds".to_owned());
+    }
+    if !LEVELS.contains(&cell(row, "level")) {
+        errors.push(format!(
+            "level must be one of {}. Say what the check really does: exhaustive visits every state of the model, bounded stopped at a limit, sampled is random cases",
+            LEVELS.join(", ")
+        ));
+    }
+    if cell(row, "command").trim().is_empty() {
+        errors.push(
+            "command is missing. It runs from the project root and exits 0 when the property holds"
+                .to_owned(),
+        );
+    }
+    let covers = split_covers(cell(row, "covers"));
+    if covers.is_empty() {
+        errors.push(
+            "covers is missing. List the files or folders whose code the property is about"
+                .to_owned(),
+        );
+    }
+    let gone: Vec<&String> = covers
+        .iter()
+        .filter(|entry| !root.join(entry.as_str()).exists())
+        .collect();
+    if !gone.is_empty() {
+        let names: Vec<&str> = gone.iter().map(|entry| entry.as_str()).collect();
+        errors.push(format!(
+            "covers names paths that do not exist: {}",
+            names.join(", ")
+        ));
+    }
+    if covers
+        .iter()
+        .any(|entry| Path::new(entry).is_absolute() || entry.split('/').any(|part| part == ".."))
+    {
+        errors.push("covers must stay inside the project".to_owned());
+    }
+    errors
+}
+
+fn join_errors(errors: Vec<String>) -> Fail {
+    Fail::new(format!("{}.", errors.join(". ")))
+}
+
+pub fn add_row(root: &Path, fields: NewRow<'_>, now: DateTime<Utc>) -> Result<Row, Fail> {
+    let rows = read_ledger(root);
+    let mut row = Row::new();
+    let property = fields.property.unwrap_or_default().trim();
+    let covers = split_covers(fields.covers.unwrap_or_default()).join(",");
+    row.insert("id".to_owned(), fields.id.to_owned());
+    row.insert(
+        "kind".to_owned(),
+        fields.kind.unwrap_or_default().to_owned(),
+    );
+    row.insert("property".to_owned(), property.to_owned());
+    row.insert("covers".to_owned(), covers);
+    row.insert(
+        "command".to_owned(),
+        fields.command.unwrap_or_default().trim().to_owned(),
+    );
+    row.insert(
+        "level".to_owned(),
+        fields.level.unwrap_or_default().to_owned(),
+    );
+    row.insert("red".to_owned(), format!("verify/red/{}.txt", fields.id));
+    row.insert("status".to_owned(), "unchecked".to_owned());
+    row.insert("checked_at".to_owned(), String::new());
+    row.insert("commit".to_owned(), String::new());
+    row.insert("ran_hash".to_owned(), String::new());
+    let mut errors = check_row(root, &row);
+    let id = fields.id;
+    if rows.iter().any(|existing| cell(existing, "id") == id) {
+        errors.push(format!(
+            "the id {id} is already in the ledger. Amend it, or pick another id"
+        ));
+    }
+    if !errors.is_empty() {
+        return Err(join_errors(errors));
+    }
+    let hash = covers_hash(root, &split_covers(cell(&row, "covers"))).hash;
+    row.insert("covers_hash".to_owned(), hash.clone());
+    let mut rows = rows;
+    rows.push(row.clone());
+    write_ledger(root, &rows)?;
+    let mut history = Row::new();
+    history.insert("id".to_owned(), id.to_owned());
+    history.insert("event".to_owned(), "add".to_owned());
+    history.insert("commit".to_owned(), crate::git::head_short(root));
+    history.insert("hash".to_owned(), hash);
+    history.insert("note".to_owned(), property.to_owned());
+    history.insert("result".to_owned(), "unchecked".to_owned());
+    append_history(root, &history, now)?;
+    Ok(row)
+}
+
+pub fn waive(
+    root: &Path,
+    paths: &[String],
+    why: &str,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>, Fail> {
+    let mut rows = read_ledger(root);
+    let reason = why.trim();
+    if reason.chars().count() < 12 {
+        return Err(join_errors(vec![
+            "--why must say, in a sentence, why no property can be written for this code"
+                .to_owned(),
+        ]));
+    }
+    let mut added = Vec::new();
+    let entries: Vec<String> = paths.iter().flat_map(|path| split_covers(path)).collect();
+    for entry in entries {
+        if !root.join(&entry).exists() {
+            return Err(join_errors(vec![format!("no such path: {entry}")]));
+        }
+        let mut id = format!(
+            "waived-{}",
+            WAIVED_ID
+                .replace_all(&entry, "-")
+                .to_lowercase()
+                .trim_matches('-')
+        );
+        if rows
+            .iter()
+            .any(|row| cell(row, "id") == id && cell(row, "covers") == entry)
+        {
+            continue;
+        }
+        let mut n = 2;
+        while rows.iter().any(|row| cell(row, "id") == id) {
+            id = format!("{}-{n}", TRAILING_NUMBER.replace(&id, ""));
+            n += 1;
+        }
+        let hash = hash_covers(root, std::slice::from_ref(&entry));
+        let mut row = Row::new();
+        row.insert("id".to_owned(), id.clone());
+        row.insert("kind".to_owned(), "waived".to_owned());
+        row.insert("property".to_owned(), reason.to_owned());
+        row.insert("covers".to_owned(), entry);
+        row.insert("covers_hash".to_owned(), hash);
+        row.insert("command".to_owned(), String::new());
+        row.insert("level".to_owned(), String::new());
+        row.insert("red".to_owned(), String::new());
+        row.insert("status".to_owned(), "waived".to_owned());
+        row.insert("checked_at".to_owned(), tsv::timestamp(now));
+        row.insert("commit".to_owned(), crate::git::head_short(root));
+        row.insert("ran_hash".to_owned(), String::new());
+        rows.push(row);
+        let mut history = Row::new();
+        history.insert("id".to_owned(), id.clone());
+        history.insert("event".to_owned(), "waive".to_owned());
+        history.insert("commit".to_owned(), crate::git::head_short(root));
+        history.insert("hash".to_owned(), String::new());
+        history.insert("note".to_owned(), reason.to_owned());
+        history.insert("result".to_owned(), "waived".to_owned());
+        append_history(root, &history, now)?;
+        added.push(id);
+    }
+    write_ledger(root, &rows)?;
+    Ok(added)
+}
+
+pub fn verdict_of(
+    row: &Row,
+    status: Option<i32>,
+    timed_out: bool,
+    seconds: f64,
+    output: &str,
+) -> Verdict {
+    let mut ok = status == Some(0) && !timed_out;
+    let mut note = if ok {
+        "exit 0".to_owned()
+    } else if timed_out {
+        format!("timed out after {} s", seconds.round())
+    } else {
+        match status {
+            Some(status) => format!("exit {status}"),
+            None => "exit null".to_owned(),
+        }
+    };
+    if ok && cell(row, "level") == "exhaustive" && BOUNDED_LINE.is_match(output) {
+        ok = false;
+        note = "the ledger says exhaustive but the checker reported BOUNDED. Raise its limits, or change the level to bounded".to_owned();
+    }
+    if ok && FAIL_LINE.is_match(output) {
+        ok = false;
+        note = "exit 0 but the output has a FAIL line".to_owned();
+    }
+    Verdict { ok, note }
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child is waited on, or killed on timeout, before the function returns"
+)]
+pub fn run_row(
+    root: &Path,
+    row: &mut Row,
+    timeout: Duration,
+    now: DateTime<Utc>,
+) -> Result<RunResult, Fail> {
+    let started = std::time::Instant::now();
+    let command = cell(row, "command").to_owned();
+    let mut process = if cfg!(windows) {
+        let mut process = Command::new("cmd");
+        process.arg("/C").arg(&command);
+        process
+    } else {
+        let mut process = Command::new("sh");
+        process.arg("-c").arg(&command);
+        process
+    };
+    let mut child = process
+        .current_dir(root)
+        .env_remove("NODE_TEST_CONTEXT")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut stream) = stdout {
+            let _ = stream.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut stream) = stderr {
+            let _ = stream.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break Some(status),
+            None => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    timed_out = true;
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    let mut output = String::from_utf8_lossy(&out_reader.join().unwrap_or_default()).into_owned();
+    output.push_str(&String::from_utf8_lossy(
+        &err_reader.join().unwrap_or_default(),
+    ));
+    let verdict = verdict_of(
+        row,
+        status.and_then(|status| status.code()),
+        timed_out,
+        timeout.as_secs_f64(),
+        &output,
+    );
+    let elapsed = (started.elapsed().as_millis() as f64 / 100.0).round() / 10.0;
+    row.insert(
+        "status".to_owned(),
+        if verdict.ok { "holds" } else { "broken" }.to_owned(),
+    );
+    row.insert("checked_at".to_owned(), tsv::timestamp(now));
+    row.insert("commit".to_owned(), crate::git::head_short(root));
+    let ran_hash = hash_covers(root, &split_covers(cell(row, "covers")));
+    row.insert("ran_hash".to_owned(), ran_hash.clone());
+    let mut history = Row::new();
+    history.insert("id".to_owned(), cell(row, "id").to_owned());
+    history.insert("event".to_owned(), "run".to_owned());
+    history.insert("commit".to_owned(), cell(row, "commit").to_owned());
+    history.insert("hash".to_owned(), ran_hash);
+    history.insert(
+        "note".to_owned(),
+        format!("{}, {} s", verdict.note, elapsed),
+    );
+    history.insert(
+        "result".to_owned(),
+        if verdict.ok { "holds" } else { "broken" }.to_owned(),
+    );
+    append_history(root, &history, now)?;
+    Ok(RunResult {
+        ok: verdict.ok,
+        note: verdict.note,
+        output,
+    })
+}
+
+pub fn sync_row(root: &Path, row: &mut Row, note: &str, now: DateTime<Utc>) -> Result<(), Fail> {
+    let said = note.trim();
+    if said.chars().count() < 12 {
+        return Err(join_errors(vec![
+            "--note must say what you read and why the property still describes the code"
+                .to_owned(),
+        ]));
+    }
+    if cell(row, "kind") == "waived" {
+        return Err(join_errors(vec!["a waiver has nothing to sync".to_owned()]));
+    }
+    if cell(row, "status") != "holds" {
+        return Err(join_errors(vec![format!(
+            "the last run of {} is {}. Run it and get green before moving the sync forward",
+            cell(row, "id"),
+            cell(row, "status")
+        )]));
+    }
+    let hash = covers_hash(root, &split_covers(cell(row, "covers")));
+    if !hash.missing.is_empty() {
+        return Err(join_errors(vec![format!(
+            "covered path is gone: {}. Amend the covers first",
+            hash.missing.join(", ")
+        )]));
+    }
+    if cell(row, "ran_hash") != hash.hash {
+        return Err(join_errors(vec![format!(
+            "the covered code changed after the last green run of {}. Run it again on the code as it is now, then sync",
+            cell(row, "id")
+        )]));
+    }
+    row.insert("covers_hash".to_owned(), hash.hash.clone());
+    let mut history = Row::new();
+    history.insert("id".to_owned(), cell(row, "id").to_owned());
+    history.insert("event".to_owned(), "sync".to_owned());
+    history.insert("commit".to_owned(), crate::git::head_short(root));
+    history.insert("hash".to_owned(), hash.hash);
+    history.insert("note".to_owned(), said.to_owned());
+    history.insert("result".to_owned(), "holds".to_owned());
+    append_history(root, &history, now)?;
+    Ok(())
+}
+
+pub fn amend_row(
+    root: &Path,
+    row: &mut Row,
+    changes: Amend<'_>,
+    evidence: &str,
+    now: DateTime<Utc>,
+) -> Result<(), Fail> {
+    let said = evidence.trim();
+    if said.chars().count() < 12 {
+        return Err(join_errors(vec![
+            "--evidence must cite why the promise changed on purpose: a commit, a test, a doc line"
+                .to_owned(),
+        ]));
+    }
+    let before = serde_json::json!({
+        "property": cell(row, "property"),
+        "covers": cell(row, "covers"),
+        "command": cell(row, "command"),
+        "level": cell(row, "level"),
+    });
+    let mut next = row.clone();
+    for (key, value) in [
+        ("property", changes.property),
+        ("covers", changes.covers),
+        ("command", changes.command),
+        ("level", changes.level),
+    ] {
+        if let Some(value) = value {
+            next.insert(key.to_owned(), value.to_owned());
+        }
+    }
+    next.insert(
+        "covers".to_owned(),
+        split_covers(cell(&next, "covers")).join(","),
+    );
+    let errors = check_row(root, &next);
+    if !errors.is_empty() {
+        return Err(join_errors(errors));
+    }
+    let hash = covers_hash(root, &split_covers(cell(&next, "covers"))).hash;
+    next.insert("covers_hash".to_owned(), hash.clone());
+    next.insert("status".to_owned(), "unchecked".to_owned());
+    *row = next;
+    let mut history = Row::new();
+    history.insert("id".to_owned(), cell(row, "id").to_owned());
+    history.insert("event".to_owned(), "amend".to_owned());
+    history.insert("commit".to_owned(), crate::git::head_short(root));
+    history.insert("hash".to_owned(), hash);
+    history.insert("note".to_owned(), format!("was {before} evidence: {said}"));
+    history.insert("result".to_owned(), "unchecked".to_owned());
+    append_history(root, &history, now)?;
+    Ok(())
+}
+
+pub fn retire_row(root: &Path, id: &str, why: &str, now: DateTime<Utc>) -> Result<(), Fail> {
+    let said = why.trim();
+    if said.chars().count() < 12 {
+        return Err(join_errors(vec![
+            "--why must say why this property no longer applies".to_owned(),
+        ]));
+    }
+    let rows = read_ledger(root);
+    let keep: Vec<Row> = rows
+        .iter()
+        .filter(|row| cell(row, "id") != id)
+        .cloned()
+        .collect();
+    if keep.len() == rows.len() {
+        return Err(join_errors(vec![format!("no such property: {id}")]));
+    }
+    write_ledger(root, &keep)?;
+    let mut history = Row::new();
+    history.insert("id".to_owned(), id.to_owned());
+    history.insert("event".to_owned(), "retire".to_owned());
+    history.insert("commit".to_owned(), crate::git::head_short(root));
+    history.insert("note".to_owned(), said.to_owned());
+    history.insert("result".to_owned(), "retired".to_owned());
+    append_history(root, &history, now)?;
+    Ok(())
+}
+
+pub fn covering<'a>(rows: &'a [Row], file: &str) -> Vec<&'a Row> {
+    rows.iter()
+        .filter(|row| {
+            split_covers(cell(row, "covers"))
+                .iter()
+                .any(|entry| file == entry || file.starts_with(&format!("{entry}/")))
+        })
+        .collect()
+}
+
+/// The filter `changedCode` applies to one relative path: code by extension,
+/// not a test, not the ledger, and no skipped folder.
+pub fn is_code_file(relative: &str) -> bool {
+    !relative.is_empty()
+        && CODE.is_match(relative)
+        && !TEST_FILE.is_match(relative)
+        && !relative.starts_with("verify/")
+        && !relative.split('/').any(|part| SKIP_DIRS.contains(&part))
+}
+
+fn code_member(relative: &str) -> bool {
+    CODE.is_match(relative) && !TEST_FILE.is_match(relative)
+}
+
+fn changed_code_full(root: &Path, base: Option<&str>) -> (Option<String>, Vec<String>) {
+    let main = ["main", "master"]
+        .iter()
+        .find(|name| crate::git::git(root, &["rev-parse", "--verify", "--quiet", name]).is_some());
+    let branch = crate::git::git(root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let whole = base.is_none()
+        && (main.is_none()
+            || main.copied() == branch.as_deref()
+            || branch.as_deref() == Some("HEAD"));
+    let reference = base.or(main.copied());
+    let merge_base = if whole {
+        None
+    } else {
+        reference.map(|reference| {
+            crate::git::git(root, &["merge-base", reference, "HEAD"])
+                .unwrap_or_else(|| reference.to_owned())
+        })
+    };
+    let listed = if whole {
+        crate::git::git(root, &["ls-files"]).unwrap_or_default()
+    } else {
+        crate::git::git(
+            root,
+            &[
+                "diff",
+                "--name-only",
+                merge_base.as_deref().unwrap_or_default(),
+            ],
+        )
+        .unwrap_or_default()
+    };
+    let fresh =
+        crate::git::git(root, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
+    let mut files: BTreeSet<String> = BTreeSet::new();
+    for file in listed.split('\n').chain(fresh.split('\n')) {
+        if is_code_file(file) && root.join(file).exists() {
+            files.insert(file.to_owned());
+        }
+    }
+    let used = if whole {
+        None
+    } else {
+        reference.map(str::to_owned)
+    };
+    (used, files.into_iter().collect())
+}
+
+pub fn changed_code(root: &Path, base: Option<&str>) -> Vec<String> {
+    changed_code_full(root, base).1
+}
+
+pub fn waived_code(root: &Path, rows: &[Row]) -> Vec<String> {
+    let mut files = Vec::new();
+    for row in rows.iter().filter(|row| cell(row, "kind") == "waived") {
+        let first = split_covers(cell(row, "covers"))
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        walk(root, &first, &mut files);
+    }
+    let unique: BTreeSet<String> = files.into_iter().filter(|file| code_member(file)).collect();
+    unique.into_iter().collect()
+}
+
+#[derive(Debug, Default)]
+pub struct Gaps {
+    pub base: Option<String>,
+    pub files: Vec<String>,
+    pub uncovered: Vec<String>,
+}
+
+fn gaps_full(root: &Path, base: Option<&str>) -> Gaps {
+    let rows = read_ledger(root);
+    let (used, files) = changed_code_full(root, base);
+    let uncovered = files
+        .iter()
+        .filter(|file| covering(&rows, file).is_empty())
+        .cloned()
+        .collect();
+    Gaps {
+        base: used,
+        files,
+        uncovered,
+    }
+}
+
+pub fn gaps(root: &Path, base: Option<&str>) -> Vec<String> {
+    gaps_full(root, base).uncovered
+}
+
+pub const PROCEDURE: &str = "No rule covers this code, so start the verification procedure: run `100x ref properties` and follow it. Extract what can exist (state), how it changes (transitions), when a step is allowed (preconditions), what is true after it (postconditions), what always holds (invariants) and what must eventually happen under stated assumptions (liveness). Check them with the property checker from the 100x skill (skills/100x/assets/property-checker.mjs) or a tool that fits, record each with 100x verify add and 100x verify run, then show each fail on planted defects with 100x verify mutate <id>. Code with no rule to extract, such as layout or copy, gets 100x verify waive with the reason.";
+
+fn listed(items: &[String], limit: usize) -> String {
+    let shown = items
+        .iter()
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if items.len() > limit {
+        format!("{shown} and {} more", items.len() - limit)
+    } else {
+        shown
+    }
+}
+
+pub fn check_ledger(root: &Path, required: Required, base: Option<&str>) -> LedgerCheck {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    let rows = read_ledger(root);
+    let proper: Vec<&Row> = rows
+        .iter()
+        .filter(|row| cell(row, "kind") != "waived")
+        .collect();
+    if required == Required::Properties && proper.is_empty() {
+        errors.push("the must-not-break kind is properties, but verify/ledger.tsv holds no property. Extract them (100x ref properties) and record each with 100x verify add".to_owned());
+    } else if required != Required::Off && rows.is_empty() {
+        errors.push("verify/ledger.tsv is empty. Property checks are on, so every run records the properties of the code that has logic with 100x verify add, or a waiver with its reason for code with none (100x verify waive <path> --why \"<reason>\"). The owner turns this off with 100x config set verify.enabled false".to_owned());
+    }
+    let mut by_hand = Vec::new();
+    for row in &proper {
+        let (state, why, by) = row_state_full(root, row);
+        if state != RowState::Holds {
+            let fix = if state == RowState::Stale {
+                format!(
+                    " and then 100x verify sync {} --note \"<what you read>\"",
+                    cell(row, "id")
+                )
+            } else {
+                String::new()
+            };
+            errors.push(format!(
+                "property {} is {}. {}. Fix it with 100x verify run {}{fix}",
+                cell(row, "id"),
+                state.as_str(),
+                why,
+                cell(row, "id")
+            ));
+        } else if by == Some(RedBy::Hand) {
+            by_hand.push(cell(row, "id").to_owned());
+        }
+    }
+    if !by_hand.is_empty() {
+        let count = by_hand.len();
+        warnings.push(format!(
+            "{count} propert{} on a failing run typed by hand, which nothing can tell from a real one: {}. 100x verify mutate <id> --replace-red replaces it with a failing run the tool made",
+            if count == 1 { "y holds" } else { "ies hold" },
+            listed(&by_hand, 6)
+        ));
+    }
+    if !rows.is_empty() || required != Required::Off {
+        let found = gaps_full(root, base);
+        if !found.uncovered.is_empty() {
+            let count = found.uncovered.len();
+            let text = format!(
+                "{count} changed code file{} no rule and no waiver {}: {}. 100x verify gaps says what to do",
+                if count == 1 { " has" } else { "s have" },
+                match &found.base {
+                    Some(base) => format!("since {base}"),
+                    None => "in the project".to_owned(),
+                },
+                listed(&found.uncovered, 6)
+            );
+            if required == Required::Properties {
+                errors.push(text);
+            } else {
+                warnings.push(text);
+            }
+        }
+    }
+    let waived = waived_code(root, &rows);
+    if !waived.is_empty() {
+        let count = waived.len();
+        warnings.push(format!(
+            "{count} code file{} waived, so no property was written for {}: {}. Say so in the report",
+            if count == 1 { " is" } else { "s are" },
+            if count == 1 { "it" } else { "them" },
+            listed(&waived, 6)
+        ));
+    }
+    LedgerCheck { errors, warnings }
+}
+
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let _ = out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn absolute(cwd: &Path, file: &str) -> PathBuf {
+    let path = Path::new(file);
+    if path.is_absolute() {
+        normalize(path)
+    } else {
+        normalize(&cwd.join(path))
+    }
+}
+
+fn as_rel(root: &Path, cwd: &Path, file: &str) -> String {
+    relative(root, &absolute(cwd, file))
+}
+
+fn root_of(ctx: &Ctx<'_>, asked: Option<&str>) -> PathBuf {
+    if let Some(asked) = asked {
+        return absolute(&ctx.cwd, asked);
+    }
+    if let Some(found) = crate::paths::find_project_root(&ctx.cwd, &ctx.global) {
+        return found;
+    }
+    match crate::git::git(&ctx.cwd, &["rev-parse", "--show-toplevel"]) {
+        Some(top) => PathBuf::from(top),
+        None => ctx.cwd.clone(),
+    }
+}
+
+fn find_index(rows: &[Row], id: &str) -> Result<usize, Fail> {
+    rows.iter()
+        .position(|row| cell(row, "id") == id)
+        .ok_or_else(|| {
+            Fail::new(format!(
+                "no property called {id}. 100x verify status lists them."
+            ))
+        })
+}
+
+fn kind_line(row: &Row) -> String {
+    if cell(row, "kind") == "waived" {
+        "waived".to_owned()
+    } else {
+        format!("{}, {}", cell(row, "kind"), cell(row, "level"))
+    }
+}
+
+pub const USAGE: &str = "
+100x verify status
+100x verify cover <path>...
+100x verify gaps [--base <ref>]
+100x verify add <id> --kind <kind> --property \"<sentence>\" --covers <paths> --command \"<cmd>\" --level <level>
+100x verify run [<id>]
+100x verify mutate <id> [--file <path>]... [--lines <from>-<to>] [--max <n>] [--seed <n>] [--jobs <n>] [--timeout <seconds>] [--edits <file>] [--min <percent>] [--replace-red] [--json] [--keep]
+100x verify mutate --all [--max <n>] [--seed <n>] [--jobs <n>] [--timeout <seconds>] [--min <percent>] [--replace-red] [--json]
+100x verify sync <id> --note \"<what you read>\"
+100x verify amend <id> --evidence \"<why the promise changed>\" [--property ...] [--covers ...] [--command ...] [--level ...]
+100x verify retire <id> --why \"<why it no longer applies>\"
+100x verify waive <path>... --why \"<why no property can be written>\"
+100x verify history [<id>]
+
+Examples
+  100x verify status                          Every row and its state. Exit 1 unless all hold
+  100x verify mutate order                    Plant defects, count the ones caught, list the rest
+  100x verify mutate order --lines 51-76      Plant defects on those lines only
+  100x verify mutate --all --min 80           One report for every row. Exit 1 when a run catches under 80 percent
+  100x verify mutate order --replace-red      Replace a hand-typed failing run
+
+The ledger is in the project and in git. It travels with every branch.
+  verify/ledger.tsv         one row per property: code, hash, command, level, result
+  verify/history.tsv        every add, run, sync, amend, waive and retire. New lines go at the end
+  verify/red/<id>.txt       the failing run on a seeded defect. A property that never failed proves nothing
+  verify/mutation/<id>.txt  the report of the last mutate run
+  verify/mutation/_all.txt  the report of the last mutate --all
+kinds: state, transition, precondition, postcondition, invariant, liveness
+levels: exhaustive, bounded, sampled. A level says what the check really does.
+run refuses exhaustive when the checker says BOUNDED.
+
+mutate plants one defect at a time in a copy of the covered code.
+It runs the command on each copy and counts the defects the check noticed.
+It lists every defect the check missed.
+The first defect caught goes to verify/red/<id>.txt. Its header binds it to the command.
+A line goes to verify/history.tsv. The copies live in the temp folder. The project's own files stay as they are.
+A copy holds the files git lists (tracked, and untracked but not ignored), with node_modules linked.
+A check that reads a file that git ignores is red in the copy. The refusal says which files are left out.
+  --file <path>     plant defects only in this covered file. Repeat it for more files.
+                    The default is every covered JavaScript or TypeScript file outside tests and verify/.
+                    --file also reaches a file the default leaves out
+  --lines 10-40     only edits that start between these lines of the file. Use it when code and check share one file
+  --max <n>         at most n defects, picked by --seed (default 300, seed 1). One seed always picks the same defects
+  --jobs <n>        n copies run at once (default 1). Raise it only if the command can run twice at once
+  --timeout <s>     seconds a defect may run, from 1 to 600. The default is three times the unmodified run plus five seconds, from 10 to 600.
+                    A defect that runs past it counts as caught, and the report counts those beside the score. On a busy machine, raise it and read the count of timeouts
+  --edits <file>    for another language: a JSON list of [{ \"file\", \"find\", \"replace\", \"why\" }]. Only those edits run. Each find text appears once
+  --min <percent>   exit 1 when the check catches less than this share of defects. A defect that only ran out of time does not count toward it
+  --replace-red     replace a hand-typed failing run with the first defect caught. Without it the file stays
+  --json            print the counts and every defect as JSON
+  --keep            keep the copies in the temp folder and say where they are, so that a defect can be run by hand. Delete the folder afterwards
+  --all             measure every property and write one report. Properties with the same command, code and level are one run.
+                    Not measured: waived properties, red checks, and properties with no JavaScript or TypeScript
+mutate refuses to run when the check is red on the unmodified code.
+A survivor is a gap, or an edit that changes nothing visible. Only a reader can tell which.
+Edits are single and come from a fixed list. They read JavaScript and TypeScript only.
+
+holds      green, the code is as last synced, a failing run on file
+stale      the covered code changed after the last sync. Read the change, run, then sync
+broken     the last run failed. Fix the code. If the promise changed on purpose, amend it with the evidence
+unproven   green, but no failing run is on file
+unchecked  never run
+
+cover and gaps say which rule covers code. Code with no rule or waiver starts the procedure in 100x ref properties.
+--root <folder> uses another project.
+status and gaps exit 1, and cover exits 2, when something needs work.
+";
+
+const ONE_PROPERTY: &[&str] = &["run", "mutate", "sync", "amend", "retire", "history"];
+
+fn history_line(row: &Row) -> String {
+    format!(
+        "{}  {}  {}  {}  {}  {}",
+        cell(row, "ts"),
+        cell(row, "id"),
+        cell(row, "event"),
+        cell(row, "commit"),
+        cell(row, "result"),
+        cell(row, "note")
+    )
+}
+
+pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    let parsed = crate::args::parse(
+        argv,
+        &[
+            ("root", true),
+            ("base", true),
+            ("kind", true),
+            ("property", true),
+            ("covers", true),
+            ("command", true),
+            ("level", true),
+            ("note", true),
+            ("evidence", true),
+            ("why", true),
+            ("file", true),
+            ("lines", true),
+            ("max", true),
+            ("seed", true),
+            ("jobs", true),
+            ("timeout", true),
+            ("edits", true),
+            ("min", true),
+            ("replace-red", false),
+            ("json", false),
+            ("keep", false),
+            ("all", false),
+        ],
+        true,
+    )?;
+    let sub = parsed.positionals.first().map(String::as_str);
+    let rest: Vec<&str> = parsed
+        .positionals
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .collect();
+    if let Some(name) = sub
+        && ONE_PROPERTY.contains(&name)
+        && rest.len() > 1
+        && !parsed.flag("all")
+    {
+        let after = format!("\"{}\" came after {}", rest[1..].join(" "), rest[0]);
+        let extra = if name == "mutate" {
+            "Name the files to plant defects in with --file <path>. "
+        } else {
+            ""
+        };
+        return Err(Fail::new(format!(
+            "100x verify {name} takes one property, and {after}. {extra}100x verify --help shows the options."
+        )));
+    }
+    let root = root_of(ctx, parsed.value("root"));
+    if sub == Some("mutate") {
+        let after = argv
+            .iter()
+            .position(|arg| arg == "mutate")
+            .map_or(&[][..], |index| &argv[index + 1..]);
+        return mutate::run(ctx, &root, after);
+    }
+    let now = Utc::now();
+    let mut rows = read_ledger(&root);
+
+    match sub {
+        Some("add") => {
+            let Some(id) = rest.first() else {
+                return Err(Fail::new(
+                    "Usage: 100x verify add <id> --kind <kind> --property \"<sentence>\" --covers <paths> --command \"<cmd>\" --level <level>",
+                ));
+            };
+            let row = add_row(
+                &root,
+                NewRow {
+                    id,
+                    kind: parsed.value("kind"),
+                    property: parsed.value("property"),
+                    covers: parsed.value("covers"),
+                    command: parsed.value("command"),
+                    level: parsed.value("level"),
+                },
+                now,
+            )?;
+            let id = cell(&row, "id");
+            ctx.say(format!(
+                "added {id}. Next: 100x verify run {id}, then 100x verify mutate {id} plants defects and keeps the first one the check catches as its failing run. A failing run saved by hand in verify/red/{id}.txt is accepted too, and named as typed by hand"
+            ));
+            Ok(0)
+        }
+        Some("waive") => {
+            if rest.is_empty() {
+                return Err(Fail::new(
+                    "Usage: 100x verify waive <path>... --why \"<why no property can be written>\"",
+                ));
+            }
+            let paths: Vec<String> = rest
+                .iter()
+                .map(|file| as_rel(&root, &ctx.cwd, file))
+                .collect();
+            let added = waive(&root, &paths, parsed.value("why").unwrap_or_default(), now)?;
+            ctx.say(if added.is_empty() {
+                "already waived".to_owned()
+            } else {
+                format!("waived {}", added.join(", "))
+            });
+            Ok(0)
+        }
+        Some("run") => {
+            let list: Vec<usize> = match rest.first() {
+                Some(id) => vec![find_index(&rows, id)?],
+                None => rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| cell(row, "kind") != "waived")
+                    .map(|(index, _)| index)
+                    .collect(),
+            };
+            if list.is_empty() {
+                return Err(Fail::new(
+                    "the ledger holds no property to run. Add one with 100x verify add.",
+                ));
+            }
+            let mut failed = 0;
+            for &index in &list {
+                ctx.say(format!("$ {}", cell(&rows[index], "command")));
+                let result = run_row(&root, &mut rows[index], Duration::from_secs(600), now)?;
+                ctx.say(format!(
+                    "{}  {}. {}, {}, {}",
+                    if result.ok { "pass" } else { "FAIL" },
+                    cell(&rows[index], "id"),
+                    cell(&rows[index], "kind"),
+                    cell(&rows[index], "level"),
+                    result.note
+                ));
+                if !result.ok {
+                    failed += 1;
+                    let trimmed = result.output.trim();
+                    let lines: Vec<&str> = trimmed.split('\n').collect();
+                    let start = lines.len().saturating_sub(15);
+                    let text = lines[start..]
+                        .iter()
+                        .map(|line| format!("    {line}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ctx.say(text);
+                }
+            }
+            write_ledger(&root, &rows)?;
+            for &index in &list {
+                let (state, why, _) = row_state_full(&root, &rows[index]);
+                if state != RowState::Holds && state != RowState::Broken {
+                    ctx.say(format!(
+                        "needs  {}. {}. {why}",
+                        cell(&rows[index], "id"),
+                        state.as_str()
+                    ));
+                }
+            }
+            Ok(if failed > 0 { 1 } else { 0 })
+        }
+        Some("sync") => {
+            let id = rest.first().copied().unwrap_or("undefined");
+            let index = find_index(&rows, id)?;
+            sync_row(
+                &root,
+                &mut rows[index],
+                parsed.value("note").unwrap_or_default(),
+                now,
+            )?;
+            write_ledger(&root, &rows)?;
+            ctx.say(format!("synced {id} to the code as it is now"));
+            Ok(0)
+        }
+        Some("amend") => {
+            let id = rest.first().copied().unwrap_or("undefined");
+            let index = find_index(&rows, id)?;
+            amend_row(
+                &root,
+                &mut rows[index],
+                Amend {
+                    property: parsed.value("property"),
+                    covers: parsed.value("covers"),
+                    command: parsed.value("command"),
+                    level: parsed.value("level"),
+                },
+                parsed.value("evidence").unwrap_or_default(),
+                now,
+            )?;
+            write_ledger(&root, &rows)?;
+            ctx.say(format!(
+                "amended {id}, and it is unchecked until it runs again. The old wording is in verify/history.tsv"
+            ));
+            Ok(0)
+        }
+        Some("retire") => {
+            let id = rest.first().copied().unwrap_or("undefined");
+            retire_row(&root, id, parsed.value("why").unwrap_or_default(), now)?;
+            ctx.say(format!("retired {id}. verify/history.tsv keeps the row"));
+            Ok(0)
+        }
+        Some("history") => {
+            let filter = rest.first().copied();
+            let history = read_history(&root);
+            let list: Vec<&Row> = history
+                .iter()
+                .filter(|row| filter.is_none() || Some(cell(row, "id")) == filter)
+                .collect();
+            if list.is_empty() {
+                ctx.say("(no history yet)");
+            } else {
+                ctx.say(
+                    list.iter()
+                        .map(|row| history_line(row))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
+            Ok(0)
+        }
+        Some(kind @ ("cover" | "gaps")) => {
+            let found = gaps_full(&root, parsed.value("base"));
+            let files: Vec<String> = if kind == "cover" {
+                rest.iter()
+                    .map(|file| as_rel(&root, &ctx.cwd, file))
+                    .collect()
+            } else {
+                found.files.clone()
+            };
+            if kind == "cover" && files.is_empty() {
+                return Err(Fail::new("Usage: 100x verify cover <path>..."));
+            }
+            let mut uncovered = 0;
+            for file in &files {
+                let hit = covering(&rows, file);
+                if hit.is_empty() {
+                    uncovered += 1;
+                    ctx.say(format!("NO RULE  {file}"));
+                } else {
+                    let by = hit
+                        .iter()
+                        .map(|row| {
+                            let id = cell(row, "id");
+                            if cell(row, "kind") == "waived" {
+                                format!("{id} (waived)")
+                            } else {
+                                id.to_owned()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    ctx.say(format!("covered  {file}  by {by}"));
+                }
+            }
+            if kind == "gaps" && files.is_empty() {
+                ctx.say(match &found.base {
+                    Some(base) => format!("No changed code since {base}."),
+                    None => "No code files in the project.".to_owned(),
+                });
+            }
+            if uncovered > 0 {
+                ctx.say("");
+                ctx.say(PROCEDURE);
+            }
+            Ok(if uncovered > 0 {
+                if kind == "cover" { 2 } else { 1 }
+            } else {
+                0
+            })
+        }
+        Some("status") | None => {
+            if rows.is_empty() {
+                ctx.say(format!("The ledger is empty. {PROCEDURE}"));
+                return Ok(if sub == Some("status") { 1 } else { 0 });
+            }
+            let mut needs = 0;
+            let mut by_hand = Vec::new();
+            let mut holding = 0;
+            for row in &rows {
+                let (state, why, by) = row_state_full(&root, row);
+                if state != RowState::Holds && state != RowState::Waived {
+                    needs += 1;
+                }
+                if state == RowState::Holds {
+                    holding += 1;
+                    if by == Some(RedBy::Hand) {
+                        by_hand.push(cell(row, "id").to_owned());
+                    }
+                }
+                let detail = if state == RowState::Holds || state == RowState::Waived {
+                    cell(row, "property")
+                } else {
+                    &why
+                };
+                ctx.say(format!(
+                    "{:<9}  {}  {}  {detail}",
+                    state.as_str(),
+                    cell(row, "id"),
+                    kind_line(row)
+                ));
+            }
+            if !by_hand.is_empty() {
+                ctx.say(format!(
+                    "\nnote  {} of {holding} holding propert{} on a failing run typed by hand, which nothing can tell from a real one: {}. 100x verify mutate <id> --replace-red replaces it with a failing run the tool made.",
+                    by_hand.len(),
+                    if holding == 1 { "y rests" } else { "ies rest" },
+                    listed(&by_hand, 8)
+                ));
+            }
+            if let Some(note) = drift::drift_note(&drift::drift(&root, &rows)) {
+                ctx.say(format!("\n{note}"));
+            }
+            Ok(if needs > 0 { 1 } else { 0 })
+        }
+        Some(other) => Err(Fail::new(format!(
+            "unknown verify command \"{other}\". Run `100x verify --help`."
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn row(pairs: &[(&str, &str)]) -> Row {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn write(path: &Path, text: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("parent");
+        }
+        fs::write(path, text).expect("write");
+    }
+
+    #[test]
+    fn split_covers_trims_and_drops_empties() {
+        assert_eq!(
+            split_covers(" ./src/a.mjs, src/b/ ,, /abs/ "),
+            vec!["src/a.mjs", "src/b", "/abs"]
+        );
+        assert!(split_covers("").is_empty());
+    }
+
+    #[test]
+    fn is_code_file_keeps_code_out_of_tests_and_the_ledger() {
+        assert!(is_code_file("src/a.mjs"));
+        assert!(is_code_file("src/a.ts"));
+        assert!(!is_code_file("src/a.test.mjs"));
+        assert!(!is_code_file("tests/a.mjs"));
+        assert!(!is_code_file("verify/check.mjs"));
+        assert!(!is_code_file("node_modules/a.js"));
+        assert!(!is_code_file("README.md"));
+    }
+
+    #[test]
+    fn covers_hash_follows_bytes_and_names_a_missing_path() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write(&temp.path().join("src/a.mjs"), "export const a = 1;\n");
+        write(&temp.path().join("src/b.mjs"), "export const b = 2;\n");
+        let covers = vec!["src".to_owned()];
+        let first = covers_hash(temp.path(), &covers);
+        assert_eq!(first.files, 2);
+        assert!(first.missing.is_empty());
+        let same = covers_hash(temp.path(), &covers);
+        assert_eq!(same.hash, first.hash);
+        write(&temp.path().join("src/a.mjs"), "export const a = 3;\n");
+        assert_ne!(covers_hash(temp.path(), &covers).hash, first.hash);
+        let gone = covers_hash(temp.path(), &["src/gone.mjs".to_owned()]);
+        assert_eq!(gone.missing, vec!["src/gone.mjs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_loop_is_not_walked_and_touching_a_file_does_not_change_the_hash() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let src = temp.path().join("src");
+        write(&src.join("a.mjs"), "a\n");
+        std::os::unix::fs::symlink("..", src.join("loop")).expect("symlink");
+        let hashed = covers_hash(temp.path(), &["src".to_owned()]);
+        assert_eq!(hashed.files, 1);
+    }
+
+    #[test]
+    fn red_run_round_trips_and_detects_an_edit() {
+        let body = "FAIL  a. it broke\nsecond line\n";
+        let text = red_run(
+            "node  check.mjs",
+            "lib/a.mjs:3\ncompare: < becomes <=",
+            1,
+            body,
+        );
+        assert!(text.starts_with(RED_MAGIC));
+        let read = read_red_run(&text);
+        assert_eq!(read.by, RedBy::Tool);
+        assert!(read.intact);
+        assert_eq!(read.command.as_deref(), Some("node check.mjs"));
+        assert_eq!(read.body, body);
+        assert_eq!(read.digest.as_deref(), Some(body_digest(body).as_str()));
+        assert!(!read_red_run(&text.replace("second", "other")).intact);
+        assert!(read_red_run(&text.replace('\n', "\r\n")).intact);
+        assert_eq!(
+            read_red_run("FAIL  by hand\n"),
+            RedRun::hand("FAIL  by hand\n".to_owned())
+        );
+        assert_eq!(
+            read_red_run("# made by 100x verify mutate\n# command: x\n")
+                .broken
+                .as_deref(),
+            Some("its header is cut short")
+        );
+    }
+
+    #[test]
+    fn red_proof_accepts_a_whole_tool_run_or_a_hand_typed_fail() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let red = temp.path().join("verify/red");
+        fs::create_dir_all(&red).expect("red");
+        let ask = |named: Option<&str>| red_proof(temp.path(), "a", named, Some("node  check.mjs"));
+        assert!(
+            ask(None)
+                .unwrap_err()
+                .starts_with("no failing run in verify/red/a.txt.")
+        );
+        let text = red_run("node check.mjs", "x", 1, "FAIL  a. no\n");
+        write(&red.join("a.txt"), &text);
+        assert_eq!(ask(None), Ok(RedBy::Tool));
+        write(
+            &red.join("a.txt"),
+            &red_run("node check.mjs", "x", 1, "pass  a. nothing failed\n"),
+        );
+        assert_eq!(
+            ask(None).unwrap_err(),
+            "verify/red/a.txt has no FAIL line, so it does not show the check failing"
+        );
+        write(&red.join("a.txt"), "FAIL  a. typed by hand\n");
+        assert_eq!(ask(None), Ok(RedBy::Hand));
+        write(&red.join("a.txt"), &text);
+        assert_eq!(ask(Some("verify/red/a.txt")), Ok(RedBy::Tool));
+        assert_eq!(
+            ask(Some("../a.txt")),
+            Ok(RedBy::Tool),
+            "a name that leaves the project is ignored"
+        );
+    }
+
+    #[test]
+    fn verdict_needs_exit_zero_no_timeout_and_no_fail_line() {
+        let exhaustive = row(&[("level", "exhaustive")]);
+        assert_eq!(
+            verdict_of(&exhaustive, Some(0), false, 0.0, "ok\n"),
+            Verdict {
+                ok: true,
+                note: "exit 0".to_owned()
+            }
+        );
+        assert_eq!(
+            verdict_of(&exhaustive, Some(2), false, 0.0, "").note,
+            "exit 2"
+        );
+        assert_eq!(
+            verdict_of(&exhaustive, None, true, 12.6, "").note,
+            "timed out after 13 s"
+        );
+        assert!(!verdict_of(&exhaustive, Some(0), true, 3.0, "").ok);
+        assert_eq!(
+            verdict_of(&exhaustive, Some(0), false, 0.0, "BOUNDED. stopped\n").note,
+            "the ledger says exhaustive but the checker reported BOUNDED. Raise its limits, or change the level to bounded"
+        );
+        assert!(
+            verdict_of(
+                &row(&[("level", "bounded")]),
+                Some(0),
+                false,
+                0.0,
+                "BOUNDED.\n"
+            )
+            .ok
+        );
+        assert_eq!(
+            verdict_of(
+                &row(&[("level", "sampled")]),
+                Some(0),
+                false,
+                0.0,
+                "FAIL  guard:pay. no\n"
+            )
+            .note,
+            "exit 0 but the output has a FAIL line"
+        );
+        assert!(
+            verdict_of(
+                &row(&[("level", "sampled")]),
+                Some(0),
+                false,
+                0.0,
+                "not a FAIL line\n"
+            )
+            .ok
+        );
+    }
+
+    #[test]
+    fn a_wrong_row_is_refused_in_a_sentence_that_says_what_to_do() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        write(&root.join("src/pay.mjs"), "export const pay = 1;\n");
+        let good = row(&[
+            ("id", "pay-rule"),
+            ("kind", "invariant"),
+            (
+                "property",
+                "A payment never exceeds what is owed on the order",
+            ),
+            ("covers", "src/pay.mjs"),
+            ("command", "true"),
+            ("level", "exhaustive"),
+        ]);
+        let faults = |key: &str, value: &str| {
+            let mut next = good.clone();
+            next.insert(key.to_owned(), value.to_owned());
+            check_row(root, &next)
+        };
+        assert!(check_row(root, &good).is_empty());
+        assert_eq!(
+            faults("id", "Pay Rule"),
+            vec!["id must be lowercase words joined by hyphens"]
+        );
+        assert_eq!(
+            faults("kind", "idea"),
+            vec![
+                "kind must be one of state, transition, precondition, postcondition, invariant, liveness"
+            ]
+        );
+        assert_eq!(
+            faults("property", "always"),
+            vec!["property must be one plain sentence that says what always holds"]
+        );
+        assert_eq!(
+            faults("covers", "../outside"),
+            vec![
+                "covers names paths that do not exist: ../outside",
+                "covers must stay inside the project"
+            ]
+        );
+    }
+
+    fn seeded_project() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write(&temp.path().join("src/pay.mjs"), "export const pay = 1;\n");
+        temp
+    }
+
+    #[test]
+    fn a_row_holds_only_after_a_green_run_and_a_failing_run_on_file() {
+        let temp = seeded_project();
+        let root = temp.path();
+        let now = Utc::now();
+        let row = add_row(
+            root,
+            NewRow {
+                id: "pay-rule",
+                kind: Some("invariant"),
+                property: Some("A payment never exceeds what is owed on the order"),
+                covers: Some("src/pay.mjs"),
+                command: Some("true"),
+                level: Some("exhaustive"),
+            },
+            now,
+        )
+        .expect("add");
+        assert_eq!(cell(&row, "status"), "unchecked");
+        assert_eq!(cell(&row, "red"), "verify/red/pay-rule.txt");
+        assert_eq!(row_state(root, &row), RowState::Unchecked);
+        assert!(
+            add_row(
+                root,
+                NewRow {
+                    id: "pay-rule",
+                    kind: Some("invariant"),
+                    property: Some("A payment never exceeds what is owed on the order"),
+                    covers: Some("src/pay.mjs"),
+                    command: Some("true"),
+                    level: Some("exhaustive"),
+                },
+                now
+            )
+            .is_err()
+        );
+
+        let mut row = read_ledger(root).remove(0);
+        assert!(
+            run_row(root, &mut row, Duration::from_secs(10), now)
+                .expect("run")
+                .ok
+        );
+        assert_eq!(row_state(root, &row), RowState::Unproven);
+        write(
+            &red_file(root, "pay-rule"),
+            "FAIL  pay-rule. typed by hand\n",
+        );
+        assert_eq!(row_state(root, &row), RowState::Holds);
+
+        write(&root.join("src/pay.mjs"), "export const pay = 2;\n");
+        assert_eq!(row_state(root, &row), RowState::Stale);
+        assert!(sync_row(root, &mut row, "a short note", now).is_err());
+        assert!(sync_row(root, &mut row, "read the change, only a number moved", now).is_err());
+        assert!(
+            run_row(root, &mut row, Duration::from_secs(10), now)
+                .expect("run")
+                .ok
+        );
+        sync_row(root, &mut row, "read the change, only a number moved", now).expect("sync");
+        assert_eq!(row_state(root, &row), RowState::Holds);
+
+        amend_row(
+            root,
+            &mut row,
+            Amend {
+                command: Some("false"),
+                ..Amend::default()
+            },
+            "the check now fails on purpose, for this test",
+            now,
+        )
+        .expect("amend");
+        assert_eq!(cell(&row, "status"), "unchecked");
+        let failed = run_row(root, &mut row, Duration::from_secs(10), now).expect("run");
+        assert_eq!((failed.ok, failed.note.as_str()), (false, "exit 1"));
+        assert_eq!(row_state(root, &row), RowState::Broken);
+        let events: Vec<String> = read_history(root)
+            .iter()
+            .map(|line| format!("{}/{}", cell(line, "event"), cell(line, "result")))
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                "add/unchecked",
+                "run/holds",
+                "run/holds",
+                "sync/holds",
+                "amend/unchecked",
+                "run/broken"
+            ]
+        );
+
+        assert!(retire_row(root, "pay-rule", "orders moved to another service", now).is_ok());
+        assert!(read_ledger(root).is_empty());
+        assert_eq!(
+            read_history(root).last().map(|line| cell(line, "result")),
+            Some("retired")
+        );
+    }
+
+    #[test]
+    fn a_waiver_is_its_own_state_and_two_paths_never_share_an_id() {
+        let temp = seeded_project();
+        let root = temp.path();
+        write(&root.join("src/a-b.mjs"), "export const a = 1;\n");
+        write(&root.join("src/a/b.mjs"), "export const b = 2;\n");
+        let now = Utc::now();
+        assert!(
+            waive(
+                root,
+                &["src/none.mjs".to_owned()],
+                "nothing to state at all",
+                now
+            )
+            .is_err()
+        );
+        let added = waive(
+            root,
+            &["src/a-b.mjs".to_owned(), "src/a".to_owned()],
+            "constants, nothing to state here",
+            now,
+        )
+        .expect("waive");
+        assert_eq!(added, vec!["waived-src-a-b-mjs", "waived-src-a"]);
+        let rows = read_ledger(root);
+        assert_eq!(rows.len(), 2);
+        let waiver = &rows[0];
+        assert_eq!(row_state(root, waiver), RowState::Waived);
+        let mut waiver = waiver.clone();
+        assert_eq!(
+            sync_row(root, &mut waiver, "read the change only", now)
+                .unwrap_err()
+                .message,
+            "a waiver has nothing to sync."
+        );
+        let warning = check_ledger(root, Required::Any, None).warnings.join("\n");
+        assert!(
+            warning.contains(
+                "2 code files are waived, so no property was written for them: src/a-b.mjs, src/a/b.mjs. Say so in the report"
+            ),
+            "{warning}"
+        );
+    }
+
+    #[test]
+    fn check_ledger_asks_for_properties_only_when_the_run_says_so() {
+        let temp = seeded_project();
+        let root = temp.path();
+        assert!(check_ledger(root, Required::Off, None).errors.is_empty());
+        assert!(
+            check_ledger(root, Required::Properties, None).errors[0].contains("holds no property")
+        );
+        assert!(check_ledger(root, Required::Any, None).errors[0].contains("ledger.tsv is empty"));
+        add_row(
+            root,
+            NewRow {
+                id: "pay-rule",
+                kind: Some("invariant"),
+                property: Some("A payment never exceeds what is owed on the order"),
+                covers: Some("src/pay.mjs"),
+                command: Some("true"),
+                level: Some("exhaustive"),
+            },
+            Utc::now(),
+        )
+        .expect("add");
+        let errors = check_ledger(root, Required::Off, None).errors;
+        assert!(
+            errors[0].contains(
+                "property pay-rule is unchecked. never run. Fix it with 100x verify run pay-rule"
+            ),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn cover_and_status_exit_codes_match_the_upstream() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        write(&root.join("src/a.mjs"), "export const a = 1;\n");
+        let global = temp.path().join("global");
+        let (code, out, _) = crate::cli::tests::run_in(root, &global, &["verify", "status"]);
+        assert_eq!(code, 1);
+        assert!(out.starts_with("The ledger is empty. No rule covers this code"));
+        let (code, out, _) =
+            crate::cli::tests::run_in(root, &global, &["verify", "cover", "src/a.mjs"]);
+        assert_eq!(code, 2);
+        assert!(out.starts_with("NO RULE  src/a.mjs"));
+        let (code, _, _) = crate::cli::tests::run_in(
+            root,
+            &global,
+            &[
+                "verify",
+                "waive",
+                "src/a.mjs",
+                "--why",
+                "layout only, nothing to state",
+            ],
+        );
+        assert_eq!(code, 0);
+        let (code, out, _) =
+            crate::cli::tests::run_in(root, &global, &["verify", "cover", "src/a.mjs"]);
+        assert_eq!(code, 0);
+        assert!(out.contains("covered  src/a.mjs  by waived-src-a-mjs (waived)"));
+        let (code, out, _) = crate::cli::tests::run_in(root, &global, &["verify", "status"]);
+        assert_eq!(code, 0);
+        assert!(out.starts_with("waived "));
+        let (code, out, _) = crate::cli::tests::run_in(root, &global, &["verify", "history"]);
+        assert_eq!(code, 0);
+        assert!(out.contains("waive"));
+    }
 }

@@ -216,10 +216,7 @@ pub fn check_target(
                     .get("model")
                     .and_then(Value::as_str)
                     .unwrap_or("<model>"),
-                if target
-                    .get("providerInstanceId")
-                    .is_some_and(|_| names_cursor(provider))
-                {
+                if provider.is_some_and(truthy) {
                     ""
                 } else {
                     " If this model is not on Cursor, name its provider with `--provider <app>` and this check leaves it alone."
@@ -538,6 +535,18 @@ mod tests {
         let target = json!({"model": "m", "providerInstanceId": "cursor", "options": {"contextWindow": "1m"}});
         let error = check_target(Some(&target), "judge", None, "review").expect_err("max");
         assert!(error.message.contains("MAX mode"));
+    }
+
+    #[test]
+    fn any_named_provider_keeps_the_cursor_hint_out() {
+        let target = json!({
+            "model": "m",
+            "providerInstanceId": "my provider",
+            "options": {"contextWindow": "1m"}
+        });
+        let error = check_target(Some(&target), "judge", None, "review").expect_err("max");
+        assert!(error.message.contains("MAX mode"));
+        assert!(!error.message.contains("If this model is not on Cursor"));
     }
 
     #[test]

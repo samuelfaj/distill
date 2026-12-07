@@ -2,7 +2,7 @@
 //! The judge as a detached shell command (upstream `lib/review-run.mjs`).
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -59,7 +59,7 @@ pub fn review_env(
             "No backup judge is set. Set one with `100x config role fallback --model <id> --global`.",
         ));
     }
-    let info = match loop_name {
+    let info = match loop_name.filter(|name| !name.is_empty()) {
         Some(name) => Some(review::check_loop_name(root, name)?),
         None => None,
     };
@@ -196,7 +196,9 @@ pub fn review_status(root: &Path, now: DateTime<Utc>) -> Value {
         out.insert("state".to_owned(), json!("exited"));
         out.insert(
             "code".to_owned(),
-            json!(code.trim().parse::<i64>().unwrap_or(0)),
+            code.trim()
+                .parse::<i64>()
+                .map_or(Value::Null, |number| json!(number)),
         );
         return Value::Object(out);
     }
@@ -256,10 +258,7 @@ pub fn start_review(
     fs::create_dir_all(review::rounds::review_dir(root))?;
     let _ = fs::remove_file(file(root, "run.exit"));
     let log_path = file(root, "run.log");
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
+    let log = proc::open_log(&log_path)?;
     let script = format!(
         "{command}\nstatus=$?\nprintf '%s' \"$status\" > \"$X100_EXIT_FILE\"\nexit $status"
     );
@@ -425,6 +424,31 @@ mod tests {
             let error = review_env(temp.path(), &config, true, None).expect_err("no backup");
             assert!(error.message.contains("No backup judge is set"));
         }
+    }
+
+    #[test]
+    fn a_non_numeric_exit_code_is_null_not_zero() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(review::rounds::review_dir(temp.path())).expect("review");
+        jsonfile::write(
+            &file(temp.path(), "run.json"),
+            &json!({"pid": 999_999, "startedAt": Utc::now().to_rfc3339(), "model": "m"}),
+        )
+        .expect("record");
+        fs::write(file(temp.path(), "run.exit"), "not a number").expect("exit");
+        let status = review_status(temp.path(), Utc::now());
+        assert_eq!(status["state"], json!("exited"));
+        assert_eq!(status["code"], Value::Null);
+    }
+
+    #[test]
+    fn an_empty_loop_name_is_no_loop_for_the_environment() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config = json!({"review": {"model": "m"}, "helper": {"only": null}});
+        assert_eq!(
+            review_env(temp.path(), &config, false, Some("")).expect("empty loop"),
+            review_env(temp.path(), &config, false, None).expect("no loop")
+        );
     }
 
     #[cfg(unix)]

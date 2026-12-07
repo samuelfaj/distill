@@ -1325,13 +1325,21 @@ mod tests {
 
     #[test]
     fn a_base_prefix_with_no_digits_is_the_number_zero_as_upstream_reads_it() {
-        let said = |source: &str| sites_of(source, Region::default())
-            .iter()
-            .map(say)
-            .collect::<Vec<_>>();
-        for source in ["const g = 0x + 1;\n", "const g = 0b + 1;\n", "const g = 0o + 1;\n"] {
+        let said = |source: &str| {
+            sites_of(source, Region::default())
+                .iter()
+                .map(say)
+                .collect::<Vec<_>>()
+        };
+        for source in [
+            "const g = 0x + 1;\n",
+            "const g = 0b + 1;\n",
+            "const g = 0o + 1;\n",
+        ] {
             assert!(
-                said(source).iter().any(|edit| edit == "number: 0 becomes 1"),
+                said(source)
+                    .iter()
+                    .any(|edit| edit == "number: 0 becomes 1"),
                 "{source}: {:?}",
                 said(source)
             );

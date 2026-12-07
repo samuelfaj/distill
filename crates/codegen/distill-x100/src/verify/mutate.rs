@@ -60,7 +60,8 @@ pub fn run(ctx: &mut Ctx<'_>, root: &Path, argv: &[String]) -> CmdResult {
         )));
     };
     let plan = plan::read_options(&parsed)?;
-    if edits_file(&parsed).is_some() && (!parsed.values("file").is_empty() || plan.lines.is_some()) {
+    if edits_file(&parsed).is_some() && (!parsed.values("file").is_empty() || plan.lines.is_some())
+    {
         return Err(Fail::new(
             "--edits names its own files and places, so it does not take --file or --lines",
         ));

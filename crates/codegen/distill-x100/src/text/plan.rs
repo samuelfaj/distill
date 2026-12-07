@@ -343,7 +343,7 @@ struct Options {
     pub min_words: f64,
 }
 
-fn plan_document(source: &str, options: &Options) -> Plan {
+fn plan_document(source: &str, options: &Options) -> Result<Plan, Fail> {
     let whole = lint_source(
         source,
         &LintOptions {
@@ -351,11 +351,13 @@ fn plan_document(source: &str, options: &Options) -> Plan {
             level: Some(options.level.clone()),
             format: Some("prose".to_owned()),
             file: options.file.clone(),
+            ..Default::default()
         },
-    );
+    )
+    .map_err(Fail::new)?;
     let chunks = plan_chunks(source, options.chunk_words, options.min_words)
         .into_iter()
-        .map(|chunk| {
+        .map(|chunk| -> Result<Chunk, Fail> {
             let report = lint_source(
                 &chunk.text,
                 &LintOptions {
@@ -363,9 +365,11 @@ fn plan_document(source: &str, options: &Options) -> Plan {
                     level: Some(whole.level.clone()),
                     format: Some("prose".to_owned()),
                     file: None,
+                    ..Default::default()
                 },
-            );
-            Chunk {
+            )
+            .map_err(Fail::new)?;
+            Ok(Chunk {
                 id: chunk.id,
                 start_line: chunk.start_line,
                 end_line: chunk.end_line,
@@ -375,10 +379,10 @@ fn plan_document(source: &str, options: &Options) -> Plan {
                 slop_band: report.scores.slop_band,
                 clarity: report.scores.clarity,
                 clarity_band: report.scores.clarity_band,
-            }
+            })
         })
-        .collect();
-    Plan {
+        .collect::<Result<Vec<_>, Fail>>()?;
+    Ok(Plan {
         profile: whole.profile,
         profile_inferred: whole.profile_inferred,
         level: whole.level,
@@ -389,7 +393,7 @@ fn plan_document(source: &str, options: &Options) -> Plan {
         clarity: whole.scores.clarity,
         clarity_band: whole.scores.clarity_band,
         chunks,
-    }
+    })
 }
 
 fn pad_end(text: &str, width: usize) -> String {
@@ -531,7 +535,7 @@ pub(crate) fn run_plan(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             chunk_words,
             min_words,
         },
-    );
+    )?;
     if parsed.flag("json") {
         let text =
             serde_json::to_string_pretty(&plan).map_err(|error| Fail::new(error.to_string()))?;
@@ -557,7 +561,8 @@ mod tests {
                 chunk_words: 1200.0,
                 min_words: 250.0,
             },
-        );
+        )
+        .expect("plan");
         assert_eq!(plan.profile, "docs");
         assert!(plan.profile_inferred);
         assert_eq!(plan.words.0, 87.0);

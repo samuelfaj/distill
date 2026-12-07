@@ -460,17 +460,17 @@ fn format_coverage(report: &SentenceReport, before: &str, after: &str) -> String
     lines.join("\n")
 }
 
-fn findings(source: &str, file: &str, profile: &str) -> Vec<super::model::Finding> {
+fn findings(source: &str, file: &str, profile: &str) -> Result<Vec<super::model::Finding>, Fail> {
     lint_source(
         source,
         &LintOptions {
             profile: (profile != "auto").then(|| profile.to_owned()),
-            level: None,
-            format: None,
             file: (file != "-").then(|| file.to_owned()),
+            ..Default::default()
         },
     )
-    .findings
+    .map(|report| report.findings)
+    .map_err(Fail::new)
 }
 
 fn profile_option(parsed: &super::ParsedArgs) -> Result<String, Fail> {
@@ -542,7 +542,7 @@ pub(crate) fn run_claims(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     }
     let after_text = read_source_in(&ctx.cwd, after_path.unwrap())?;
     let profile = profile_option(&parsed)?;
-    let findings = findings(&before, file, &profile);
+    let findings = findings(&before, file, &profile)?;
     let report = compare_sentences(&before, &after_text, Some(file), Some(&findings));
     if parsed.flag("json") {
         let value = serde_json::to_string_pretty(&claims_json(&report))
@@ -578,7 +578,7 @@ pub(crate) fn run_diff(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let before = read_source_in(&ctx.cwd, before_path)?;
     let after = read_source_in(&ctx.cwd, after_path)?;
     let profile = profile_option(&parsed)?;
-    let findings = findings(&before, file, &profile);
+    let findings = findings(&before, file, &profile)?;
     let report = compare_sentences(&before, &after, Some(file), Some(&findings));
     if parsed.flag("json") {
         let value = serde_json::to_string_pretty(&changes_json(&report))
@@ -602,7 +602,7 @@ mod tests {
     fn claims_json_matches_the_upstream_report() {
         let before = include_str!("fixtures/padded.demo");
         let after = include_str!("fixtures/check_plain.md");
-        let findings = findings(before, "padded.demo", "auto");
+        let findings = findings(before, "padded.demo", "auto").expect("lint");
         let report = compare_sentences(before, after, Some("padded.demo"), Some(&findings));
         let json = serde_json::to_string_pretty(&claims_json(&report)).expect("json");
         assert_eq!(json, include_str!("fixtures/claims_plain.json").trim_end());

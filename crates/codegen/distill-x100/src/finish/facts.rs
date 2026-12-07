@@ -72,15 +72,15 @@ pub fn padded_facts(run: &Value) -> Vec<String> {
             .collect::<Vec<_>>()
             .join("\n\n")
     );
-    let report = lint_source(
+    let Ok(report) = lint_source(
         &source,
         &LintOptions {
             profile: Some("message".to_owned()),
-            level: None,
-            format: None,
-            file: None,
+            ..Default::default()
         },
-    );
+    ) else {
+        return Vec::new();
+    };
     let found: Vec<_> = report
         .findings
         .iter()

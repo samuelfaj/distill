@@ -14,13 +14,15 @@ use super::facts::{
     inline_code_of, link_pairs_of, links_of, lists_of, looks_english, protected_regions, tables_of,
     text_facts,
 };
+use super::json_source::{entry_key, looks_translatable, parse_json_strings};
 use super::lint::{LintOptions, choose_format, lint_source};
 use super::model::{Finding, Report};
 use super::moved::moved_facts;
 use super::profiles::infer_profile;
 use super::report::counted;
+use super::structured::{is_entry_format, kv_comments, parse_structured};
 use super::text::{is_latin_script, js_number, round};
-use super::voice::Collector;
+use super::voice::{Collector, Voice, add_voice, compare_voice};
 
 const WRAPPER_RULES: &[&str] = &["chatbot-residue", "template-leftover"];
 const DEFAULT_PROSE_GROWTH: f64 = 1.1;
@@ -70,11 +72,27 @@ pub(crate) struct BurstPair {
 }
 
 #[derive(Serialize, Clone)]
+pub(crate) struct StringsStats {
+    pub total: usize,
+    pub changed: usize,
+}
+
+#[derive(Serialize, Clone)]
+pub(crate) struct StringsChanges {
+    pub total: usize,
+    pub changed: usize,
+    pub shorter: usize,
+    pub longer: usize,
+}
+
+#[derive(Serialize, Clone)]
 pub(crate) struct Changes {
     pub tells: Tells,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sentences: Option<Sentences>,
     pub facts: Vec<FactCount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strings: Option<StringsChanges>,
 }
 
 #[derive(Serialize, Clone)]
@@ -84,6 +102,8 @@ pub(crate) struct Stats {
     pub slop: ScorePair,
     pub clarity: ScorePair,
     pub burstiness: BurstPair,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strings: Option<StringsStats>,
 }
 
 #[derive(Serialize, Clone)]
@@ -104,6 +124,8 @@ struct CollectorState {
     warnings: Vec<Issue>,
     facts: Vec<FactCount>,
     lengths: (usize, usize),
+    voice_before: Voice,
+    voice_after: Voice,
 }
 
 impl CollectorState {
@@ -113,6 +135,8 @@ impl CollectorState {
             warnings: Vec::new(),
             facts: Vec::new(),
             lengths: (0, 0),
+            voice_before: Voice::default(),
+            voice_after: Voice::default(),
         }
     }
 
@@ -928,18 +952,19 @@ fn compare_prose(before: &str, after: &str, english: bool, c: &mut CollectorStat
     );
 }
 
-fn wrapper_findings(source: &str, options: &LintOptions) -> Vec<Finding> {
+fn wrapper_findings(source: &str, options: &LintOptions) -> Result<Vec<Finding>, String> {
     let article = LintOptions {
         profile: Some("article".to_owned()),
         level: options.level.clone(),
         format: options.format.clone(),
         file: options.file.clone(),
+        ..Default::default()
     };
-    lint_source(source, &article)
+    Ok(lint_source(source, &article)?
         .findings
         .into_iter()
         .filter(|finding| WRAPPER_RULES.contains(&finding.rule.as_str()))
-        .collect()
+        .collect())
 }
 
 fn weight_of(report: &Report, rule: &str) -> f64 {
@@ -965,6 +990,7 @@ struct Context {
     level: String,
     format: String,
     file: Option<String>,
+    column: Option<String>,
 }
 
 fn burstiness_band(report: &Report) -> Option<String> {
@@ -988,17 +1014,17 @@ fn lint_warnings(
     c: &mut CollectorState,
     english: bool,
     max_growth: f64,
-) {
+) -> Result<(), String> {
     let options = LintOptions {
         profile: Some(context.profile.clone()),
         level: Some(context.level.clone()),
         format: Some(context.format.clone()),
         file: context.file.clone(),
+        column: context.column.clone(),
+        ..Default::default()
     };
-    let wrappers_before = wrapper_findings("", &options);
-    let _ = wrappers_before;
     let mut inherited: HashMap<String, usize> = HashMap::new();
-    for finding in wrapper_findings("", &options) {
+    for finding in wrapper_findings("", &options)? {
         *inherited.entry(signature(&finding)).or_default() += 1;
     }
     let _ = inherited;
@@ -1094,20 +1120,28 @@ fn lint_warnings(
             ),
         );
     }
+    Ok(())
 }
 
-fn wrapper_error(before: &str, after: &str, context: &Context, c: &mut CollectorState) {
+fn wrapper_error(
+    before: &str,
+    after: &str,
+    context: &Context,
+    c: &mut CollectorState,
+) -> Result<(), String> {
     let options = LintOptions {
         profile: Some(context.profile.clone()),
         level: Some(context.level.clone()),
         format: Some(context.format.clone()),
         file: context.file.clone(),
+        column: context.column.clone(),
+        ..Default::default()
     };
     let mut inherited: HashMap<String, usize> = HashMap::new();
-    for finding in wrapper_findings(before, &options) {
+    for finding in wrapper_findings(before, &options)? {
         *inherited.entry(signature(&finding)).or_default() += 1;
     }
-    for finding in wrapper_findings(after, &options) {
+    for finding in wrapper_findings(after, &options)? {
         let key = signature(&finding);
         let left = inherited.get(&key).copied().unwrap_or(0);
         if left > 0 {
@@ -1123,13 +1157,16 @@ fn wrapper_error(before: &str, after: &str, context: &Context, c: &mut Collector
         );
         break;
     }
+    Ok(())
 }
 
+#[derive(Default)]
 pub(crate) struct CheckOptions {
     pub profile: Option<String>,
     pub level: Option<String>,
     pub format: Option<String>,
     pub file: Option<String>,
+    pub column: Option<String>,
     pub max_growth: Option<f64>,
 }
 
@@ -1165,7 +1202,9 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
     };
     let was = line_ends(before);
     let now = line_ends(after);
-    let english = if format == "lines" {
+    let english = if format == "xml" {
+        android_strings_look_english(&was)
+    } else if is_entry_format(&format) || format == "lines" {
         looks_english(&was)
     } else {
         document_looks_english(&was)
@@ -1187,13 +1226,36 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
         level: level.clone(),
         format: format.clone(),
         file: options.file.clone(),
+        column: options.column.clone(),
     };
+    let mut strings: Option<(usize, usize)> = None;
     if !identical && !after.trim().is_empty() {
-        if format == "lines" {
+        if is_entry_format(&format) {
+            strings = Some(compare_structured(
+                &was,
+                &now,
+                &format,
+                &mut c,
+                STRING_GROWTH,
+                options.column.as_deref(),
+            ));
+        } else if format == "lines" {
             compare_lines(&was, &now, &mut c, STRING_GROWTH);
         } else {
             compare_prose(&was, &now, english, &mut c);
         }
+        compare_xml(
+            before,
+            after,
+            &mut c,
+            options.file.as_deref(),
+            format == "xml",
+        );
+    }
+    if strings.is_some() && english {
+        let before_voice = c.voice_before;
+        let after_voice = c.voice_after;
+        compare_voice(&before_voice, &after_voice, &profile, &level, &mut c);
     }
     let mut stats = None;
     if !identical && !after.trim().is_empty() {
@@ -1202,20 +1264,26 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
             level: Some(level.clone()),
             format: Some(format.clone()),
             file: options.file.clone(),
+            column: options.column.clone(),
+            ..Default::default()
         };
         let was_report = lint_source(&was, &lint_options);
         let now_report = lint_source(&now, &lint_options);
-        wrapper_error(&was, &now, &context, &mut c);
-        lint_warnings(
-            &was_report,
-            &now_report,
-            &context,
-            &mut c,
-            english,
-            max_growth,
-        );
-        let sentence_report: Option<SentenceReport> =
-            if format == "prose" && !identical && !after.trim().is_empty() && is_latin_script(&was)
+        if let (Ok(was_report), Ok(now_report)) = (was_report, now_report) {
+            wrapper_error(&was, &now, &context, &mut c).ok();
+            lint_warnings(
+                &was_report,
+                &now_report,
+                &context,
+                &mut c,
+                english,
+                max_growth,
+            )
+            .ok();
+            let sentence_report: Option<SentenceReport> = if format == "prose"
+                && !identical
+                && !after.trim().is_empty()
+                && is_latin_script(&was)
             {
                 Some(compare_sentences(
                     &was,
@@ -1226,55 +1294,63 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
             } else {
                 None
             };
-        let sentences_stats = sentence_report.as_ref().and_then(|sentences| {
-            moved_facts(sentences, &mut c, &was, &now, options.file.as_deref());
-            if english {
-                Some(sentence_changes(
-                    sentences,
-                    &was_report.findings,
-                    &profile,
-                    &level,
-                    &mut c,
-                ))
+            let sentences_stats = sentence_report.as_ref().and_then(|sentences| {
+                moved_facts(sentences, &mut c, &was, &now, options.file.as_deref());
+                if english {
+                    Some(sentence_changes(
+                        sentences,
+                        &was_report.findings,
+                        &profile,
+                        &level,
+                        &mut c,
+                    ))
+                } else {
+                    None
+                }
+            });
+            let growth = if was_report.metrics.words.0 != 0.0 {
+                now_report.metrics.words.0 / was_report.metrics.words.0
             } else {
-                None
-            }
-        });
-        let growth = if was_report.metrics.words.0 != 0.0 {
-            now_report.metrics.words.0 / was_report.metrics.words.0
-        } else {
-            1.0
-        };
-        stats = Some(Stats {
-            changes: Changes {
-                tells: tell_changes(&was_report, &now_report),
-                sentences: sentences_stats,
-                facts: c.facts.clone(),
-            },
-            words: Words {
-                before: was_report.metrics.words.0 as usize,
-                after: now_report.metrics.words.0 as usize,
-                growth: round(growth, 2).into(),
-            },
-            slop: ScorePair {
-                before: was_report.scores.slop.0.into(),
-                after: now_report.scores.slop.0.into(),
-                before_band: was_report.scores.slop_band.clone(),
-                after_band: now_report.scores.slop_band.clone(),
-            },
-            clarity: ScorePair {
-                before: was_report.scores.clarity.0.into(),
-                after: now_report.scores.clarity.0.into(),
-                before_band: was_report.scores.clarity_band.clone(),
-                after_band: now_report.scores.clarity_band.clone(),
-            },
-            burstiness: BurstPair {
-                before: was_report.metrics.burstiness.0.into(),
-                after: now_report.metrics.burstiness.0.into(),
-                before_band: burstiness_band(&was_report),
-                after_band: burstiness_band(&now_report),
-            },
-        });
+                1.0
+            };
+            stats = Some(Stats {
+                changes: Changes {
+                    tells: tell_changes(&was_report, &now_report),
+                    sentences: sentences_stats,
+                    facts: c.facts.clone(),
+                    strings: strings.map(|(total, changed)| StringsChanges {
+                        total,
+                        changed,
+                        shorter: c.lengths.0,
+                        longer: c.lengths.1,
+                    }),
+                },
+                words: Words {
+                    before: was_report.metrics.words.0 as usize,
+                    after: now_report.metrics.words.0 as usize,
+                    growth: round(growth, 2).into(),
+                },
+                slop: ScorePair {
+                    before: was_report.scores.slop.0.into(),
+                    after: now_report.scores.slop.0.into(),
+                    before_band: was_report.scores.slop_band.clone(),
+                    after_band: now_report.scores.slop_band.clone(),
+                },
+                clarity: ScorePair {
+                    before: was_report.scores.clarity.0.into(),
+                    after: now_report.scores.clarity.0.into(),
+                    before_band: was_report.scores.clarity_band.clone(),
+                    after_band: now_report.scores.clarity_band.clone(),
+                },
+                burstiness: BurstPair {
+                    before: was_report.metrics.burstiness.0.into(),
+                    after: now_report.metrics.burstiness.0.into(),
+                    before_band: burstiness_band(&was_report),
+                    after_band: burstiness_band(&now_report),
+                },
+                strings: strings.map(|(total, changed)| StringsStats { total, changed }),
+            });
+        }
     }
     CheckResult {
         ok: c.errors.is_empty(),
@@ -1300,6 +1376,314 @@ fn non_empty_lines(source: &str) -> Vec<(usize, String)> {
         .collect()
 }
 
+struct StructuredView {
+    key: String,
+    value: String,
+    locked: bool,
+    start: usize,
+    end: usize,
+}
+
+fn json_views(source: &str) -> Result<Vec<StructuredView>, String> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut views = Vec::new();
+    for string in parse_json_strings(source)? {
+        let base = entry_key(&string);
+        let count = {
+            let entry = seen.entry(base.clone()).or_insert(0);
+            *entry += 1;
+            *entry
+        };
+        let key = if count > 1 {
+            format!("{base}#{count}")
+        } else {
+            base
+        };
+        let locked = string.meta || !looks_translatable(&string.value);
+        views.push(StructuredView {
+            key,
+            value: string.value,
+            locked,
+            start: string.start,
+            end: string.end,
+        });
+    }
+    Ok(views)
+}
+
+fn structured_views(
+    source: &str,
+    format: &str,
+    column: Option<&str>,
+) -> Result<Vec<StructuredView>, String> {
+    if format == "json" {
+        return json_views(source);
+    }
+    Ok(parse_structured(source, format, column)?
+        .into_iter()
+        .map(|entry| {
+            let value = entry.text;
+            let locked = entry.locked || !looks_translatable(&value);
+            StructuredView {
+                key: entry.key,
+                value,
+                locked,
+                start: entry.start,
+                end: entry.end,
+            }
+        })
+        .collect())
+}
+
+fn json_skeleton(source: &str) -> Result<String, String> {
+    static SPACE: OnceLock<Regex> = OnceLock::new();
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    for string in parse_json_strings(source)? {
+        out.push_str(&source[cursor..string.start]);
+        out.push_str("\"\"");
+        cursor = string.end;
+    }
+    out.push_str(&source[cursor..]);
+    Ok(regex(&SPACE, r"[\s\u{feff}]+")
+        .replace_all(&out, "")
+        .into_owned())
+}
+
+fn skeleton_of_views(source: &str, views: &[StructuredView]) -> String {
+    let mut rest = String::new();
+    let mut at = 0usize;
+    for view in views {
+        rest.push_str(&source[at..view.start]);
+        at = view.end;
+    }
+    rest.push_str(&source[at..]);
+    rest.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_end()
+        .to_owned()
+}
+
+fn xml_skeleton(source: &str, views: &[StructuredView]) -> String {
+    static COMMENT: OnceLock<Regex> = OnceLock::new();
+    static SPACE: OnceLock<Regex> = OnceLock::new();
+    let body = skeleton_of_views(source, views);
+    let body = regex(&COMMENT, r"(?s)<!--.*?-->").replace_all(&body, "");
+    regex(&SPACE, r"[\s\u{feff}]+")
+        .replace_all(&body, "")
+        .into_owned()
+}
+
+fn compare_structured(
+    before: &str,
+    after: &str,
+    format: &str,
+    c: &mut CollectorState,
+    max_growth: f64,
+    column: Option<&str>,
+) -> (usize, usize) {
+    let was = match structured_views(before, format, column) {
+        Ok(views) => views,
+        Err(message) => {
+            c.error(
+                "invalid-original",
+                format!("the original does not parse as {format}: {message}"),
+            );
+            return (0, 0);
+        }
+    };
+    let now = match structured_views(after, format, column) {
+        Ok(views) => views,
+        Err(message) => {
+            c.error(
+                "invalid-rewrite",
+                format!("the rewrite does not parse as {format}: {message}"),
+            );
+            return (was.len(), 0);
+        }
+    };
+
+    if format == "json" {
+        let before_skeleton = json_skeleton(before).unwrap_or_default();
+        let after_skeleton = json_skeleton(after).unwrap_or_default();
+        if before_skeleton != after_skeleton {
+            c.error(
+                "structure-changed",
+                "keys, numbers, booleans, nesting or order changed outside the string values"
+                    .to_owned(),
+            );
+        }
+    }
+    let csv_skeleton = |source: &str, column: Option<&str>| {
+        parse_structured(source, "csv", column)
+            .map(|entries| super::structured::skeleton_of(source, &entries))
+            .unwrap_or_default()
+    };
+    if format == "csv" && csv_skeleton(before, column) != csv_skeleton(after, column) {
+        c.error(
+            "structure-changed",
+            "a header, key, delimiter, row or cell outside the text column changed".to_owned(),
+        );
+    }
+    if format == "kv" {
+        let lost = diff_counts(&kv_comments(before), &kv_comments(after));
+        if !lost.0.is_empty() || !lost.1.is_empty() {
+            let mut items = lost.0;
+            items.extend(lost.1);
+            c.warn(
+                "comments-changed",
+                format!("comment lines changed: {}", show(&items, 5)),
+            );
+        }
+    }
+    if format == "xml" {
+        if xml_skeleton(before, &was) != xml_skeleton(after, &now) {
+            c.error(
+                "structure-changed",
+                "an element, attribute or text outside the strings changed".to_owned(),
+            );
+        }
+        let lost = diff_counts(&comments_of(before), &comments_of(after));
+        if !lost.0.is_empty() || !lost.1.is_empty() {
+            let mut items = lost.0;
+            items.extend(lost.1);
+            c.warn(
+                "comments-changed",
+                format!("XML comments changed: {}", show(&items, 5)),
+            );
+        }
+    }
+
+    let after_by_key: HashMap<&str, &StructuredView> =
+        now.iter().map(|view| (view.key.as_str(), view)).collect();
+    let before_keys: HashSet<&str> = was.iter().map(|view| view.key.as_str()).collect();
+    let missing: Vec<String> = was
+        .iter()
+        .filter(|view| !after_by_key.contains_key(view.key.as_str()))
+        .map(|view| view.key.clone())
+        .collect();
+    let added: Vec<String> = now
+        .iter()
+        .filter(|view| !before_keys.contains(view.key.as_str()))
+        .map(|view| view.key.clone())
+        .collect();
+    if !missing.is_empty() {
+        c.error(
+            "key-missing",
+            format!("keys missing from the rewrite: {}", show(&missing, 5)),
+        );
+    }
+    if !added.is_empty() {
+        c.error(
+            "key-added",
+            format!("keys added by the rewrite: {}", show(&added, 5)),
+        );
+    }
+
+    let mut changed = 0usize;
+    for view in &was {
+        let Some(other) = after_by_key.get(view.key.as_str()) else {
+            continue;
+        };
+        if other.value == view.value {
+            continue;
+        }
+        if view.locked {
+            let before_value: String = view.value.chars().take(50).collect();
+            let after_value: String = other.value.chars().take(50).collect();
+            c.error(
+                "locked-string-changed",
+                format!(
+                    "{}: value is not UI text and must not change (\"{before_value}\" became \"{after_value}\")",
+                    view.key
+                ),
+            );
+            continue;
+        }
+        if compare_string_pair(&view.key, &view.value, &other.value, c, max_growth) {
+            changed += 1;
+        }
+    }
+    (was.iter().filter(|view| !view.locked).count(), changed)
+}
+
+fn compare_xml(
+    before: &str,
+    after: &str,
+    c: &mut CollectorState,
+    file: Option<&str>,
+    syntax_reported: bool,
+) {
+    let trimmed = before
+        .strip_prefix('\u{feff}')
+        .unwrap_or(before)
+        .trim_start();
+    if !trimmed.starts_with('<') {
+        return;
+    }
+    let was = super::xml::inspect_xml(before);
+    if was.error.is_some() {
+        return;
+    }
+    let now = super::xml::inspect_xml(after);
+    if let Some((message, line)) = now.error {
+        if !syntax_reported {
+            c.error(
+                "invalid-rewrite",
+                format!("the rewrite does not parse as xml: {message} at line {line}"),
+            );
+        }
+        return;
+    }
+    if !super::xml::is_android_resources(before, file) {
+        return;
+    }
+    let key_of =
+        |problem: &super::xml::AndroidProblem| format!("{}\n{}", problem.problem, problem.string);
+    let mut known: HashMap<String, usize> = HashMap::new();
+    for problem in &was.android {
+        *known.entry(key_of(problem)).or_insert(0) += 1;
+    }
+    for problem in &now.android {
+        let key = key_of(problem);
+        let left = known.get(&key).copied().unwrap_or(0);
+        if left > 0 {
+            known.insert(key, left - 1);
+            continue;
+        }
+        let shown: String = if problem.string.chars().count() > 60 {
+            format!("{}...", problem.string.chars().take(57).collect::<String>())
+        } else {
+            problem.string.clone()
+        };
+        let message = format!(
+            "line {}: {}: \"{}\"",
+            problem.line,
+            super::xml::android_problem_message(problem.problem),
+            shown
+        );
+        if problem.problem == "quote" {
+            c.error("android-quote", message);
+        } else {
+            c.warn("android-apostrophe", message);
+        }
+    }
+}
+
+fn android_strings_look_english(source: &str) -> bool {
+    match parse_structured(source, "xml", None) {
+        Ok(entries) => looks_english(
+            &entries
+                .iter()
+                .filter(|entry| !entry.locked)
+                .map(|entry| entry.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Err(_) => looks_english(source),
+    }
+}
+
 fn compare_string_pair(
     key: &str,
     was: &str,
@@ -1322,6 +1706,11 @@ fn compare_string_pair(
         true,
         Some(key),
     );
+    let word_count = |text: &str| text.split_whitespace().count();
+    if word_count(now) * 3 >= word_count(was) * 2 {
+        add_voice(&mut c.voice_before, was);
+        add_voice(&mut c.voice_after, now);
+    }
     if now.len() < was.len() {
         c.lengths.0 += 1;
     } else if now.len() > was.len() {
@@ -1429,6 +1818,12 @@ pub(crate) fn format_check(
             js_number(stats.burstiness.before.0),
             js_number(stats.burstiness.after.0)
         ));
+        if let Some(strings) = &stats.strings {
+            lines.push(format!(
+                "  strings: {} of {} changed",
+                strings.changed, strings.total
+            ));
+        }
         lines.extend(format_changes(&stats.changes));
     }
     fn section(lines: &mut Vec<String>, label: &str, items: &[Issue], max: usize) {
@@ -1536,6 +1931,16 @@ fn format_changes(changes: &Changes) -> Vec<String> {
             }
         ));
     }
+    if let Some(strings) = &changes.strings
+        && (strings.shorter > 0 || strings.longer > 0)
+    {
+        lines.push(format!(
+            "  strings: {} shorter, {} longer, {} the same length",
+            strings.shorter,
+            strings.longer,
+            strings.changed - strings.shorter - strings.longer
+        ));
+    }
     let rules = |items: &[RuleDelta]| {
         let shown: Vec<String> = items
             .iter()
@@ -1632,6 +2037,7 @@ mod tests {
                 format: None,
                 file: Some(file.to_owned()),
                 max_growth: None,
+                ..Default::default()
             },
         )
     }

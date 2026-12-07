@@ -129,15 +129,17 @@ pub(crate) fn run_demo(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         format: None,
         file: Some("rate-limits.md".to_owned()),
         max_growth: None,
+        ..Default::default()
     };
     let lint_options = || LintOptions {
         profile: Some("docs".to_owned()),
         level: None,
         format: None,
         file: Some("rate-limits.md".to_owned()),
+        ..Default::default()
     };
-    let before = lint_source(&padded, &lint_options());
-    let after = lint_source(&plain, &lint_options());
+    let before = lint_source(&padded, &lint_options()).map_err(Fail::new)?;
+    let after = lint_source(&plain, &lint_options()).map_err(Fail::new)?;
     let good = check_rewrite(&padded, &plain, &options);
     let bad = check_rewrite(&padded, &sabotaged, &options);
     let worked = good.ok && !bad.ok;

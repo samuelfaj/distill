@@ -2,13 +2,17 @@
 //! The writing checks of unslop-text, in Rust (`100x text`).
 
 mod align;
+mod apply;
+mod audit;
 mod changes;
 mod check;
 mod claims;
+mod csv;
 mod demo;
 mod diff;
 mod facts;
 mod info;
+mod json_source;
 mod ledger;
 mod lint;
 mod markdown;
@@ -20,11 +24,14 @@ mod report;
 mod rules;
 mod snapshot;
 mod strength;
+mod strings_cmd;
+mod structured;
 #[allow(clippy::module_inception)]
 mod text;
 mod vocab;
 mod voice;
 mod voice_sheet;
+mod xml;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -152,6 +159,9 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         "rules" => info::run_rules(ctx, rest),
         "profiles" => info::run_profiles(ctx, rest),
         "demo" => demo::run_demo(ctx, rest),
+        "strings" => strings_cmd::run_strings(ctx, rest),
+        "apply" => apply::run_apply(ctx, rest),
+        "audit" => audit::run_audit(ctx, rest),
         "--help" | "-h" | "help" => {
             ctx.say(USAGE);
             Ok(0)
@@ -218,7 +228,6 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     )?;
     let column = parsed.value("column").map(str::to_owned);
     let all_strings = parsed.flag("all-strings");
-    let _ = (&column, all_strings);
     let json = parsed.flag("json");
     let summary = parsed.flag("summary");
     let full = parsed.flag("full");
@@ -256,13 +265,6 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     }
     let mut reports = Vec::new();
     for file in &files {
-        if file != "-"
-            && let Some(extension) = structured_extension(file)
-        {
-            return Err(Fail::new(format!(
-                "100x text lint does not read {extension} files in this version of Distill yet."
-            )));
-        }
         let source = read_source(file)?;
         let options = LintOptions {
             profile: if profile == "auto" {
@@ -281,8 +283,18 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             } else {
                 Some(file.clone())
             },
+            all_strings,
+            column: column.clone(),
         };
-        reports.push(lint_source(&source, &options));
+        reports.push(lint_source(&source, &options).map_err(|message| {
+            Fail::code(
+                2,
+                format!(
+                    "{}: {message}",
+                    if file == "-" { "stdin" } else { file.as_str() }
+                ),
+            )
+        })?);
     }
     if json {
         let text = if reports.len() == 1 {
@@ -658,9 +670,6 @@ fn run_check(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let before_path = &parsed.positionals[0];
     let after_path = &parsed.positionals[1];
     let max_growth = number_option(parsed.value("max-growth"), "max-growth", None, 0.01)?;
-    if let Some(fail) = structured_failure("check", &parsed.positionals) {
-        return Err(fail);
-    }
     let common = common_options(&parsed)?;
     let file = if before_path == "-" {
         after_path.clone()
@@ -676,6 +685,7 @@ fn run_check(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             level: common.level.clone(),
             format: common.format.clone(),
             file: Some(file),
+            column: common.column.clone(),
             max_growth,
         },
     );

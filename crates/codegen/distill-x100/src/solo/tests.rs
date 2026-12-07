@@ -590,6 +590,21 @@ fn solo_problems_hold_challenges_rounds_loops_and_started_helpers() {
 }
 
 #[test]
+fn an_invalid_byte_does_not_hide_valid_helper_rows() {
+    let temp = project();
+    let mut bytes = json!({
+        "at": "2026-01-01T00:00:00.000Z",
+        "model": "muse",
+        "status": "finished"
+    })
+    .to_string()
+    .into_bytes();
+    bytes.extend_from_slice(b"\n\xff\n");
+    fs::write(temp.path().join(".100x/helpers.jsonl"), bytes).expect("helpers");
+    assert_eq!(helper_runs_since(temp.path(), Some(0)), 1);
+}
+
+#[test]
 fn a_solo_round_that_lost_a_broken_suspicion_fails() {
     let temp = project();
     solo_project(&temp);

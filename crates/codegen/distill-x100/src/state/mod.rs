@@ -897,7 +897,10 @@ mod tests {
         let root = temp.path().join("project");
         std::fs::create_dir_all(root.join(".100x")).expect("100x");
         std::fs::write(root.join(".100x/STATE.md"), "Stage:  \nNext: x\n").expect("state");
-        assert!(earlier_run(&root).is_none(), "an empty stage does not begin a run");
+        assert!(
+            earlier_run(&root).is_none(),
+            "an empty stage does not begin a run"
+        );
 
         let global = temp.path().join("global");
         assert_eq!(init(&root, &global, &[]).0, 0);

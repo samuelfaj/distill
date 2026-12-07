@@ -4,7 +4,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -21,7 +20,16 @@ use super::{Browser, LaunchOptions, Page, find_browser};
 
 const VIEWPORT_CAP_MS: u64 = 240_000;
 
+#[cfg(test)]
+thread_local! {
+    static VIEWPORT_TIMEOUT_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 fn viewport_timeout_ms() -> u64 {
+    #[cfg(test)]
+    if let Some(ms) = VIEWPORT_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
+        return ms;
+    }
     parse_viewport_timeout(std::env::var("X100_VIEWPORT_TIMEOUT_MS").ok().as_deref())
 }
 
@@ -497,7 +505,7 @@ fn screenshot_to(
                     break;
                 }
                 attempt += 1;
-                sleep(Duration::from_millis(500));
+                page.sleep(Duration::from_millis(500))?;
             }
         }
     }
@@ -615,7 +623,7 @@ fn run_step(
         }
         "press" => page.press(&value_string(value))?,
         "type" => page.type_text(&value_string(value), 20)?,
-        "wait" => sleep(Duration::from_millis(number_value(value).max(0.0) as u64)),
+        "wait" => page.sleep(Duration::from_millis(number_value(value).max(0.0) as u64))?,
         "waitFor" => {
             let selector = value_string(value);
             if !page.wait_for_selector(&selector, 8000) {
@@ -640,7 +648,7 @@ fn run_step(
                 .and_then(|part| part.parse::<u32>().ok())
                 .unwrap_or(0);
             page.resize(width, height)?;
-            sleep(Duration::from_millis(400));
+            page.sleep(Duration::from_millis(400))?;
             *current_width = width;
         }
         "shot" => return Ok(Some(value_string(value))),
@@ -702,13 +710,13 @@ fn run_viewport(
     if let Some(wait) = &options.wait_for {
         if wait.chars().all(|character| character.is_ascii_digit()) {
             if let Ok(ms) = wait.parse::<u64>() {
-                sleep(Duration::from_millis(ms));
+                page.sleep(Duration::from_millis(ms))?;
             }
         } else {
             let _ = page.wait_for_selector(wait, 8000);
         }
     }
-    sleep(Duration::from_millis(options.settle_ms));
+    page.sleep(Duration::from_millis(options.settle_ms))?;
     if page.deadline_passed() {
         return Err(Fail::new(super::cdp::VIEWPORT_STOPPED));
     }
@@ -726,11 +734,14 @@ fn run_viewport(
             &mut runner.current_width,
         ) {
             Ok(Some(shot)) => {
-                sleep(Duration::from_millis(options.settle_ms / 2));
+                page.sleep(Duration::from_millis(options.settle_ms / 2))?;
                 runner.snap(&mut page, options, texts, &shot, Vec::new(), true)?;
             }
             Ok(None) => {}
             Err(error) => {
+                if error.message == super::cdp::VIEWPORT_STOPPED {
+                    return Err(error);
+                }
                 let label = recipe::step_label(step);
                 runner.snap(
                     &mut page,
@@ -755,7 +766,7 @@ fn run_viewport(
     }
     if options.resize_test {
         page.resize(viewport.h, viewport.w)?;
-        sleep(Duration::from_millis(500));
+        page.sleep(Duration::from_millis(500))?;
         runner.current_width = viewport.h;
         runner.snap(
             &mut page,
@@ -1306,6 +1317,51 @@ mod tests {
         assert_eq!(
             viewport_timeout_message(&viewport, 240_000),
             "the phone size took longer than 240 s and was stopped, because the page stopped answering"
+        );
+    }
+
+    #[test]
+    fn a_step_wait_past_the_viewport_deadline_stops_the_viewport_quickly() {
+        let Some(_) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the deadline test did not run");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let page = temp.path().join("index.html");
+        fs::write(&page, "<h1>hi</h1>").expect("page");
+        let out = temp.path().join("shots");
+        VIEWPORT_TIMEOUT_OVERRIDE.with(|cell| cell.set(Some(3_000)));
+        let started = Instant::now();
+        let (code, _, stderr) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &[
+                "shots",
+                page.to_str().expect("path"),
+                "--viewports",
+                "390x844",
+                "--steps",
+                r#"[{"wait":99999999}]"#,
+                "--out",
+                out.to_str().expect("path"),
+            ],
+        );
+        let elapsed = started.elapsed();
+        VIEWPORT_TIMEOUT_OVERRIDE.with(|cell| cell.set(None));
+        assert_eq!(code, 0, "{stderr}");
+        assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
+        let matrix: Value = serde_json::from_str(
+            &fs::read_to_string(out.join("matrix.json")).expect("matrix.json"),
+        )
+        .expect("json");
+        let state = &matrix["viewports"][0]["states"][0];
+        assert_eq!(state["name"], "failed", "{state}");
+        assert!(
+            state["findings"][0]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("took longer"),
+            "{state}"
         );
     }
 

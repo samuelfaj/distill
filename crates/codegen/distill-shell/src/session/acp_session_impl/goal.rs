@@ -3099,18 +3099,27 @@ impl SessionActor {
             .open_snapshot(prompt_id)
             .cloned()?;
         let root = self.tool_context.cwd.as_path().to_path_buf();
+        let owns_turn =
+            x100 && self.x100_run_owns_turn(self.jev_ledger.borrow().ultracode_review.started_at());
         let step = if snapshot == TurnSnapshot::NoRepository {
+            if owns_turn {
+                return None;
+            }
             self.jev_ledger
                 .borrow_mut()
                 .ultracode_review
                 .finish_unreviewed("no repository")
         } else {
             match capture_turn_patch(&root, &snapshot).await {
-                Err(error) => self
-                    .jev_ledger
-                    .borrow_mut()
-                    .ultracode_review
-                    .finish_unreviewed(&format!("turn patch unavailable: {error}")),
+                Err(error) => {
+                    if owns_turn {
+                        return None;
+                    }
+                    self.jev_ledger
+                        .borrow_mut()
+                        .ultracode_review
+                        .finish_unreviewed(&format!("turn patch unavailable: {error}"))
+                }
                 Ok(patch) if !has_non_prose(&patch.changes.changed_files) => return None,
                 Ok(patch) if x100 => {
                     // The patch's paths are relative to the git top level it
@@ -3121,8 +3130,6 @@ impl SessionActor {
                         .iter()
                         .map(|file| patch.toplevel.join(file))
                         .collect();
-                    let started = self.jev_ledger.borrow().ultracode_review.started_at();
-                    let owns_turn = self.x100_run_owns_turn(started);
                     match self.x100_proof_gaps(&root, &changed_files) {
                         Some(gaps) => {
                             let round = self.jev_ledger.borrow_mut().ultracode_review.proof_rework();
@@ -3326,10 +3333,10 @@ impl SessionActor {
             self.resolve_skeptic_panel(&assignment, skeptic_count, &event_tx, &inherit_tool_names)
                 .await
         };
-        if !escalation {
-            // The Judge line names the model each spawned reviewer really ran
-            // on; a fell-open override runs on the session model.
-            let reviewer_models = skeptic_overrides
+        // The Judge line names the model each spawned reviewer really ran on;
+        // a fell-open override runs on the session model.
+        let reviewer_models = (!escalation).then(|| {
+            skeptic_overrides
                 .iter()
                 .map(|override_| {
                     override_
@@ -3337,12 +3344,8 @@ impl SessionActor {
                         .clone()
                         .unwrap_or_else(|| model_id.clone())
                 })
-                .collect();
-            self.jev_ledger
-                .borrow_mut()
-                .ultracode_review
-                .record_reviewers(reviewer_models);
-        }
+                .collect::<Vec<_>>()
+        });
         let spawner: std::sync::Arc<dyn crate::session::goal_classifier::GoalClassifierSpawner> =
             std::sync::Arc::new(ChannelSpawner {
                 event_tx,
@@ -3389,6 +3392,12 @@ impl SessionActor {
             },
         )
         .await;
+        if let Some(models) = reviewer_models {
+            self.jev_ledger
+                .borrow_mut()
+                .ultracode_review
+                .record_judged_reviewers(&verdict, models);
+        }
         self.chat_state_handle.flush_harness_trace_turn();
         verdict
     }

@@ -159,7 +159,7 @@ impl SessionActor {
         if self
             .outstanding_reply_for_prompt(prompt_id)
             .await
-            .is_none_or(|reply| !reply.live_ids.is_empty())
+            .is_none_or(|reply| !reply.live_ids.is_empty() || reply.background_live)
             || self
                 .collect_todo_gate_input(prompt_id)
                 .await
@@ -188,17 +188,7 @@ impl SessionActor {
     pub(super) fn x100_judge_model(&self, session_model: &str) -> Option<String> {
         let config = crate::config::load_effective_config().ok()?;
         let pins = config.get("subagents")?.get("models")?;
-        let available = self.models_manager.models();
-        ["x100-judge", "code-reviewer"]
-            .iter()
-            .filter_map(|name| pins.get(*name)?.as_str())
-            .map(str::trim)
-            .filter(|model| !model.is_empty() && *model != session_model)
-            .find(|model| {
-                crate::agent::config::find_model_by_id(&available, model)
-                    .is_some_and(|entry| entry.info.user_selectable)
-            })
-            .map(str::to_owned)
+        judge_model_from_pins(pins, session_model, &self.models_manager.models())
     }
 
     /// The lines after the verification status of a 100x turn: how the
@@ -242,20 +232,46 @@ fn relative_changed_files(ledger: &std::path::Path, changed: &[std::path::PathBu
         .collect()
 }
 
+fn canonical_model_id(
+    available: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
+    model: &str,
+) -> String {
+    crate::agent::config::find_model_by_id(available, model)
+        .map(|entry| entry.info.model.clone())
+        .unwrap_or_else(|| model.to_owned())
+}
+
+/// The first configured judge pin this session can start that resolves to a
+/// model other than the session's. A pin naming the session model by its
+/// other id is skipped, so the next pin is tried.
+fn judge_model_from_pins(
+    pins: &toml::Value,
+    session_model: &str,
+    available: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
+) -> Option<String> {
+    let session = canonical_model_id(available, session_model);
+    ["x100-judge", "code-reviewer"]
+        .iter()
+        .filter_map(|name| pins.get(*name)?.as_str())
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .find(|model| {
+            crate::agent::config::find_model_by_id(available, model)
+                .filter(|entry| entry.info.user_selectable)
+                .is_some_and(|entry| entry.info.model != session)
+        })
+        .map(str::to_owned)
+}
+
 fn judge_line_with_models(
     session_model: &str,
     reviewers: &[String],
     available: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
 ) -> String {
-    let canonical = |model: &str| {
-        crate::agent::config::find_model_by_id(available, model)
-            .map(|entry| entry.info.model.clone())
-            .unwrap_or_else(|| model.to_owned())
-    };
-    let session = canonical(session_model);
+    let session = canonical_model_id(available, session_model);
     let mut models: Vec<String> = Vec::new();
     for reviewer in reviewers {
-        let model = canonical(reviewer);
+        let model = canonical_model_id(available, reviewer);
         if !models.contains(&model) {
             models.push(model);
         }
@@ -272,6 +288,20 @@ fn judge_line_with_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn model_entry(model: &str) -> crate::agent::config::ModelEntry {
+        crate::agent::config::ModelEntry {
+            info: crate::agent::config::ModelInfo {
+                model: model.to_owned(),
+                ..Default::default()
+            },
+            mtls_cert_dir: None,
+            api_key: None,
+            env_key: None,
+            auth_provider: None,
+            api_base_url: None,
+        }
+    }
 
     #[test]
     fn the_root_directive_states_the_skill_and_a_subagent_gets_its_task_only() {
@@ -315,24 +345,129 @@ mod tests {
     /// catalog key and its slug naming one model compare equal.
     #[test]
     fn the_judge_line_names_the_reviewer_model_by_canonical_id() {
-        let entry = |model: &str| crate::agent::config::ModelEntry {
-            info: crate::agent::config::ModelInfo {
-                model: model.to_owned(),
-                ..Default::default()
-            },
-            mtls_cert_dir: None,
-            api_key: None,
-            env_key: None,
-            auth_provider: None,
-            api_base_url: None,
-        };
         let models = indexmap::IndexMap::from([
-            ("judge-key".to_owned(), entry("judge/slug")),
-            ("session-key".to_owned(), entry("session/slug")),
+            ("judge-key".to_owned(), model_entry("judge/slug")),
+            ("session-key".to_owned(), model_entry("session/slug")),
         ]);
         let line = judge_line_with_models("session-key", &["judge-key".to_owned()], &models);
         assert_eq!(line, "Judge: judge/slug.");
         let line = judge_line_with_models("session-key", &["session/slug".to_owned()], &models);
         assert!(line.contains("self-review"), "{line}");
+    }
+
+    /// A pin naming the session model by its other id must be skipped so an
+    /// independent judge behind it is still tried.
+    #[test]
+    fn a_judge_pin_that_resolves_to_the_session_model_is_skipped() {
+        let models = indexmap::IndexMap::from([
+            ("judge-key".to_owned(), model_entry("judge/slug")),
+            ("session-key".to_owned(), model_entry("session/slug")),
+        ]);
+        let pins: toml::Value =
+            toml::from_str("x100-judge = \"session/slug\"\ncode-reviewer = \"judge-key\"\n")
+                .unwrap();
+        assert_eq!(
+            judge_model_from_pins(&pins, "session-key", &models),
+            Some("judge-key".to_owned())
+        );
+        let pins: toml::Value =
+            toml::from_str("x100-judge = \"session-key\"\ncode-reviewer = \"session/slug\"\n")
+                .unwrap();
+        assert_eq!(judge_model_from_pins(&pins, "session-key", &models), None);
+    }
+
+    /// A background child is not in `live_ids`; the driver must still stop
+    /// while it runs, or the turn continues under work it cannot see.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_run_driver_stops_while_a_background_child_is_live() {
+        use distill_tools::implementations::distill::task::types::{
+            SubagentEvent, SubagentOutstandingReply,
+        };
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let home = tempfile::tempdir().unwrap();
+                let _home = distill_test_support::EnvGuard::set("X100_HOME", home.path());
+                let project = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(project.path().join(".100x")).unwrap();
+                std::fs::write(
+                    project.path().join(".100x/STATE.md"),
+                    "Stage: build\nNext: test\n",
+                )
+                .unwrap();
+                let mut actor = super::support::plain_actor().await;
+                actor
+                    .execution_mode
+                    .store(distill_tool_types::ExecutionMode::X100);
+                actor.tool_context.cwd =
+                    distill_paths::AbsPathBuf::new(std::path::PathBuf::from(project.path()))
+                        .unwrap();
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                tokio::task::spawn_local(async move {
+                    while let Some(event) = rx.recv().await {
+                        if let SubagentEvent::Outstanding(request) = event {
+                            let _ = request.respond_to.send(SubagentOutstandingReply {
+                                live_ids: Vec::new(),
+                                background_live: true,
+                                subagent_usage_not_applied: false,
+                            });
+                        }
+                    }
+                });
+                actor.tool_context.subagent_event_tx = Some(tx);
+                actor.jev_ledger.borrow_mut().ultracode_review =
+                    crate::session::goal_classifier::turn_review::TurnReviewState::begin(
+                        "prompt-1",
+                        crate::session::goal_classifier::turn_snapshot::TurnSnapshot::NoRepository,
+                    );
+                assert!(actor.x100_run_driver("prompt-1").await.is_none());
+            })
+            .await;
+    }
+
+    /// A run's finish output must stay last, so an owned turn that cannot be
+    /// reviewed appends no status line.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_run_that_owns_the_turn_gets_no_status_line_without_a_repository_or_patch() {
+        use crate::session::goal_classifier::turn_review::TurnReviewState;
+        use crate::session::goal_classifier::turn_snapshot::TurnSnapshot;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let home = tempfile::tempdir().unwrap();
+                let _home = distill_test_support::EnvGuard::set("X100_HOME", home.path());
+                let project = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(project.path().join(".100x")).unwrap();
+                std::fs::write(
+                    project.path().join(".100x/STATE.md"),
+                    "Stage: build\nNext: test\n",
+                )
+                .unwrap();
+                let mut actor = super::support::plain_actor().await;
+                actor
+                    .execution_mode
+                    .store(distill_tool_types::ExecutionMode::X100);
+                actor.tool_context.cwd =
+                    distill_paths::AbsPathBuf::new(std::path::PathBuf::from(project.path()))
+                        .unwrap();
+                for snapshot in [
+                    TurnSnapshot::NoRepository,
+                    TurnSnapshot::Tree {
+                        tree: "not-a-tree".to_owned(),
+                        untracked: Default::default(),
+                    },
+                ] {
+                    actor.jev_ledger.borrow_mut().ultracode_review =
+                        TurnReviewState::begin("prompt-2", snapshot);
+                    assert!(actor.ultracode_turn_review("prompt-2").await.is_none());
+                    assert!(
+                        actor
+                            .jev_ledger
+                            .borrow()
+                            .ultracode_review
+                            .status_for("prompt-2")
+                            .is_none()
+                    );
+                }
+            })
+            .await;
     }
 }

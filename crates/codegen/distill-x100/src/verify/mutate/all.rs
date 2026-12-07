@@ -426,6 +426,8 @@ pub fn run(
     };
     let mut written = Vec::new();
     let mut kept = Vec::new();
+    // One progress clock for the whole `--all`, as upstream's one writer has.
+    let progress_started = std::time::Instant::now();
     for (index, group) in groups.iter().enumerate() {
         if !quiet {
             ctx.warn(format!(
@@ -449,6 +451,7 @@ pub fn run(
                 edits_file: None,
                 keep: false,
                 quiet,
+                progress_started: Some(progress_started),
             },
         )?;
         if result.errors.is_empty() {

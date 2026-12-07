@@ -186,13 +186,24 @@ pub struct Edits {
     pub sites: Vec<Site>,
 }
 
+/// `String(value)` for the values a JSON file can hold: an array joins its
+/// elements with commas, and an object is `[object Object]`.
 fn as_text(value: Option<&serde_json::Value>) -> String {
-    match value {
-        Some(serde_json::Value::String(text)) => text.clone(),
-        Some(serde_json::Value::Number(number)) => number.to_string(),
-        Some(serde_json::Value::Bool(flag)) => flag.to_string(),
-        _ => String::new(),
+    fn js_string(value: &serde_json::Value) -> String {
+        match value {
+            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::Number(number) => number
+                .as_f64()
+                .map_or_else(|| number.to_string(), super::tokenizer::js_number),
+            serde_json::Value::Bool(flag) => flag.to_string(),
+            serde_json::Value::Null => String::new(),
+            serde_json::Value::Array(items) => {
+                items.iter().map(js_string).collect::<Vec<_>>().join(",")
+            }
+            serde_json::Value::Object(_) => "[object Object]".to_owned(),
+        }
     }
+    value.map_or_else(String::new, js_string)
 }
 
 #[allow(
@@ -427,6 +438,27 @@ mod tests {
             true,
         )
         .expect("parses")
+    }
+
+    #[test]
+    fn an_array_file_name_is_joined_with_commas_as_javascript_names_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::write(
+            root.join("edits.json"),
+            r#"[{"file":["src","a.js"],"find":"===","replace":"!=="}]"#,
+        )
+        .expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        let edits = read_edits(root, root, &row, "edits.json");
+        assert_eq!(edits.errors.len(), 1, "{:?}", edits.errors);
+        assert!(
+            edits.errors[0].contains("src,a.js is not covered"),
+            "{:?}",
+            edits.errors
+        );
     }
 
     #[test]

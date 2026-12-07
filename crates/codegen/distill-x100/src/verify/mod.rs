@@ -273,8 +273,13 @@ fn parse_rows(text: &str, columns: &[&str]) -> Vec<Row> {
 
 /// A tab file's rows, decoded the way upstream `readFileSync(file, 'utf8')`
 /// does: invalid bytes become U+FFFD instead of emptying the file. A file that
-/// exists but cannot be read is an error; a missing one has no rows.
+/// exists but cannot be read is an error; a missing one has no rows. Upstream
+/// `existsSync` is false when any part of the path is not a folder, so a
+/// regular file named `verify` also reads as no rows rather than an error.
 fn read_rows(path: &Path, columns: &[&str]) -> Result<Vec<Row>, Fail> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
     match fs::read(path) {
         Ok(bytes) => Ok(parse_rows(&String::from_utf8_lossy(&bytes), columns)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -501,7 +506,10 @@ pub fn red_proof(
     command: Option<&str>,
 ) -> Result<RedBy, String> {
     let named = named.filter(|name| {
-        !name.is_empty() && !Path::new(name).is_absolute() && !name.split('/').any(|p| p == "..")
+        !name.is_empty()
+            && !Path::new(name).is_absolute()
+            && !Path::new(name).has_root()
+            && !name.split('/').any(|p| p == "..")
     });
     let file = match named {
         Some(name) => root.join(name),
@@ -648,10 +656,11 @@ fn check_row(root: &Path, row: &Row) -> Vec<String> {
             names.join(", ")
         ));
     }
-    if covers
-        .iter()
-        .any(|entry| Path::new(entry).is_absolute() || entry.split('/').any(|part| part == ".."))
-    {
+    if covers.iter().any(|entry| {
+        Path::new(entry).is_absolute()
+            || Path::new(entry).has_root()
+            || entry.split('/').any(|part| part == "..")
+    }) {
         errors.push("covers must stay inside the project".to_owned());
     }
     errors
@@ -1982,6 +1991,14 @@ mod tests {
             fs::create_dir_all(parent).expect("parent");
         }
         fs::write(path, text).expect("write");
+    }
+
+    #[test]
+    fn a_regular_file_where_the_verify_folder_belongs_reads_as_no_rows() {
+        let temp = tempfile::tempdir().expect("temp");
+        write(&temp.path().join("verify"), "not a folder");
+        let rows = read_rows(&ledger_file(temp.path()), LEDGER_COLUMNS).expect("no rows");
+        assert!(rows.is_empty(), "{rows:?}");
     }
 
     #[test]

@@ -131,15 +131,23 @@ pub fn agents() -> Vec<(&'static str, &'static [u8])> {
 /// agents folder, which skill and agent discovery scan.
 pub fn extract(global: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
     let agents = global.join("agents");
-    fs::create_dir_all(&agents)?;
-    for (name, bytes) in self::agents() {
-        let target = agents.join(name);
-        if fs::read(&target).ok().as_deref() != Some(bytes) {
-            write_atomic(&target, bytes)?;
+    let mut first_error = fs::create_dir_all(&agents).err();
+    if first_error.is_none() {
+        for (name, bytes) in self::agents() {
+            let target = agents.join(name);
+            if fs::read(&target).ok().as_deref() != Some(bytes)
+                && let Err(error) = write_atomic(&target, bytes)
+            {
+                first_error.get_or_insert(error);
+            }
         }
     }
-    let skills = extract_skills(global)?;
-    Ok((skills, agents))
+    // A failed agents write must not leave the skills out of date too.
+    let skills = extract_skills(global);
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok((skills?, agents)),
+    }
 }
 
 /// Writes a file through a temporary file in the same folder and renames it in,
@@ -470,6 +478,15 @@ fn injected_replace_failure() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agents_error_still_extracts_the_skills() {
+        let temp = tempfile::tempdir().expect("temp");
+        let global = temp.path();
+        fs::write(global.join("agents"), "not a folder").expect("write");
+        assert!(extract(global).is_err());
+        assert!(global.join("skills").join(VERSION_FILE).is_file());
+    }
 
     #[test]
     fn embeds_every_upstream_skill_and_reference() {

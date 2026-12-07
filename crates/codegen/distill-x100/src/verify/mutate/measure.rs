@@ -8,10 +8,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::plan::{self, BIGGEST_FILE, TIMEOUT_MOST};
@@ -210,6 +211,9 @@ pub struct MeasureOptions {
     pub edits_file: Option<String>,
     pub keep: bool,
     pub quiet: bool,
+    /// When the progress line's clock started. Upstream builds one progress
+    /// writer before measuring, so `--all` shares it across every property.
+    pub progress_started: Option<Instant>,
 }
 
 /// A covered file as upstream reads it: invalid bytes become U+FFFD instead of
@@ -341,15 +345,14 @@ fn machine_places(copy: &Path, root: &Path) -> Vec<(String, &'static str)> {
     spellings
 }
 
+/// Upstream `NAME_GOES_ON`: a letter, a digit, an underscore, a dash or a
+/// percent sign, or a dot and then one of the first three.
+static NAME_GOES_ON: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[\p{L}\p{N}_%-]|\.[\p{L}\p{N}_])").expect("the name pattern parses")
+});
+
 fn name_goes_on(text: &str, at: usize) -> bool {
-    let mut chars = text[at..].chars();
-    match chars.next() {
-        Some(c) if c.is_alphanumeric() || matches!(c, '_' | '%' | '-') => true,
-        Some('.') => chars
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_')),
-        _ => false,
-    }
+    NAME_GOES_ON.is_match(&text[at..])
 }
 
 fn write_place(text: &str, name: &str, word: &str) -> String {
@@ -386,7 +389,14 @@ fn tail(text: &str, copy: &Path, root: &Path) -> String {
             units -= c.len_utf16();
             cut = index + c.len_utf8();
         }
-        kept[cut..].to_owned()
+        // Upstream cuts at a UTF-16 index, which can land inside a surrogate
+        // pair; the lone half it keeps is U+FFFD when written.
+        let rest = &kept[cut..];
+        if units < OUTPUT_KEPT {
+            format!("\u{FFFD}{rest}")
+        } else {
+            rest.to_owned()
+        }
     } else {
         kept
     }
@@ -588,6 +598,7 @@ pub fn measure(
     row: &Row,
     options: MeasureOptions,
 ) -> Result<Measured, Fail> {
+    let progress_started = options.progress_started.unwrap_or_else(Instant::now);
     let id = row.get("id").map_or("", String::as_str).to_owned();
     let command = row.get("command").map_or("", String::as_str).to_owned();
     if row.get("kind").map_or("", String::as_str) == "waived"
@@ -747,7 +758,7 @@ pub fn measure(
         Arc::new(Mutex::new((0..planted.len()).map(|_| None).collect()));
     let row = Arc::new(row.clone());
     let progress = Arc::new(Mutex::new(Progress {
-        said: Instant::now(),
+        said: progress_started,
         done: 0,
         alive: 0,
         of: planted.len(),
@@ -1800,6 +1811,21 @@ mod tests {
         measured.max = Some(1.0);
         let text = summary(&measured).join("\n");
         assert!(text.contains("seed 5000000000"), "{text}");
+    }
+
+    #[test]
+    fn a_tail_cut_inside_a_surrogate_pair_keeps_a_replacement_character() {
+        let input = format!("\u{1f600}{}", "a".repeat(OUTPUT_KEPT - 1));
+        let text = tail(&input, Path::new("/copy"), Path::new("/root"));
+        assert!(text.starts_with('\u{FFFD}'), "{:?}", &text[..4]);
+    }
+
+    #[test]
+    fn a_combining_mark_is_not_a_letter_that_keeps_a_place_name() {
+        assert!(!name_goes_on("x\u{345}", 1), "a mark is not \\p{{L}}");
+        assert!(name_goes_on("x2", 1));
+        assert!(name_goes_on("x.y", 1));
+        assert!(!name_goes_on("x.", 1));
     }
 
     #[test]

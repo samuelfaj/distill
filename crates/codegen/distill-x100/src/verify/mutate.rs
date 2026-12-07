@@ -76,6 +76,7 @@ pub fn run(ctx: &mut Ctx<'_>, root: &Path, argv: &[String]) -> CmdResult {
         edits_file: edits_file(&parsed),
         keep: parsed.flag("keep"),
         quiet: parsed.flag("json"),
+        progress_started: None,
     };
     let result = measure::measure(ctx, root, row, options)?;
     if !result.errors.is_empty() {

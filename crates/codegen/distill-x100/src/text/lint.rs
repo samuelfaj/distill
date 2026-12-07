@@ -30,6 +30,8 @@ pub struct LintOptions {
     pub level: Option<String>,
     pub format: Option<String>,
     pub file: Option<String>,
+    pub all_strings: bool,
+    pub column: Option<String>,
 }
 
 pub fn band(score: f64, bands: &[(f64, &'static str)]) -> &'static str {
@@ -49,7 +51,7 @@ pub const SLOP_BANDS: &[(f64, &str)] = &[
 pub const CLARITY_BANDS: &[(f64, &str)] =
     &[(15.0, "clear"), (35.0, "fair"), (f64::INFINITY, "dense")];
 
-pub fn lint_source(source: &str, options: &LintOptions) -> Report {
+pub fn lint_source(source: &str, options: &LintOptions) -> Result<Report, String> {
     let level = options
         .level
         .clone()
@@ -67,7 +69,7 @@ pub fn lint_source(source: &str, options: &LintOptions) -> Report {
         options.format.as_deref(),
         source,
     );
-    let all = build_units(source, &format, options);
+    let all = build_units(source, &format, options)?;
     let units: Vec<Block> = all
         .iter()
         .filter(|unit| is_latin_script(&unit.text))
@@ -119,16 +121,35 @@ pub fn lint_source(source: &str, options: &LintOptions) -> Report {
     } else {
         None
     };
-    report
+    Ok(report)
 }
 
-fn build_units(source: &str, format: &str, options: &LintOptions) -> Vec<Block> {
+fn build_units(
+    source: &str,
+    format: &str,
+    options: &LintOptions,
+) -> Result<Vec<Block>, String> {
+    if super::structured::is_entry_format(format) {
+        let entries = super::structured::parse_structured(source, format, options.column.as_deref())?;
+        let chosen = if options.all_strings {
+            entries
+        } else {
+            entries
+                .into_iter()
+                .filter(|entry| !entry.locked && super::json_source::looks_translatable(&entry.text))
+                .collect()
+        };
+        return Ok(chosen
+            .into_iter()
+            .map(|entry| super::markdown::string_unit(&entry.text, entry.line, Some(entry.key)))
+            .collect());
+    }
     if format == "lines" {
-        super::markdown::line_units(source)
+        Ok(super::markdown::line_units(source))
     } else {
         let file_is_prose = options.file.as_deref().is_some_and(prose_extension);
         let line_paragraphs = !file_is_prose && lines_are_paragraphs(source);
-        parse_document(source, line_paragraphs)
+        Ok(parse_document(source, line_paragraphs))
     }
 }
 
@@ -552,11 +573,12 @@ mod tests {
             level: None,
             format: None,
             file: Some(file.to_owned()),
+            ..Default::default()
         }
     }
 
     fn check(source: &str, expected: &str, options: &LintOptions) {
-        let report = lint_source(source, options);
+        let report = lint_source(source, options).expect("lint");
         let actual = serde_json::to_string_pretty(&report).expect("json");
         assert_eq!(actual, expected.trim_end());
     }

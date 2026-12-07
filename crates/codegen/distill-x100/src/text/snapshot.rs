@@ -226,8 +226,11 @@ pub(crate) fn begin(
                 level: options.level.clone(),
                 format: options.format.clone(),
                 file: Some(file.clone()),
+                column: options.column.clone(),
+                ..Default::default()
             },
-        );
+        )
+        .map_err(|message| Fail::code(2, format!("{file}: {message}")))?;
         sources.push((file.clone(), source, report));
     }
     std::fs::create_dir_all(cwd.join(ROOT))?;

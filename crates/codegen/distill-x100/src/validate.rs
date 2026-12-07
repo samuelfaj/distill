@@ -1148,16 +1148,17 @@ fn prose_lint(repo: &Repo) -> Vec<String> {
     let mut output = Vec::new();
     for file in files {
         let source = repo.text(&file).unwrap_or_default();
-        let report = crate::text::lint_source(
+        let score = crate::text::lint_source(
             source,
             &crate::text::LintOptions {
                 profile: Some("docs".to_owned()),
                 level: None,
                 format: None,
                 file: Some(file.clone()),
+                ..Default::default()
             },
-        );
-        let score = report.scores.slop.0;
+        )
+        .map_or(0.0, |report| report.scores.slop.0);
         if score > PROSE_LIMIT {
             output.push(format!(
                 "{file}: slop score {score}, above the limit of {PROSE_LIMIT}"

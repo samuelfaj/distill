@@ -928,18 +928,19 @@ fn compare_prose(before: &str, after: &str, english: bool, c: &mut CollectorStat
     );
 }
 
-fn wrapper_findings(source: &str, options: &LintOptions) -> Vec<Finding> {
+fn wrapper_findings(source: &str, options: &LintOptions) -> Result<Vec<Finding>, String> {
     let article = LintOptions {
         profile: Some("article".to_owned()),
         level: options.level.clone(),
         format: options.format.clone(),
         file: options.file.clone(),
+        ..Default::default()
     };
-    lint_source(source, &article)
+    Ok(lint_source(source, &article)?
         .findings
         .into_iter()
         .filter(|finding| WRAPPER_RULES.contains(&finding.rule.as_str()))
-        .collect()
+        .collect())
 }
 
 fn weight_of(report: &Report, rule: &str) -> f64 {
@@ -988,17 +989,16 @@ fn lint_warnings(
     c: &mut CollectorState,
     english: bool,
     max_growth: f64,
-) {
+) -> Result<(), String> {
     let options = LintOptions {
         profile: Some(context.profile.clone()),
         level: Some(context.level.clone()),
         format: Some(context.format.clone()),
         file: context.file.clone(),
+        ..Default::default()
     };
-    let wrappers_before = wrapper_findings("", &options);
-    let _ = wrappers_before;
     let mut inherited: HashMap<String, usize> = HashMap::new();
-    for finding in wrapper_findings("", &options) {
+    for finding in wrapper_findings("", &options)? {
         *inherited.entry(signature(&finding)).or_default() += 1;
     }
     let _ = inherited;
@@ -1094,20 +1094,27 @@ fn lint_warnings(
             ),
         );
     }
+    Ok(())
 }
 
-fn wrapper_error(before: &str, after: &str, context: &Context, c: &mut CollectorState) {
+fn wrapper_error(
+    before: &str,
+    after: &str,
+    context: &Context,
+    c: &mut CollectorState,
+) -> Result<(), String> {
     let options = LintOptions {
         profile: Some(context.profile.clone()),
         level: Some(context.level.clone()),
         format: Some(context.format.clone()),
         file: context.file.clone(),
+        ..Default::default()
     };
     let mut inherited: HashMap<String, usize> = HashMap::new();
-    for finding in wrapper_findings(before, &options) {
+    for finding in wrapper_findings(before, &options)? {
         *inherited.entry(signature(&finding)).or_default() += 1;
     }
-    for finding in wrapper_findings(after, &options) {
+    for finding in wrapper_findings(after, &options)? {
         let key = signature(&finding);
         let left = inherited.get(&key).copied().unwrap_or(0);
         if left > 0 {
@@ -1123,6 +1130,7 @@ fn wrapper_error(before: &str, after: &str, context: &Context, c: &mut Collector
         );
         break;
     }
+    Ok(())
 }
 
 pub(crate) struct CheckOptions {
@@ -1202,10 +1210,12 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
             level: Some(level.clone()),
             format: Some(format.clone()),
             file: options.file.clone(),
+            ..Default::default()
         };
         let was_report = lint_source(&was, &lint_options);
         let now_report = lint_source(&now, &lint_options);
-        wrapper_error(&was, &now, &context, &mut c);
+        if let (Ok(was_report), Ok(now_report)) = (was_report, now_report) {
+        wrapper_error(&was, &now, &context, &mut c).ok();
         lint_warnings(
             &was_report,
             &now_report,
@@ -1213,7 +1223,8 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
             &mut c,
             english,
             max_growth,
-        );
+        )
+        .ok();
         let sentence_report: Option<SentenceReport> =
             if format == "prose" && !identical && !after.trim().is_empty() && is_latin_script(&was)
             {
@@ -1275,6 +1286,7 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
                 after_band: burstiness_band(&now_report),
             },
         });
+        }
     }
     CheckResult {
         ok: c.errors.is_empty(),

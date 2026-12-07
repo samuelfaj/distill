@@ -5,8 +5,10 @@ mod align;
 mod changes;
 mod check;
 mod claims;
+mod csv;
 mod diff;
 mod facts;
+mod json_source;
 mod lint;
 mod markdown;
 mod model;
@@ -16,10 +18,12 @@ mod report;
 mod rules;
 mod snapshot;
 mod strength;
+mod structured;
 #[allow(clippy::module_inception)]
 mod text;
 mod vocab;
 mod voice;
+mod xml;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -202,7 +206,6 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     )?;
     let column = parsed.value("column").map(str::to_owned);
     let all_strings = parsed.flag("all-strings");
-    let _ = (&column, all_strings);
     let json = parsed.flag("json");
     let summary = parsed.flag("summary");
     let full = parsed.flag("full");
@@ -240,13 +243,6 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     }
     let mut reports = Vec::new();
     for file in &files {
-        if file != "-"
-            && let Some(extension) = structured_extension(file)
-        {
-            return Err(Fail::new(format!(
-                "100x text lint does not read {extension} files in this version of Distill yet."
-            )));
-        }
         let source = read_source(file)?;
         let options = LintOptions {
             profile: if profile == "auto" {
@@ -265,8 +261,18 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             } else {
                 Some(file.clone())
             },
+            all_strings,
+            column: column.clone(),
         };
-        reports.push(lint_source(&source, &options));
+        reports.push(lint_source(&source, &options).map_err(|message| {
+            Fail::code(
+                2,
+                format!(
+                    "{}: {message}",
+                    if file == "-" { "stdin" } else { file.as_str() }
+                ),
+            )
+        })?);
     }
     if json {
         let text = if reports.len() == 1 {

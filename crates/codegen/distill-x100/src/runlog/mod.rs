@@ -3,5 +3,6 @@
 
 pub mod clock;
 pub mod decisions;
+pub mod in_progress;
 pub mod lineup;
 pub mod runfile;

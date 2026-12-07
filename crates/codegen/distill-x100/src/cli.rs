@@ -346,7 +346,13 @@ pub fn main(argv: &[String]) -> i32 {
         out: &mut out,
         err: &mut err,
     };
-    let code = run(&mut ctx, argv);
+    let code = match dispatch(&mut ctx, argv) {
+        Ok(code) => code,
+        Err(fail) => {
+            ctx.warn(format!("100x: {}", fail.message));
+            fail.code
+        }
+    };
     let _ = ctx.out.flush();
     code
 }

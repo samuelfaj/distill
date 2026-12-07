@@ -1,10 +1,893 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 //! The run facts, `.100x/run.json` (upstream `lib/runfile.mjs`, `100x run`).
 
-use crate::{CmdResult, Ctx};
+use serde_json::{Map, Value, json};
 
-pub const USAGE: &str = "";
+use crate::runlog::lineup::lineup_problem;
+use crate::{CmdResult, Ctx, Fail};
 
-pub fn run(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
-    crate::cli::pending("run")
+pub const USAGE: &str = "
+100x run show [--json]
+100x run set <key> <value>
+100x run push <key> <value>
+100x run unset <key>
+
+Edits .100x/run.json, the facts about this run that `100x finish` checks and the report page shows.
+A value is read as JSON when it parses (3, true, {\"a\":1}, [\"x\"]) and as plain text otherwise, so
+`100x run set verdict ship` and `100x run set polishPasses 3` both work. A key that holds text keeps its text as typed.
+`push` appends to a list and makes it when missing. Pushing a second must-not-break check turns a single one into a list of two.
+A dotted key reaches inside objects and lists, for example review.status or mustNotBreak.0.status.
+Once a run is solo (`100x run set mode solo`) the flag stays: only the owner takes it off, by editing run.json by hand.
+Keys: title, pitch, verdict, verdictWhy, moment, url, runCmd, hero, tryFirst, mustNotBreak, review, polishPasses, features, nextAsks, ship, matrixSkipped, mode, lineup.
+Examples
+  100x run set verdict ship
+  100x run set verdictWhy \"The core stage held attention for a full minute.\"
+  100x run push tryFirst \"Tap the big button twenty times\"
+  100x run set tryFirst '[\"Tap the big button twenty times\",\"Open the shop\"]'
+  100x run push mustNotBreak '{\"kind\":\"screen-sizes\",\"status\":\"pass\",\"summary\":\"0 broken of 212 elements across 15 viewports\"}'
+  100x run set review '{\"status\":\"unreviewed\",\"note\":\"review is off in config\"}'
+";
+
+/// The keys a person or agent writes. Everything else in run.json is computed by `100x finish`.
+pub const RUN_KEYS: [&str; 18] = [
+    "title",
+    "pitch",
+    "verdict",
+    "verdictWhy",
+    "moment",
+    "url",
+    "runCmd",
+    "hero",
+    "tryFirst",
+    "mustNotBreak",
+    "review",
+    "polishPasses",
+    "features",
+    "nextAsks",
+    "ship",
+    "matrixSkipped",
+    "mode",
+    "lineup",
+];
+
+const LIST_KEYS: [&str; 4] = ["tryFirst", "nextAsks", "features", "mustNotBreak"];
+const UNSAFE: [&str; 3] = ["__proto__", "constructor", "prototype"];
+const VERDICT_WORDS: [&str; 3] = ["ship", "fine", "dud"];
+const TEXT_KEYS: [&str; 13] = [
+    "title",
+    "pitch",
+    "verdict",
+    "verdictWhy",
+    "moment",
+    "url",
+    "runCmd",
+    "hero",
+    "matrixSkipped",
+    "tryFirst",
+    "nextAsks",
+    "mode",
+    "lineup",
+];
+const SENTENCE_LISTS: [&str; 2] = ["tryFirst", "nextAsks"];
+
+fn has<'a>(list: &'a [&str], key: &str) -> bool {
+    list.contains(&key)
+}
+
+/// Legacy runs and registry rows used the verdict `wow` and the key `wow` for the signature moment.
+pub fn modern(run: &Value) -> Value {
+    let Value::Object(object) = run else {
+        return run.clone();
+    };
+    let has_old = object.contains_key("wow");
+    let old_verdict = object.get("verdict").and_then(Value::as_str) == Some("wow");
+    if !old_verdict && !has_old {
+        return run.clone();
+    }
+    let mut out = object.clone();
+    if old_verdict {
+        out.insert("verdict".to_owned(), Value::String("ship".to_owned()));
+    }
+    if has_old {
+        if !out.contains_key("moment") {
+            let moment = out.get("wow").cloned().unwrap_or(Value::Null);
+            out.insert("moment".to_owned(), moment);
+        }
+        out.shift_remove("wow");
+    }
+    Value::Object(out)
+}
+
+fn current_key(key: &str) -> &str {
+    if key == "wow" { "moment" } else { key }
+}
+
+/// The current name of a key a caller may have spelled with its legacy name.
+pub fn canonical_key(dotted: &str) -> String {
+    dotted
+        .split('.')
+        .enumerate()
+        .map(|(at, key)| if at == 0 { current_key(key) } else { key })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn list_words(key: &str) -> String {
+    if key == "features" {
+        r#"features is a list of features, each with a name and a cutHint. Add one with `100x run push features '{"name":"Prestige","cutHint":"delete src/prestige"}'`."#.to_owned()
+    } else {
+        format!(
+            "{key} is a list. Add one with `100x run push {key} \"<one line>\"`, or write the whole list with `100x run set {key} '[\"first\",\"second\"]'`."
+        )
+    }
+}
+
+fn is_feature(value: &Value) -> bool {
+    value.is_object()
+}
+
+fn is_feature_list(value: &Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|items| items.iter().all(is_feature))
+}
+
+/// What a list key says when it holds the wrong thing.
+pub fn list_problems(run: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    for key in SENTENCE_LISTS {
+        if let Some(value) = run.get(key).filter(|value| !value.is_null())
+            && !value.is_array()
+        {
+            problems.push(list_words(key));
+        }
+    }
+    if let Some(value) = run.get("features").filter(|value| !value.is_null())
+        && !is_feature_list(value)
+    {
+        problems.push(list_words("features"));
+    }
+    problems
+}
+
+fn js_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items.iter().map(js_string).collect::<Vec<_>>().join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
+    }
+}
+
+/// A value is JSON when it parses as JSON. A key that holds text keeps its text as typed.
+pub fn parse_value(dotted: &str, text: &str, push: bool) -> Value {
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+        return Value::String(text.to_owned());
+    };
+    let first = dotted.split('.').next().unwrap_or(dotted);
+    if !push
+        && has(&SENTENCE_LISTS, dotted)
+        && let Some(items) = parsed.as_array()
+    {
+        return Value::Array(
+            items
+                .iter()
+                .map(|item| Value::String(js_string(item)))
+                .collect(),
+        );
+    }
+    if has(&TEXT_KEYS, current_key(first)) && !parsed.is_string() {
+        return Value::String(text.to_owned());
+    }
+    parsed
+}
+
+fn keys_of(dotted: &str) -> Result<Vec<String>, Fail> {
+    let mut keys: Vec<String> = dotted
+        .split('.')
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if keys.is_empty() {
+        return Err(Fail::new(
+            "A key is needed, for example verdict or review.status.",
+        ));
+    }
+    if keys.iter().any(|key| has(&UNSAFE, key)) {
+        return Err(Fail::new(format!("The key \"{dotted}\" is not allowed.")));
+    }
+    keys[0] = current_key(&keys[0]).to_owned();
+    if !has(&RUN_KEYS, &keys[0]) {
+        return Err(Fail::new(format!(
+            "Unknown key \"{}\". The keys are {}.",
+            keys[0],
+            RUN_KEYS.join(", ")
+        )));
+    }
+    Ok(keys)
+}
+
+fn is_index(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_ascii_digit())
+}
+
+fn check(keys: &[String], value: &Value) -> Result<(), Fail> {
+    if keys.len() > 1 {
+        return Ok(());
+    }
+    let key = keys[0].as_str();
+    match key {
+        "verdict" => {
+            if !value.as_str().is_some_and(|word| has(&VERDICT_WORDS, word)) {
+                return Err(Fail::new(format!(
+                    "verdict must be one of {}.",
+                    VERDICT_WORDS.join(", ")
+                )));
+            }
+        }
+        "polishPasses" => {
+            if !value
+                .as_f64()
+                .is_some_and(|count| count.fract() == 0.0 && count >= 0.0)
+            {
+                return Err(Fail::new(
+                    "polishPasses must be a whole number, for example 3.",
+                ));
+            }
+        }
+        "mode" => {
+            if !value
+                .as_str()
+                .is_some_and(|mode| matches!(mode, "mockup" | "solo"))
+            {
+                return Err(Fail::new(
+                    "mode can only be mockup or solo. A normal run has no mode.",
+                ));
+            }
+        }
+        "lineup" => {
+            if let Some(problem) = lineup_problem(value) {
+                return Err(Fail::new(problem));
+            }
+        }
+        _ => {}
+    }
+    if has(&SENTENCE_LISTS, key) && !value.is_array() {
+        return Err(Fail::new(list_words(key)));
+    }
+    if key == "features" && !is_feature_list(value) {
+        return Err(Fail::new(list_words(key)));
+    }
+    Ok(())
+}
+
+fn new_container(next_key: &str) -> Value {
+    if is_index(next_key) {
+        Value::Array(Vec::new())
+    } else {
+        Value::Object(Map::new())
+    }
+}
+
+fn container<'a>(parent: &'a mut Value, key: &str, next_key: &str) -> &'a mut Value {
+    if let Value::Object(map) = parent {
+        let entry = map.entry(key.to_owned()).or_insert(Value::Null);
+        if !entry.is_object() && !entry.is_array() {
+            *entry = new_container(next_key);
+        }
+        return entry;
+    }
+    if let Value::Array(items) = parent {
+        let index = key.parse::<usize>().unwrap_or(0);
+        if index < items.len() {
+            if !items[index].is_object() && !items[index].is_array() {
+                items[index] = new_container(next_key);
+            }
+            return &mut items[index];
+        }
+        while items.len() < index {
+            items.push(Value::Null);
+        }
+        items.push(new_container(next_key));
+        return items.last_mut().expect("an item was just pushed");
+    }
+    *parent = Value::Object(Map::new());
+    container(parent, key, next_key)
+}
+
+fn child<'a>(parent: &'a mut Value, key: &str) -> Option<&'a mut Value> {
+    match parent {
+        Value::Object(map) => map.get_mut(key),
+        Value::Array(items) => key.parse::<usize>().ok().and_then(|at| items.get_mut(at)),
+        _ => None,
+    }
+}
+
+fn set_child(parent: &mut Value, key: &str, value: Value) {
+    match parent {
+        Value::Object(map) => {
+            map.insert(key.to_owned(), value);
+        }
+        Value::Array(items) => {
+            if let Some(index) = key.parse::<usize>().ok().filter(|at| *at <= items.len()) {
+                while items.len() < index {
+                    items.push(Value::Null);
+                }
+                if index == items.len() {
+                    items.push(value);
+                } else {
+                    items[index] = value;
+                }
+            }
+        }
+        _ => {
+            *parent = Value::Object(Map::new());
+            set_child(parent, key, value);
+        }
+    }
+}
+
+pub fn set_path(run: &mut Value, dotted: &str, value: Value) -> Result<(), Fail> {
+    let keys = keys_of(dotted)?;
+    let checked = if keys.len() == 1 && keys[0] == "verdict" {
+        modern(&json!({ "verdict": value }))
+            .get("verdict")
+            .cloned()
+            .unwrap_or(Value::Null)
+    } else {
+        value
+    };
+    check(&keys, &checked)?;
+    let mut node = run;
+    for pair in keys.windows(2) {
+        node = container(node, &pair[0], &pair[1]);
+    }
+    set_child(node, keys.last().expect("keys is not empty"), checked);
+    Ok(())
+}
+
+pub fn push_path(run: &mut Value, dotted: &str, value: Value) -> Result<(), Fail> {
+    let keys = keys_of(dotted)?;
+    let mut node = run;
+    for pair in keys.windows(2) {
+        node = container(node, &pair[0], &pair[1]);
+    }
+    let last = keys.last().expect("keys is not empty");
+    if keys.len() == 1 && last == "features" && !is_feature(&value) {
+        return Err(Fail::new(list_words(last)));
+    }
+    let current = child(node, last).cloned();
+    match current {
+        None => {
+            if keys.len() == 1 && !has(&LIST_KEYS, last) {
+                return Err(Fail::new(format!(
+                    "{dotted} is not a list, so nothing can be pushed onto it. Use set."
+                )));
+            }
+            set_child(node, last, Value::Array(vec![value]));
+        }
+        Some(Value::Array(mut items)) => {
+            items.push(value);
+            set_child(node, last, Value::Array(items));
+        }
+        Some(Value::Object(current)) if keys.len() == 1 && last == "mustNotBreak" => {
+            set_child(node, last, json!([current, value]));
+        }
+        Some(_) => {
+            return Err(Fail::new(format!(
+                "{dotted} is not a list, so nothing can be pushed onto it. Use set to replace it."
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn unset_path(run: &mut Value, dotted: &str) -> Result<bool, Fail> {
+    let keys = keys_of(dotted)?;
+    let mut node = run;
+    for key in &keys[..keys.len() - 1] {
+        node = match child(node, key) {
+            Some(next) if next.is_object() || next.is_array() => next,
+            _ => return Ok(false),
+        };
+    }
+    let last = keys.last().expect("keys is not empty");
+    match node {
+        Value::Object(map) => Ok(map.shift_remove(last).is_some()),
+        Value::Array(items) => match last.parse::<usize>() {
+            Ok(index) if index < items.len() => {
+                items.remove(index);
+                Ok(true)
+            }
+            _ => Ok(false),
+        },
+        _ => Ok(false),
+    }
+}
+
+fn unquote(value: &str) -> String {
+    let text = value.trim();
+    if let (Some(first), Some(last)) = (text.chars().next(), text.chars().last())
+        && (first == '"' || first == '\'')
+        && last == first
+        && text.len() >= 2
+    {
+        return text[1..text.len() - 1].to_owned();
+    }
+    text.to_owned()
+}
+
+/// The solo flag is one way for the life of a run.
+fn refuse_mode_change(run: &Value, key: &str, value: Option<&str>) -> Result<(), Fail> {
+    let solo = run.get("mode").and_then(Value::as_str) == Some("solo");
+    let is_mode = key == "mode" || key.starts_with("mode.");
+    if !is_mode || !solo {
+        return Ok(());
+    }
+    if key == "mode" && value.is_some_and(|value| unquote(value) == "solo") {
+        return Ok(());
+    }
+    Err(Fail::new(
+        "This is a solo run, and the solo flag stays for the life of the run. Taking it off is the owner's call, made by editing .100x/run.json by hand. Nothing in a solo run may start another model.",
+    ))
+}
+
+pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    let root = crate::project::require_root(&ctx.cwd, &ctx.global)?;
+    let sub = argv.first().map(String::as_str).unwrap_or("show");
+    let rest = argv.get(1..).unwrap_or(&[]);
+
+    if sub == "show" {
+        let mut run = crate::project::read_run(&root)?;
+        if run.is_null() {
+            run = Value::Object(Map::new());
+        }
+        let text = if rest.iter().any(|arg| arg == "--json") {
+            serde_json::to_string(&run)
+        } else {
+            serde_json::to_string_pretty(&run)
+        }
+        .map_err(|error| Fail::new(error.to_string()))?;
+        ctx.say(text);
+        return Ok(0);
+    }
+    if !matches!(sub, "set" | "push" | "unset") {
+        return Err(Fail::new(format!(
+            "unknown run command \"{sub}\". Use show, set, push or unset."
+        )));
+    }
+    let Some(key) = rest.first() else {
+        return Err(Fail::new(format!(
+            "Usage: 100x run {sub} <key>{}",
+            if sub == "unset" { "" } else { " <value>" }
+        )));
+    };
+    let mut run = crate::project::read_run(&root)?;
+    if run.is_null() {
+        run = Value::Object(Map::new());
+    }
+    let words = rest.get(1..).unwrap_or(&[]);
+    let canonical = canonical_key(key);
+    let value_text = if sub == "unset" {
+        None
+    } else {
+        Some(words.join(" "))
+    };
+    refuse_mode_change(&run, &canonical, value_text.as_deref())?;
+
+    if sub == "unset" {
+        if !unset_path(&mut run, key)? {
+            ctx.say(format!("{canonical} was not set"));
+        } else {
+            crate::project::write_run(&root, &run)?;
+            ctx.say(format!("removed {canonical}"));
+        }
+        return Ok(0);
+    }
+    if words.is_empty() {
+        return Err(Fail::new(format!("Usage: 100x run {sub} <key> <value>")));
+    }
+    let value = parse_value(key, &words.join(" "), sub == "push");
+    if sub == "set" {
+        set_path(&mut run, key, value)?;
+    } else {
+        push_path(&mut run, key, value)?;
+    }
+    crate::project::write_run(&root, &run)?;
+    ctx.say(format!(
+        "{} {canonical}",
+        if sub == "set" { "set" } else { "pushed onto" }
+    ));
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::cli::tests::run_in;
+
+    fn setup(temp: &tempfile::TempDir) -> std::path::PathBuf {
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(project.join(".100x")).expect("project");
+        project
+    }
+
+    fn read_run_file(project: &Path) -> Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(project.join(".100x/run.json")).expect("run.json"),
+        )
+        .expect("json")
+    }
+
+    #[test]
+    fn set_keeps_numbers_and_words_as_the_right_types_and_text_keys_stay_text() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        for args in [
+            vec!["run", "set", "verdict", "ship"],
+            vec!["run", "set", "polishPasses", "3"],
+            vec!["run", "set", "title", "2048"],
+            vec![
+                "run",
+                "set",
+                "pitch",
+                "An",
+                "idle",
+                "game",
+                "about",
+                "a",
+                "lighthouse.",
+            ],
+        ] {
+            let (code, _, err) = run_in(&project, &global, &args);
+            assert_eq!(code, 0, "{args:?}: {err}");
+        }
+        let run = read_run_file(&project);
+        assert_eq!(run.get("verdict").and_then(Value::as_str), Some("ship"));
+        assert_eq!(run.get("polishPasses").and_then(Value::as_u64), Some(3));
+        assert_eq!(run.get("title").and_then(Value::as_str), Some("2048"));
+        assert_eq!(
+            run.get("pitch").and_then(Value::as_str),
+            Some("An idle game about a lighthouse.")
+        );
+    }
+
+    #[test]
+    fn the_old_verdict_and_moment_spellings_store_and_print_the_new_words() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "verdict", "wow"]).0,
+            0
+        );
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &[
+                    "run",
+                    "set",
+                    "wow",
+                    "The first tap lights the whole screen."
+                ]
+            )
+            .0,
+            0
+        );
+        let run = read_run_file(&project);
+        assert_eq!(run.get("verdict").and_then(Value::as_str), Some("ship"));
+        assert_eq!(
+            run.get("moment").and_then(Value::as_str),
+            Some("The first tap lights the whole screen.")
+        );
+        assert!(!run.as_object().expect("object").contains_key("wow"));
+        let (_, shown, _) = run_in(&project, &global, &["run", "show", "--json"]);
+        assert!(shown.contains("\"moment\""));
+        assert!(!shown.contains("\"wow\""));
+        assert_eq!(run_in(&project, &global, &["run", "unset", "wow"]).0, 0);
+        assert!(
+            !read_run_file(&project)
+                .as_object()
+                .expect("object")
+                .contains_key("moment")
+        );
+    }
+
+    #[test]
+    fn a_run_json_that_no_longer_parses_says_how_to_start_a_fresh_one() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        std::fs::write(project.join(".100x/run.json"), "{ \"title\": ").expect("write");
+        let (code, _, err) = run_in(&project, &global, &["run", "set", "title", "Tip splitter"]);
+        assert_ne!(code, 0);
+        assert!(err.contains("Invalid JSON in"), "{err}");
+        assert!(err.contains("run.json.bad"), "{err}");
+        std::fs::rename(
+            project.join(".100x/run.json"),
+            project.join(".100x/run.json.bad"),
+        )
+        .expect("rename");
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "title", "Tip splitter"]).0,
+            0
+        );
+        assert_eq!(
+            read_run_file(&project).get("title").and_then(Value::as_str),
+            Some("Tip splitter")
+        );
+    }
+
+    #[test]
+    fn set_refuses_a_verdict_outside_the_three_words_a_bad_pass_count_and_a_key_that_does_not_exist()
+     {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        let (_, _, err) = run_in(&project, &global, &["run", "set", "verdict", "great"]);
+        assert!(err.contains("verdict must be one of ship, fine, dud"));
+        let (_, _, err) = run_in(&project, &global, &["run", "set", "polishPasses", "three"]);
+        assert!(err.contains("polishPasses must be a whole number"));
+        let (code, _, err) = run_in(&project, &global, &["run", "set", "verdit", "ship"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("Unknown key \"verdit\". The keys are title, pitch, verdict"));
+        let (_, _, err) = run_in(
+            &project,
+            &global,
+            &["run", "set", "review.__proto__.x", "1"],
+        );
+        assert!(err.contains("is not allowed"));
+    }
+
+    #[test]
+    fn mode_takes_mockup_and_solo_and_the_solo_flag_stays() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "mode", "mockup"]).0,
+            0
+        );
+        let (_, _, err) = run_in(&project, &global, &["run", "set", "mode", "fast"]);
+        assert!(err.contains("mode can only be mockup"));
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "mode", "solo"]).0,
+            0
+        );
+        for args in [
+            vec!["run", "unset", "mode"],
+            vec!["run", "set", "mode", "mockup"],
+        ] {
+            let (code, _, err) = run_in(&project, &global, &args);
+            assert_eq!(code, 1, "{args:?}");
+            assert!(err.contains("the solo flag stays"), "{err}");
+        }
+        assert_eq!(
+            read_run_file(&project).get("mode").and_then(Value::as_str),
+            Some("solo")
+        );
+    }
+
+    #[test]
+    fn dotted_keys_reach_inside_objects_and_lists_and_push_builds_lists() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        for args in [
+            vec!["run", "set", "review.status", "reviewed"],
+            vec!["run", "set", "review.model", "muse-wonder-1.0"],
+            vec!["run", "push", "tryFirst", "Tap once"],
+            vec!["run", "push", "tryFirst", "20"],
+            vec![
+                "run",
+                "push",
+                "features",
+                "{\"name\":\"Prestige\",\"cutHint\":\"delete src/prestige\"}",
+            ],
+            vec![
+                "run",
+                "set",
+                "features.0.cutHint",
+                "delete src/prestige and its import",
+            ],
+        ] {
+            assert_eq!(run_in(&project, &global, &args).0, 0, "{args:?}");
+        }
+        let run = read_run_file(&project);
+        assert_eq!(
+            run.get("review"),
+            Some(&json!({"status": "reviewed", "model": "muse-wonder-1.0"}))
+        );
+        assert_eq!(run.get("tryFirst"), Some(&json!(["Tap once", "20"])));
+        assert_eq!(
+            run.get("features"),
+            Some(&json!([{"name": "Prestige", "cutHint": "delete src/prestige and its import"}]))
+        );
+        let (_, _, err) = run_in(&project, &global, &["run", "push", "title", "x"]);
+        assert!(err.contains("is not a list") || err.contains("Usage"));
+    }
+
+    #[test]
+    fn a_whole_list_of_steps_is_set_as_json_and_a_lone_sentence_is_turned_away() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &[
+                    "run",
+                    "set",
+                    "tryFirst",
+                    "[\"Tap once\", \"Rotate the phone\"]"
+                ]
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &["run", "set", "nextAsks", "[2048, \"Daily rewards\"]"]
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            read_run_file(&project).get("tryFirst"),
+            Some(&json!(["Tap once", "Rotate the phone"]))
+        );
+        assert_eq!(
+            read_run_file(&project).get("nextAsks"),
+            Some(&json!(["2048", "Daily rewards"]))
+        );
+        let (code, _, err) = run_in(&project, &global, &["run", "set", "tryFirst", "Tap once"]);
+        assert_eq!(code, 1);
+        assert!(
+            err.contains("tryFirst is a list. Add one with `100x run push tryFirst"),
+            "{err}"
+        );
+        assert_eq!(
+            read_run_file(&project).get("tryFirst"),
+            Some(&json!(["Tap once", "Rotate the phone"]))
+        );
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &["run", "set", "tryFirst.0", "Tap twice"]
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            read_run_file(&project).get("tryFirst"),
+            Some(&json!(["Tap twice", "Rotate the phone"]))
+        );
+    }
+
+    #[test]
+    fn features_are_named_features_and_pushing_a_second_check_makes_a_list_of_two() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        let first = "{\"name\":\"Prestige\",\"cutHint\":\"delete src/prestige\"}";
+        assert_eq!(
+            run_in(&project, &global, &["run", "push", "features", first]).0,
+            0
+        );
+        let (_, _, err) = run_in(&project, &global, &["run", "push", "features", "Prestige"]);
+        assert!(err.contains("features is a list of features, each with a name and a cutHint"));
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "features", "none"]).0,
+            1
+        );
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "features", "[]"]).0,
+            0
+        );
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "mustNotBreak", "{\"kind\":\"screen-sizes\",\"status\":\"pass\",\"summary\":\"0 broken of 212\"}"]).0,
+            0
+        );
+        assert!(
+            !read_run_file(&project)
+                .get("mustNotBreak")
+                .expect("check")
+                .is_array()
+        );
+        assert_eq!(
+            run_in(&project, &global, &["run", "push", "mustNotBreak", "{\"kind\":\"game-economy\",\"status\":\"pass\",\"summary\":\"9 of 9 milestones\"}"]).0,
+            0
+        );
+        let kinds: Vec<String> = read_run_file(&project)
+            .get("mustNotBreak")
+            .and_then(Value::as_array)
+            .expect("list")
+            .iter()
+            .filter_map(|check| check.get("kind").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        assert_eq!(kinds, ["screen-sizes", "game-economy"]);
+    }
+
+    #[test]
+    fn unset_removes_a_key_and_says_when_there_was_nothing_to_remove() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &["run", "set", "url", "http://127.0.0.1:5173"]
+            )
+            .0,
+            0
+        );
+        let (_, out, _) = run_in(&project, &global, &["run", "unset", "url"]);
+        assert!(out.contains("removed url"));
+        let (_, out, _) = run_in(&project, &global, &["run", "unset", "url"]);
+        assert!(out.contains("url was not set"));
+    }
+
+    #[test]
+    fn run_set_lineup_keeps_the_text_as_typed_and_turns_away_what_would_break_the_line() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "lineup", "80"]).0,
+            0
+        );
+        assert_eq!(
+            read_run_file(&project)
+                .get("lineup")
+                .and_then(Value::as_str),
+            Some("80")
+        );
+        let too_long = "x".repeat(super::super::lineup::LINEUP_MAX + 1);
+        let (code, _, err) = run_in(
+            &project,
+            &global,
+            &["run", "set", "lineup", too_long.as_str()],
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("101 characters, and 100 is the most"));
+        assert_eq!(
+            read_run_file(&project)
+                .get("lineup")
+                .and_then(Value::as_str),
+            Some("80")
+        );
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &[
+                    "run",
+                    "set",
+                    "lineup",
+                    "80% Sonnet-med,",
+                    "20%",
+                    "Sonnet-max"
+                ]
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            read_run_file(&project)
+                .get("lineup")
+                .and_then(Value::as_str),
+            Some("80% Sonnet-med, 20% Sonnet-max")
+        );
+    }
 }

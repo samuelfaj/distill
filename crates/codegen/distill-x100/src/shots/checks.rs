@@ -29,10 +29,24 @@ pub struct Finding {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Rect {
+    #[serde(deserialize_with = "whole_number")]
     pub x: i64,
+    #[serde(deserialize_with = "whole_number")]
     pub y: i64,
+    #[serde(deserialize_with = "whole_number")]
     pub w: i64,
+    #[serde(deserialize_with = "whole_number")]
     pub h: i64,
+}
+
+/// Chrome sends `Math.round(-0.3)` as `-0`, which is a float token; a rect is
+/// written as the whole number upstream gets, so read any number and round.
+fn whole_number<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = f64::deserialize(deserializer)?;
+    Ok(value.round() as i64)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -524,5 +538,22 @@ mod tests {
             serde_json::json!({"x": 2, "y": 390, "w": 10, "h": 20})
         );
         assert!(!value["rect"].to_string().contains(".0"));
+    }
+
+    #[test]
+    fn a_negative_zero_rect_reads_as_zero_instead_of_failing_the_viewport() {
+        let finding: Finding = serde_json::from_str(
+            r#"{"check":"overflowX","severity":"broken","sel":"html","text":"","detail":"","rect":{"x":-0,"y":0,"w":10,"h":20}}"#,
+        )
+        .expect("a negative zero rect");
+        assert_eq!(
+            finding.rect,
+            Some(Rect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 20
+            })
+        );
     }
 }

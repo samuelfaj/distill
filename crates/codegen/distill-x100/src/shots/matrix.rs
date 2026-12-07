@@ -4,7 +4,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -21,7 +20,16 @@ use super::{Browser, LaunchOptions, Page, find_browser};
 
 const VIEWPORT_CAP_MS: u64 = 240_000;
 
+#[cfg(test)]
+thread_local! {
+    static VIEWPORT_TIMEOUT_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 fn viewport_timeout_ms() -> u64 {
+    #[cfg(test)]
+    if let Some(ms) = VIEWPORT_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
+        return ms;
+    }
     parse_viewport_timeout(std::env::var("X100_VIEWPORT_TIMEOUT_MS").ok().as_deref())
 }
 
@@ -188,6 +196,30 @@ pub fn parse_viewports(list: &str) -> Result<Vec<Viewport>, Fail> {
     Ok(viewports)
 }
 
+/// Resolves `path` against `cwd` and collapses `.` and `..` lexically, as
+/// `path.resolve` does, without asking the filesystem.
+fn resolve_path(cwd: &Path, path: &Path) -> PathBuf {
+    use std::path::Component;
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    let mut out = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
+                out.push(component);
+            }
+        }
+    }
+    out
+}
+
 /// A URL stays a URL, `localhost` gets `http://`, and a file or folder becomes
 /// a `file:` URL.
 pub fn resolve_target(target: &str, cwd: &Path) -> Result<String, Fail> {
@@ -199,7 +231,7 @@ pub fn resolve_target(target: &str, cwd: &Path) -> Result<String, Fail> {
     if local.is_match(target) {
         return Ok(format!("http://{target}"));
     }
-    let mut file = cwd.join(target);
+    let mut file = resolve_path(cwd, Path::new(target));
     if file.exists() && file.is_dir() {
         file = file.join("index.html");
     }
@@ -250,7 +282,7 @@ fn file_url(path: &Path) -> String {
 }
 
 /// The steps to reach extra states: an inline JSON array or a file that holds one.
-pub fn parse_steps(value: Option<&str>) -> Result<Vec<Value>, Fail> {
+pub fn parse_steps(value: Option<&str>, cwd: &Path) -> Result<Vec<Value>, Fail> {
     let Some(value) = value.filter(|value| !value.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -258,12 +290,13 @@ pub fn parse_steps(value: Option<&str>) -> Result<Vec<Value>, Fail> {
     let text = if inline {
         value.to_owned()
     } else {
-        if !Path::new(value).exists() {
+        let file = resolve_path(cwd, Path::new(value));
+        if !file.exists() {
             return Err(Fail::new(format!(
                 "Steps file {value} does not exist. Pass a JSON file or an inline JSON array."
             )));
         }
-        fs::read_to_string(value)?
+        fs::read_to_string(file)?
     };
     let steps: Value = serde_json::from_str(&text)
         .map_err(|error| Fail::new(format!("Steps are not valid JSON. {error}")))?;
@@ -497,7 +530,7 @@ fn screenshot_to(
                     break;
                 }
                 attempt += 1;
-                sleep(Duration::from_millis(500));
+                page.sleep(Duration::from_millis(500))?;
             }
         }
     }
@@ -615,7 +648,7 @@ fn run_step(
         }
         "press" => page.press(&value_string(value))?,
         "type" => page.type_text(&value_string(value), 20)?,
-        "wait" => sleep(Duration::from_millis(number_value(value).max(0.0) as u64)),
+        "wait" => page.sleep(Duration::from_millis(number_value(value).max(0.0) as u64))?,
         "waitFor" => {
             let selector = value_string(value);
             if !page.wait_for_selector(&selector, 8000) {
@@ -640,7 +673,7 @@ fn run_step(
                 .and_then(|part| part.parse::<u32>().ok())
                 .unwrap_or(0);
             page.resize(width, height)?;
-            sleep(Duration::from_millis(400));
+            page.sleep(Duration::from_millis(400))?;
             *current_width = width;
         }
         "shot" => return Ok(Some(value_string(value))),
@@ -702,13 +735,13 @@ fn run_viewport(
     if let Some(wait) = &options.wait_for {
         if wait.chars().all(|character| character.is_ascii_digit()) {
             if let Ok(ms) = wait.parse::<u64>() {
-                sleep(Duration::from_millis(ms));
+                page.sleep(Duration::from_millis(ms))?;
             }
         } else {
             let _ = page.wait_for_selector(wait, 8000);
         }
     }
-    sleep(Duration::from_millis(options.settle_ms));
+    page.sleep(Duration::from_millis(options.settle_ms))?;
     if page.deadline_passed() {
         return Err(Fail::new(super::cdp::VIEWPORT_STOPPED));
     }
@@ -726,11 +759,14 @@ fn run_viewport(
             &mut runner.current_width,
         ) {
             Ok(Some(shot)) => {
-                sleep(Duration::from_millis(options.settle_ms / 2));
+                page.sleep(Duration::from_millis(options.settle_ms / 2))?;
                 runner.snap(&mut page, options, texts, &shot, Vec::new(), true)?;
             }
             Ok(None) => {}
             Err(error) => {
+                if error.message == super::cdp::VIEWPORT_STOPPED {
+                    return Err(error);
+                }
                 let label = recipe::step_label(step);
                 runner.snap(
                     &mut page,
@@ -755,7 +791,7 @@ fn run_viewport(
     }
     if options.resize_test {
         page.resize(viewport.h, viewport.w)?;
-        sleep(Duration::from_millis(500));
+        page.sleep(Duration::from_millis(500))?;
         runner.current_width = viewport.h;
         runner.snap(
             &mut page,
@@ -1009,6 +1045,15 @@ fn render_sheet_png(browser: &mut Browser, out_dir: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Relaunches whenever the browser is gone, before every viewport, as
+/// upstream's `if (!browser.isConnected()) browser = await launch()`.
+fn ensure_browser(browser: &mut Browser, path: &Path, launch: &LaunchOptions) -> Result<(), Fail> {
+    if !browser.is_connected() {
+        *browser = Browser::launch(path, launch)?;
+    }
+    Ok(())
+}
+
 /// Runs every viewport, writes the artifacts and returns the result object in
 /// the upstream `matrix.json` shape.
 pub fn run_matrix(
@@ -1028,7 +1073,6 @@ pub fn run_matrix(
         sound: options.sound,
     };
     let mut browser = Browser::launch(&path, &launch)?;
-    let mut relaunched = false;
     let viewport_timeout = viewport_timeout_ms();
     let recipe = recipe::shots_recipe(
         &options.steps,
@@ -1039,10 +1083,7 @@ pub fn run_matrix(
     let mut texts = Vec::new();
     let mut viewports = Vec::new();
     for viewport in &options.viewports {
-        if !browser.is_connected() && !relaunched {
-            browser = Browser::launch(&path, &launch)?;
-            relaunched = true;
-        }
+        ensure_browser(&mut browser, &path, &launch)?;
         let deadline = Instant::now() + Duration::from_millis(viewport_timeout);
         let record = match run_viewport(&mut browser, viewport, options, &mut texts, deadline) {
             Ok(record) => record,
@@ -1059,9 +1100,7 @@ pub fn run_matrix(
         };
         viewports.push(record);
     }
-    if !browser.is_connected() && !relaunched {
-        browser = Browser::launch(&path, &launch)?;
-    }
+    ensure_browser(&mut browser, &path, &launch)?;
     let sheet_source = json!({
         "target": options.target,
         "viewports": viewports,
@@ -1163,14 +1202,22 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         None => ctx.cwd.join("100x-shots"),
     };
     let out_dir = match parsed.value("out") {
-        Some(out) => ctx.cwd.join(out),
+        Some(out) => resolve_path(&ctx.cwd, Path::new(out)),
         None => base.join(parsed.value("label").unwrap_or("run")),
     };
     let viewports = match parsed.value("viewports") {
-        Some(list) => parse_viewports(list)?,
+        Some(list) => {
+            let viewports = parse_viewports(list)?;
+            if viewports.is_empty() {
+                return Err(Fail::new(
+                    "No viewports. Pass at least one WIDTHxHEIGHT pair to --viewports, for example 390x844@3.",
+                ));
+            }
+            viewports
+        }
         None => viewports_for(&matrix_name)?,
     };
-    let steps = parse_steps(parsed.value("steps"))?;
+    let steps = parse_steps(parsed.value("steps"), &ctx.cwd)?;
     let init_script = match parsed.value("init-script") {
         Some(file) => Some(fs::read_to_string(ctx.cwd.join(file))?),
         None => None,
@@ -1310,6 +1357,67 @@ mod tests {
     }
 
     #[test]
+    fn a_step_wait_past_the_viewport_deadline_stops_the_viewport_quickly() {
+        let Some(_) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the deadline test did not run");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let page = temp.path().join("index.html");
+        fs::write(&page, "<h1>hi</h1>").expect("page");
+        let out = temp.path().join("shots");
+        VIEWPORT_TIMEOUT_OVERRIDE.with(|cell| cell.set(Some(3_000)));
+        let started = Instant::now();
+        let (code, _, stderr) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &[
+                "shots",
+                page.to_str().expect("path"),
+                "--viewports",
+                "390x844",
+                "--steps",
+                r#"[{"wait":99999999}]"#,
+                "--out",
+                out.to_str().expect("path"),
+            ],
+        );
+        let elapsed = started.elapsed();
+        VIEWPORT_TIMEOUT_OVERRIDE.with(|cell| cell.set(None));
+        assert_eq!(code, 0, "{stderr}");
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+        let matrix: Value = serde_json::from_str(
+            &fs::read_to_string(out.join("matrix.json")).expect("matrix.json"),
+        )
+        .expect("json");
+        let state = &matrix["viewports"][0]["states"][0];
+        assert_eq!(state["name"], "failed", "{state}");
+        assert!(
+            state["findings"][0]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("took longer"),
+            "{state}"
+        );
+    }
+
+    #[test]
+    fn a_browser_that_died_is_replaced_before_every_later_viewport() {
+        let Some(path) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the relaunch test did not run");
+            return;
+        };
+        let launch = LaunchOptions { sound: true };
+        let mut browser = Browser::launch(&path, &launch).expect("launch");
+        for _ in 0..2 {
+            browser.stop_for_test();
+            assert!(!browser.is_connected(), "a dead browser is not connected");
+            ensure_browser(&mut browser, &path, &launch).expect("relaunch");
+            assert!(browser.is_connected(), "the replacement is connected");
+        }
+    }
+
+    #[test]
     fn the_sizes_the_skills_quote_for_each_matrix_are_the_sizes_the_code_runs() {
         let sizes = |name: &str| -> Vec<String> {
             viewports_for(name)
@@ -1401,20 +1509,37 @@ mod tests {
 
     #[test]
     fn steps_are_an_inline_json_array_or_a_file_that_holds_one() {
-        let steps = parse_steps(Some(r#"[{"click":"text=Start"},{"wait":500}]"#)).expect("inline");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let steps = parse_steps(
+            Some(r#"[{"click":"text=Start"},{"wait":500}]"#),
+            temp.path(),
+        )
+        .expect("inline");
         assert_eq!(steps.len(), 2);
         assert_eq!(steps[0]["click"], json!("text=Start"));
 
-        let temp = tempfile::tempdir().expect("tempdir");
         let file = temp.path().join("steps.json");
         fs::write(&file, r#"[{"shot":"playing"}]"#).expect("write");
-        let steps = parse_steps(Some(file.to_str().expect("path"))).expect("file");
+        let steps = parse_steps(Some(file.to_str().expect("path")), temp.path()).expect("file");
         assert_eq!(steps[0]["shot"], json!("playing"));
 
-        assert!(parse_steps(Some(r#"{"click":1}"#)).is_err());
-        assert!(parse_steps(Some(r#"not json"#)).is_err());
-        assert!(parse_steps(Some("missing.json")).is_err());
-        assert!(parse_steps(Some("")).expect("empty").is_empty());
+        assert!(parse_steps(Some(r#"{"click":1}"#), temp.path()).is_err());
+        assert!(parse_steps(Some(r#"not json"#), temp.path()).is_err());
+        assert!(parse_steps(Some("missing.json"), temp.path()).is_err());
+        assert!(
+            parse_steps(Some(""), temp.path())
+                .expect("empty")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_relative_steps_file_is_read_from_the_command_cwd() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(temp.path().join("steps.json"), r#"[{"shot":"playing"}]"#).expect("write");
+        let steps =
+            parse_steps(Some("steps.json"), temp.path()).expect("steps from the command cwd");
+        assert_eq!(steps[0]["shot"], json!("playing"));
     }
 
     #[test]
@@ -1442,6 +1567,23 @@ mod tests {
                 .ends_with("site/index.html")
         );
         assert!(resolve_target("nope.html", temp.path()).is_err());
+    }
+
+    #[test]
+    fn a_target_and_an_out_path_lose_their_dots_like_path_resolve() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(temp.path().join("index.html"), "<!doctype html>").expect("write");
+        let dotted = format!("{}/./index.html", temp.path().display());
+        let expected = file_url(&temp.path().join("index.html"));
+        assert_eq!(
+            resolve_target(&dotted, temp.path()).expect("dotted"),
+            expected
+        );
+        assert_eq!(resolve_target(".", temp.path()).expect("dot"), expected);
+        assert_eq!(
+            resolve_path(temp.path(), Path::new("a/./b/../c")),
+            temp.path().join("a/c")
+        );
     }
 
     #[test]
@@ -1474,6 +1616,20 @@ mod tests {
             crate::cli::tests::run_in(temp.path(), temp.path(), &["shots", "nope.html"]);
         assert_eq!(code, 1);
         assert!(err.contains("no such file"));
+    }
+
+    #[test]
+    fn an_empty_viewport_list_exits_one_with_a_clear_error() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let page = temp.path().join("index.html");
+        fs::write(&page, "<!doctype html>").expect("write");
+        let (code, _, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["shots", page.to_str().expect("path"), "--viewports", ","],
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("No viewports"), "{err}");
     }
 
     /// A page with a button that reveals text and an overflow only at phone widths.

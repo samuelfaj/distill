@@ -60,6 +60,12 @@ fn now_iso(now: chrono::DateTime<Utc>) -> String {
 
 const WATCHDOG_RECORD: &str = "A watchdog record is in .100x/watchdog.json. Delete its scheduled task, then run `100x watchdog clear`.";
 
+fn read_watchdog(path: &Path) -> Option<String> {
+    fs::read(path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn watchdog_reminder(text: &str) -> String {
     match serde_json::from_str::<Value>(text) {
         Ok(watchdog) if !watchdog.is_null() => {
@@ -166,12 +172,11 @@ pub fn finish_run(
         }),
     )?;
     let mut reminders = Vec::new();
-    match fs::read_to_string(state_file(root, &["watchdog.json"])) {
-        Ok(text) => reminders.push(watchdog_reminder(&text)),
-        Err(_) if state_file(root, &["watchdog.json"]).exists() => {
-            reminders.push(WATCHDOG_RECORD.to_owned())
-        }
-        Err(_) => {}
+    let watchdog = state_file(root, &["watchdog.json"]);
+    match read_watchdog(&watchdog) {
+        Some(text) => reminders.push(watchdog_reminder(&text)),
+        None if watchdog.exists() => reminders.push(WATCHDOG_RECORD.to_owned()),
+        None => {}
     }
     Ok(Finished {
         summary: report::chat_summary(&entry, global),
@@ -631,6 +636,18 @@ mod tests {
         assert_eq!(
             watchdog_reminder(r#"{"scheduledTaskId":"task-1"}"#),
             "A watchdog is armed as task-1. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
+        );
+    }
+
+    #[test]
+    fn a_watchdog_record_with_one_bad_byte_is_still_read() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = temp.path().join("watchdog.json");
+        fs::write(&path, b"{\"scheduledTaskId\":\"a\xffb\"}").expect("record");
+        let text = read_watchdog(&path).expect("read");
+        assert_eq!(
+            watchdog_reminder(&text),
+            "A watchdog is armed as a\u{fffd}b. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
         );
     }
 

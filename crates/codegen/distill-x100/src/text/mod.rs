@@ -27,7 +27,7 @@ use std::path::Path;
 use crate::{CmdResult, Ctx, Fail, args};
 
 use check::{CheckOptions, check_rewrite, format_check};
-use lint::{LintOptions, lint_source};
+pub(crate) use lint::{LintOptions, lint_source};
 use report::{counted, format_lint, format_summary_table};
 use snapshot::{Options as SnapshotOptions, format_begin, format_finish, snapshot_kept};
 use text::js_number;

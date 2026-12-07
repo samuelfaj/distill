@@ -211,8 +211,8 @@ pub const COMMANDS: &[Command] = &[
     command(
         "validate",
         "Check the skill files for structure, links and prose rules.",
-        VALIDATE_USAGE,
-        run_validate,
+        crate::validate::USAGE,
+        crate::validate::run,
     ),
     command(
         "doctor",
@@ -482,7 +482,8 @@ fn run_ref(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
 }
 
 const INSTALL_USAGE: &str = "
-100x install
+100x install [--uninstall] [--force] [--dry-run] [--copy] [--no-unslop] [--no-bin] [--json] [--also claude,codex,opencode,pi,cursor]
+             [--also-dir <dir>] [--unslop-text <dir>] [--bin-dir <dir>] [--home <dir>] [--skills-dir <dir>]
 
 Distill builds 100x in: the skills are extracted to ~/.distill/x100/skills and the `100x` command is on the
 PATH of every Distill shell. There is nothing to install or to undo.
@@ -494,7 +495,10 @@ fn run_install(ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
 }
 
 const HELPER_USAGE: &str = "
-100x helper
+100x helper setup
+100x helper login [--force]
+100x helper models [--json]
+100x helper run --model <id> (--task <text> | --task-file <file>) [--effort <level>] [--context <size>] [--option <id>=<value>]... [--cwd <dir>] [--minutes <n>] [--out <file>] [--receipt <file>] [--stream] [--json]
 
 In Cursor this started helpers through the Cursor SDK. Distill starts every helper, judge and child with its
 own `spawn_subagent` tool, so this command only says so.
@@ -534,13 +538,6 @@ fn run_upstream(ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
     Ok(0)
 }
 
-const VALIDATE_USAGE: &str = "
-100x validate [--json]
-
-Checks the skills this build embeds: each has a name that matches its folder and a description, and every
-`100x <command>` a skill names is a command of this build. Exits 1 on a problem.
-";
-
 /// Problems in the embedded skills: a missing name or description, or a `100x <word>` that names no command.
 pub fn validate_problems() -> Vec<String> {
     let mut problems = Vec::new();
@@ -576,25 +573,6 @@ pub fn validate_problems() -> Vec<String> {
     problems.sort();
     problems.dedup();
     problems
-}
-
-fn run_validate(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
-    let parsed = args::parse(
-        argv,
-        &[("json", false), ("root", true), ("prose", false)],
-        false,
-    )?;
-    let problems = validate_problems();
-    if parsed.flag("json") {
-        ctx.say(serde_json::json!({ "ok": problems.is_empty(), "problems": problems }).to_string());
-    } else if problems.is_empty() {
-        ctx.say("ok");
-    } else {
-        for problem in &problems {
-            ctx.say(problem);
-        }
-    }
-    Ok(i32::from(!problems.is_empty()))
 }
 
 #[cfg(test)]

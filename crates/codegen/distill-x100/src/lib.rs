@@ -32,6 +32,7 @@ pub mod solo;
 pub mod state;
 pub mod text;
 pub mod tsv;
+pub mod validate;
 pub mod verify;
 pub mod words;
 

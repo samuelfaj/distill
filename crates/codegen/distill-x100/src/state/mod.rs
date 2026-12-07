@@ -263,7 +263,9 @@ fn earlier_run(root: &Path) -> Option<Map<String, Value>> {
         .iter()
         .any(decisions::is_run_start)
         || !read_state(root, "run.json").is_empty()
-        || stage.as_deref().is_some_and(|stage| !start.is_match(stage));
+        || stage
+            .as_deref()
+            .is_some_and(|stage| !stage.is_empty() && !start.is_match(stage));
     if !began {
         return None;
     }
@@ -587,7 +589,9 @@ pub fn run_init(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         } else {
             format!(
                 "not finished{}",
-                stage.map_or(String::new(), |stage| format!(", {stage}"))
+                stage
+                    .filter(|stage| !stage.is_empty())
+                    .map_or(String::new(), |stage| format!(", {stage}"))
             )
         };
         let archived = earlier.get("archivedTo").and_then(Value::as_str);
@@ -885,6 +889,25 @@ mod tests {
                 .is_match(&text),
             "{text}"
         );
+    }
+
+    #[test]
+    fn an_empty_stage_is_no_earlier_run_and_prints_no_comma() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join(".100x")).expect("100x");
+        std::fs::write(root.join(".100x/STATE.md"), "Stage:  \nNext: x\n").expect("state");
+        assert!(earlier_run(&root).is_none(), "an empty stage does not begin a run");
+
+        let global = temp.path().join("global");
+        assert_eq!(init(&root, &global, &[]).0, 0);
+        std::fs::write(root.join(".100x/STATE.md"), "Stage:  \nNext: x\n").expect("state");
+        std::fs::write(root.join(".100x/run.json"), "{}").expect("run");
+        let info: Value = serde_json::from_str(&init(&root, &global, &["--json"]).1).expect("json");
+        assert_eq!(info["earlier"]["stage"], Value::String(String::new()));
+        let text = init(&root, &global, &[]).1;
+        assert!(text.contains("(not finished)"), "{text}");
+        assert!(!text.contains("not finished, "), "{text}");
     }
 
     #[test]

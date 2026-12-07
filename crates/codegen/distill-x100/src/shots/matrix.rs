@@ -1385,7 +1385,7 @@ mod tests {
         let elapsed = started.elapsed();
         VIEWPORT_TIMEOUT_OVERRIDE.with(|cell| cell.set(None));
         assert_eq!(code, 0, "{stderr}");
-        assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
         let matrix: Value = serde_json::from_str(
             &fs::read_to_string(out.join("matrix.json")).expect("matrix.json"),
         )

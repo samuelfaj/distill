@@ -246,13 +246,7 @@ fn options_text(call: &serde_json::Value) -> String {
         .map(|options| {
             options
                 .iter()
-                .map(|(key, value)| {
-                    let value = match value {
-                        serde_json::Value::String(text) => text.clone(),
-                        other => other.to_string(),
-                    };
-                    format!("{key} {value}")
-                })
+                .map(|(key, value)| format!("{key} {}", runner::option_text(value)))
                 .collect::<Vec<_>>()
                 .join(", ")
         })
@@ -584,10 +578,14 @@ pub fn run_review_run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             .get("state")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
-        let code = out
-            .get("code")
-            .and_then(serde_json::Value::as_i64)
-            .map_or(String::new(), |code| format!(" with code {code}"));
+        let code = if state == "exited" {
+            match out.get("code").and_then(serde_json::Value::as_i64) {
+                Some(code) => format!(" with code {code}"),
+                None => " with code NaN".to_owned(),
+            }
+        } else {
+            String::new()
+        };
         let model = out
             .get("model")
             .and_then(serde_json::Value::as_str)
@@ -596,7 +594,7 @@ pub fn run_review_run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         let minutes = out
             .get("minutes")
             .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0);
+            .map_or_else(|| "NaN".to_owned(), |minutes| minutes.to_string());
         let bytes = out
             .get("findingsBytes")
             .and_then(serde_json::Value::as_i64)
@@ -726,16 +724,20 @@ pub fn run_review_verify(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     }
     let loaded = crate::config::load(&root, &ctx.global)?;
     let requested = match parsed.value("requested") {
-        Some(requested) if !requested.trim().is_empty() => requested.to_owned(),
-        _ => loaded
+        Some(requested) => requested.to_owned(),
+        None => loaded
             .effective
             .get("review")
             .and_then(|review| review.get("model"))
             .and_then(serde_json::Value::as_str)
-            .filter(|model| !model.is_empty())
-            .ok_or_else(|| crate::Fail::new("Say which model you asked for with --requested <model>. There is no judge model in config to default to."))?
+            .unwrap_or("")
             .to_owned(),
     };
+    if requested.is_empty() {
+        return Err(crate::Fail::new(
+            "Say which model you asked for with --requested <model>. There is no judge model in config to default to.",
+        ));
+    }
     let task_has = parsed
         .value("task-has")
         .map(str::to_owned)
@@ -941,6 +943,69 @@ mod tests {
     use serde_json::json;
 
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn a_status_without_a_readable_start_says_started_nan_minutes_ago() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x/review")).expect("state");
+        fs::write(
+            project.path().join(".100x/review/run.json"),
+            r#"{"pid":999999,"model":"m"}"#,
+        )
+        .expect("record");
+        fs::write(project.path().join(".100x/review/run.exit"), "0").expect("exit");
+        let (code, out, _) = run_in(project.path(), global.path(), &["review-run", "--status"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("started NaN minutes ago"), "{out}");
+    }
+
+    #[test]
+    fn an_empty_requested_model_is_an_error_even_when_config_names_one() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x")).expect("state");
+        fs::write(
+            project.path().join(".100x/config.json"),
+            r#"{"review":{"model":"judge-model"}}"#,
+        )
+        .expect("config");
+        let (code, _, err) = run_in(
+            project.path(),
+            global.path(),
+            &["review-verify", "--requested", ""],
+        );
+        assert_ne!(code, 0, "{err}");
+        assert!(err.contains("Say which model you asked for"), "{err}");
+    }
+
+    #[test]
+    fn a_status_says_code_zero_for_an_empty_exit_file_and_nan_for_garbage() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x/review")).expect("state");
+        fs::write(
+            project.path().join(".100x/review/run.json"),
+            r#"{"pid":999999,"startedAt":"2026-12-07T10:00:00Z","model":"m"}"#,
+        )
+        .expect("record");
+        fs::write(project.path().join(".100x/review/run.exit"), "not a number").expect("exit");
+        let (code, out, _) = run_in(project.path(), global.path(), &["review-run", "--status"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("with code NaN"), "{out}");
+        fs::write(project.path().join(".100x/review/run.exit"), "").expect("exit");
+        let (code, out, _) = run_in(project.path(), global.path(), &["review-run", "--status"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("with code 0"), "{out}");
+    }
+
+    #[test]
+    fn review_options_are_written_as_javascript_strings() {
+        let call = json!({
+            "delegateTask": { "target": { "options": { "temperature": 1.0, "tags": [1, 2] } } }
+        });
+        assert_eq!(super::options_text(&call), "temperature 1, tags 1,2");
+    }
 
     #[test]
     fn brief_out_normalizes_a_parent_folder_like_path_resolve() {

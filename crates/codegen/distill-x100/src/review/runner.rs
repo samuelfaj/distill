@@ -26,7 +26,7 @@ fn option_name(id: &str) -> String {
 }
 
 /// `String(value)` in JavaScript: numbers lose a trailing `.0`, arrays join and objects are opaque.
-fn option_text(value: &Value) -> String {
+pub(super) fn option_text(value: &Value) -> String {
     match value {
         Value::Null => "null".to_owned(),
         Value::Bool(flag) => flag.to_string(),
@@ -202,9 +202,12 @@ pub fn review_status(root: &Path, now: DateTime<Utc>) -> Value {
         .get("startedAt")
         .and_then(Value::as_str)
         .and_then(parse_at);
-    let minutes = started.map_or(0, |started| {
-        ((now - started).num_milliseconds() as f64 / 60_000.0).round() as i64
-    });
+    let minutes = match started {
+        Some(started) => {
+            json!(((now - started).num_milliseconds() as f64 / 60_000.0).round() as i64)
+        }
+        None => Value::Null,
+    };
     let findings = review::rounds::findings_file(root);
     let findings_bytes = fs::metadata(&findings).map_or(0, |meta| meta.len());
     let mut out = serde_json::Map::new();
@@ -220,7 +223,7 @@ pub fn review_status(root: &Path, now: DateTime<Utc>) -> Value {
         "startedAt".to_owned(),
         record.get("startedAt").cloned().unwrap_or(Value::Null),
     );
-    out.insert("minutes".to_owned(), json!(minutes));
+    out.insert("minutes".to_owned(), minutes);
     out.insert("findingsBytes".to_owned(), json!(findings_bytes));
     if record.get("stopped") == Some(&Value::Bool(true)) {
         out.insert("state".to_owned(), json!("stopped"));
@@ -229,12 +232,16 @@ pub fn review_status(root: &Path, now: DateTime<Utc>) -> Value {
     let exit = file(root, "run.exit");
     if let Ok(bytes) = fs::read(&exit) {
         let code = String::from_utf8_lossy(&bytes);
+        let code = code.trim();
         out.insert("state".to_owned(), json!("exited"));
         out.insert(
             "code".to_owned(),
-            code.trim()
-                .parse::<i64>()
-                .map_or(Value::Null, |number| json!(number)),
+            if code.is_empty() {
+                json!(0)
+            } else {
+                code.parse::<i64>()
+                    .map_or(Value::Null, |number| json!(number))
+            },
         );
         return Value::Object(out);
     }
@@ -421,6 +428,35 @@ mod tests {
         let status = review_status(temp.path(), Utc::now());
         assert_eq!(status["state"], json!("exited"));
         assert_eq!(status["code"], json!(3));
+    }
+
+    #[test]
+    fn an_empty_exit_file_is_code_zero_and_garbage_has_no_code() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(review::rounds::review_dir(temp.path())).expect("review");
+        fs::write(file(temp.path(), "run.json"), "{}").expect("record");
+        fs::write(file(temp.path(), "run.exit"), "").expect("exit");
+        let status = review_status(temp.path(), Utc::now());
+        assert_eq!(status["state"], json!("exited"));
+        assert_eq!(status["code"], json!(0));
+        fs::write(file(temp.path(), "run.exit"), "not a number").expect("exit");
+        let status = review_status(temp.path(), Utc::now());
+        assert_eq!(status["state"], json!("exited"));
+        assert_eq!(status["code"], Value::Null);
+    }
+
+    #[test]
+    fn a_missing_or_bad_started_at_leaves_minutes_null() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(review::rounds::review_dir(temp.path())).expect("review");
+        for record in ["{}", r#"{"startedAt":"not a date"}"#] {
+            fs::write(file(temp.path(), "run.json"), record).expect("record");
+            assert_eq!(
+                review_status(temp.path(), Utc::now())["minutes"],
+                Value::Null,
+                "{record}"
+            );
+        }
     }
 
     #[test]

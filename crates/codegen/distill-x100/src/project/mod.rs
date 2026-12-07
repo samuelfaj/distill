@@ -493,6 +493,29 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// `new URL` collapses `.` and `..` in a file path, so `file:///root/../outside` is not under `root`.
+fn collapse_dot_segments(path: &str) -> String {
+    let absolute = path.starts_with('/');
+    let mut out: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "." => {}
+            ".." => {
+                if out
+                    .last()
+                    .is_some_and(|last| !last.is_empty() && *last != "..")
+                {
+                    out.pop();
+                } else if !absolute {
+                    out.push("..");
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out.join("/")
+}
+
 fn parse_url(input: &str) -> Option<Url> {
     // `new URL` takes `file:/path` as well as `file:///path`; every other scheme needs the two slashes.
     let (scheme, rest) = match input.split_once("://") {
@@ -530,7 +553,7 @@ fn parse_url(input: &str) -> Option<Url> {
         return Some(Url {
             scheme,
             hostname: String::new(),
-            path: percent_decode(path),
+            path: collapse_dot_segments(&percent_decode(path)),
         });
     }
 
@@ -871,6 +894,17 @@ mod tests {
             None
         ));
         assert!(!target_is_ours(&root, "not a url", None));
+    }
+
+    #[test]
+    fn a_file_target_cannot_leave_the_project_with_dot_dots() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).expect("project");
+        // A canonical root keeps a symlinked temp folder from hiding the dot segments.
+        let root = dunce::canonicalize(&root).expect("real root");
+        let target = format!("file://{}/../outside/x.html", root.display());
+        assert!(!target_is_ours(&root, &target, None), "{target}");
     }
 
     #[test]

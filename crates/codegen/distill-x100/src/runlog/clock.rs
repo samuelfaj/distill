@@ -46,6 +46,13 @@ fn iso_millis(date: DateTime<Utc>) -> String {
     date.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// `Utc::now` carries sub-millisecond digits, but the record keeps milliseconds. Status math must use the same
+/// moment that was written, or a half-minute span reads as a minute less than it is.
+fn now_millis() -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
+        .expect("now is a valid timestamp")
+}
+
 fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -260,7 +267,9 @@ fn read_record(root: &Path) -> ReadRecord {
     let text = match fs::read_to_string(&file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ReadRecord::Missing,
-        Err(error) => return ReadRecord::Unreadable(damaged(root, &error.to_string())),
+        Err(error) => {
+            return ReadRecord::Unreadable(damaged(root, &crate::seal::error_code(&error)));
+        }
     };
     let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
         return ReadRecord::Unreadable(damaged(root, "it is not valid JSON"));
@@ -555,7 +564,7 @@ pub fn describe(status: &Value) -> String {
 pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let parsed = crate::args::parse(argv, &[("json", false), ("fill", false)], true)?;
     let root = project::require_root(&ctx.cwd, &ctx.global)?;
-    let now = Utc::now();
+    let now = now_millis();
     let (action, rest) = match parsed.positionals.split_first() {
         Some((action, rest)) => (action.as_str(), rest),
         None => ("status", &[][..]),
@@ -738,6 +747,36 @@ mod tests {
         let now = at(13, 0) + chrono::Duration::microseconds(500);
         let status = set_clock(root, "+1m", now, false).expect("+1m is a minute away");
         assert_eq!(status["state"], json!("running"));
+    }
+
+    #[test]
+    fn an_unreadable_clock_file_shows_the_node_error_code() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        project(root);
+        std::fs::create_dir_all(clock_file(root)).expect("directory clock");
+        let status = clock_status(root, at(9, 0));
+        assert_eq!(status["state"], json!("unreadable"));
+        assert!(
+            describe(&status).contains("(EISDIR)"),
+            "{}",
+            describe(&status)
+        );
+    }
+
+    #[test]
+    fn a_half_minute_span_is_not_rounded_down_a_minute_by_sub_millisecond_now() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        project(root);
+        let status = set_clock(root, "+2.5m", now_millis(), false).expect("+2.5m");
+        assert_eq!(status["leftMinutes"], json!(3));
+        assert_eq!(status["totalMinutes"], json!(3));
+        assert!(
+            describe(&status).contains("3 min left of 3 min"),
+            "{}",
+            describe(&status)
+        );
     }
 
     #[test]

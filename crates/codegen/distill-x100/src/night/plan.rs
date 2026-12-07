@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -59,17 +59,21 @@ fn truthy(value: &Value) -> bool {
 }
 
 /// A moment the way `Date.parse` reads one: an ISO date and time, or a plain date.
-fn parse_moment(text: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_moment(text: &str) -> Option<DateTime<Utc>> {
     if let Ok(date) = DateTime::parse_from_rfc3339(text) {
         return Some(date.with_timezone(&Utc));
     }
+    // A date-time with no zone is local time, as `Date.parse` reads it; a plain date is UTC.
     for format in [
         "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S",
         "%Y-%m-%dT%H:%M",
     ] {
         if let Ok(naive) = NaiveDateTime::parse_from_str(text, format) {
-            return Some(naive.and_utc());
+            return Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|date| date.with_timezone(&Utc));
         }
     }
     NaiveDate::parse_from_str(text, "%Y-%m-%d")
@@ -777,6 +781,23 @@ pub fn describe_night(status: &Value) -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_date_time_without_a_zone_is_read_as_local_time() {
+        let local = Local
+            .with_ymd_and_hms(2026, 12, 8, 7, 0, 0)
+            .single()
+            .expect("local time");
+        assert_eq!(
+            parse_moment("2026-12-08T07:00"),
+            Some(local.with_timezone(&Utc))
+        );
+        // A plain date is UTC, as `Date.parse` reads one.
+        assert_eq!(
+            parse_moment("2026-12-08"),
+            Some("2026-12-08T00:00:00Z".parse().expect("utc"))
+        );
+    }
 
     fn at(hours: u32) -> DateTime<Utc> {
         Local

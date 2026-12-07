@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
-use crate::night::plan::load_plan;
+use crate::night::plan::{load_plan, parse_moment};
 use crate::runlog::clock::{clock_status, clock_time};
 use crate::{Fail, jsonfile, project};
 
@@ -22,12 +22,6 @@ pub fn record_file(root: &Path) -> PathBuf {
 
 fn iso(date: DateTime<Utc>) -> String {
     date.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-fn parse_moment(text: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|date| date.with_timezone(&Utc))
 }
 
 fn truthy(value: &Value) -> bool {
@@ -281,6 +275,18 @@ mod tests {
             .single()
             .expect("local time")
             .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn a_zone_less_until_is_read_by_the_same_parser_as_the_plan() {
+        let local = Local
+            .with_ymd_and_hms(2026, 12, 8, 7, 0, 0)
+            .single()
+            .expect("local time");
+        assert_eq!(
+            parse_moment("2026-12-08T07:00"),
+            Some(local.with_timezone(&Utc))
+        );
     }
 
     fn project(temp: &tempfile::TempDir) -> PathBuf {

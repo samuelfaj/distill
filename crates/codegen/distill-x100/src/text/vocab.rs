@@ -297,7 +297,7 @@ pub fn find_vocab(text: &str, profile: &str) -> Vec<Found> {
             if is_name_use(text, m.start()) {
                 continue;
             }
-            if !follow_ok(text, m.end(), entry) {
+            if !follow_ok(text, m.start(), entry) {
                 continue;
             }
             found.push(Found {
@@ -323,17 +323,24 @@ pub fn find_vocab(text: &str, profile: &str) -> Vec<Found> {
     kept
 }
 
-fn follow_ok(text: &str, end: usize, entry: &Compiled) -> bool {
-    let suffix = &text[end..];
+fn follow_ok(text: &str, start: usize, entry: &Compiled) -> bool {
+    let suffix = &text[start..];
     match &entry.follow {
         FollowCompiled::Any => true,
         FollowCompiled::Required(pattern) => lookahead_match(pattern, suffix),
         FollowCompiled::Forbidden(pattern) => !lookahead_match(pattern, suffix),
         FollowCompiled::NotPreceded(words) => {
-            let prefix = &text[..end];
+            let prefix = &text[..start];
             !words.iter().any(|word| {
                 let needle = format!("{word} ");
-                if !prefix.ends_with(&needle) {
+                let Some(tail) = prefix
+                    .len()
+                    .checked_sub(needle.len())
+                    .and_then(|at| prefix.get(at..))
+                else {
+                    return false;
+                };
+                if !tail.eq_ignore_ascii_case(&needle) {
                     return false;
                 }
                 let start = prefix.len() - needle.len();
@@ -548,6 +555,19 @@ pub fn nominalization(noun: &str) -> Option<&'static str> {
         .iter()
         .find(|(key, _)| *key == noun)
         .map(|(_, verb)| *verb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_vocab;
+
+    #[test]
+    fn harness_after_a_test_word_is_not_stock_vocabulary() {
+        for text in ["We leverage a test harness.", "We leverage a TEST harness."] {
+            let found = find_vocab(text, "docs");
+            assert!(!found.iter().any(|f| f.word == "harness"), "{text}");
+        }
+    }
 }
 
 pub fn nominalization_pattern() -> String {

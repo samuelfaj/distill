@@ -1568,13 +1568,7 @@ fn heading_echo(ctx: &RuleCtx<'_>) -> Vec<Hit> {
             .text
             .to_lowercase()
             .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == ' ' {
-                    c
-                } else {
-                    ' '
-                }
-            })
+            .filter_map(|c| (c.is_alphanumeric() || c == ' ').then_some(c))
             .collect::<String>()
             .split_whitespace()
             .map(str::to_owned)
@@ -1934,6 +1928,12 @@ mod tests {
             block: blocks.first(),
         };
         detect(rule, &ctx)
+    }
+
+    #[test]
+    fn heading_echo_reads_a_hyphenated_heading_as_one_word() {
+        let source = "## e-mail setup\n\nEmail setup is important.";
+        assert_eq!(hits("heading-echo", source).len(), 1);
     }
 
     #[test]

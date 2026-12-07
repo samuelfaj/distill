@@ -409,6 +409,12 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A sentence length as upstream measures it: `String.length` counts UTF-16
+/// code units, so an astral character counts twice.
+fn text_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 pub fn red_run(command: &str, defect: &str, exit: Option<i32>, body: &str) -> String {
     let text = body.replace("\r\n", "\n");
     format!(
@@ -485,11 +491,14 @@ pub fn red_proof(
             "no failing run in {name}. Run 100x verify mutate {id} to plant defects and keep the first one the check catches, or seed one defect in a throwaway copy of the covered code, run the check, and save the failing output there"
         ));
     }
-    let Ok(raw) = fs::read_to_string(&file) else {
+    // Upstream reads the file with `readFileSync(file, 'utf8')`: invalid bytes
+    // become U+FFFD instead of making the run look absent.
+    let Ok(config) = fs::read(&file) else {
         return Err(format!(
             "no failing run in {name}. Run 100x verify mutate {id} to plant defects and keep the first one the check catches, or seed one defect in a throwaway copy of the covered code, run the check, and save the failing output there"
         ));
     };
+    let raw = String::from_utf8_lossy(&config);
     let made = read_red_run(&raw);
     if made.by == RedBy::Tool {
         let again = format!("Run 100x verify mutate {id} again");
@@ -584,7 +593,7 @@ fn check_row(root: &Path, row: &Row) -> Vec<String> {
     if !KINDS.contains(&cell(row, "kind")) {
         errors.push(format!("kind must be one of {}", KINDS.join(", ")));
     }
-    if cell(row, "property").trim().chars().count() < 12 {
+    if text_len(cell(row, "property").trim()) < 12 {
         errors.push("property must be one plain sentence that says what always holds".to_owned());
     }
     if !LEVELS.contains(&cell(row, "level")) {
@@ -689,7 +698,7 @@ pub fn waive(
 ) -> Result<Vec<String>, Fail> {
     let mut rows = read_ledger_checked(root)?;
     let reason = why.trim();
-    if reason.chars().count() < 12 {
+    if text_len(reason) < 12 {
         return Err(join_errors(vec![
             "--why must say, in a sentence, why no property can be written for this code"
                 .to_owned(),
@@ -965,7 +974,7 @@ pub fn run_row(
 
 pub fn sync_row(root: &Path, row: &mut Row, note: &str, now: DateTime<Utc>) -> Result<(), Fail> {
     let said = note.trim();
-    if said.chars().count() < 12 {
+    if text_len(said) < 12 {
         return Err(join_errors(vec![
             "--note must say what you read and why the property still describes the code"
                 .to_owned(),
@@ -1014,7 +1023,7 @@ pub fn amend_row(
     now: DateTime<Utc>,
 ) -> Result<(), Fail> {
     let said = evidence.trim();
-    if said.chars().count() < 12 {
+    if text_len(said) < 12 {
         return Err(join_errors(vec![
             "--evidence must cite why the promise changed on purpose: a commit, a test, a doc line"
                 .to_owned(),
@@ -1062,7 +1071,7 @@ pub fn amend_row(
 
 pub fn retire_row(root: &Path, id: &str, why: &str, now: DateTime<Utc>) -> Result<(), Fail> {
     let said = why.trim();
-    if said.chars().count() < 12 {
+    if text_len(said) < 12 {
         return Err(join_errors(vec![
             "--why must say why this property no longer applies".to_owned(),
         ]));
@@ -1920,6 +1929,12 @@ mod tests {
             Ok(RedBy::Tool),
             "a name that leaves the project is ignored"
         );
+        fs::write(red.join("a.txt"), b"FAIL  a. typed by hand \xFF\n").expect("write");
+        assert_eq!(
+            ask(None),
+            Ok(RedBy::Hand),
+            "invalid bytes are read lossily, not as a missing run"
+        );
     }
 
     #[test]
@@ -2136,6 +2151,34 @@ mod tests {
             read_history(root).last().map(|line| cell(line, "result")),
             Some("retired")
         );
+    }
+
+    #[test]
+    fn a_sentence_of_twelve_utf16_units_is_long_enough() {
+        // Node measures `String.length`: an astral character counts twice.
+        assert_eq!(text_len("looks fine👍"), 12);
+        assert_eq!(text_len("looks fin👍"), 11);
+        let temp = seeded_project();
+        let root = temp.path();
+        let now = Utc::now();
+        let value = row(&[
+            ("id", "pay-rule"),
+            ("kind", "invariant"),
+            ("property", "looks fine👍"),
+            ("covers", "src/pay.mjs"),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        assert_eq!(check_row(root, &value), Vec::<String>::new());
+        write_ledger(root, std::slice::from_ref(&value)).expect("ledger");
+        let mut current = value.clone();
+        let refused = sync_row(root, &mut current, "looks fine👍", now).expect_err("unchecked");
+        assert!(!refused.message.contains("--note"), "{}", refused.message);
+        let mut current = value.clone();
+        amend_row(root, &mut current, Amend::default(), "looks fine👍", now).expect("amend");
+        retire_row(root, "pay-rule", "looks fine👍", now).expect("retire");
+        assert!(waive(root, &["src/pay.mjs".to_owned()], "looks fine👍", now).is_ok());
     }
 
     #[test]

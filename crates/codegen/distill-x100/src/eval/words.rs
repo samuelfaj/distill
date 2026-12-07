@@ -39,6 +39,75 @@ fn trimmed(text: String) -> String {
     }
 }
 
+/// JavaScript `value.toFixed(digits)`: exact ties round away from zero, and
+/// the result keeps every requested decimal place.
+pub fn to_fixed(value: f64, digits: usize) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { "-Infinity" } else { "Infinity" }.to_owned();
+    }
+    let negative = value < 0.0;
+    let abs = value.abs();
+    if abs >= 1e21 {
+        return value.to_string();
+    }
+    let Ok(digits) = u32::try_from(digits) else {
+        return value.to_string();
+    };
+    let Some(scale) = 10u128.checked_pow(digits) else {
+        return value.to_string();
+    };
+    let bits = abs.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mantissa, power) = if exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1u64 << 52), exponent - 1075)
+    };
+    let Some(number) = (mantissa as u128).checked_mul(scale) else {
+        return value.to_string();
+    };
+    let rounded = if power >= 0 {
+        let Ok(shift) = u32::try_from(power) else {
+            return value.to_string();
+        };
+        if shift >= u128::BITS {
+            return value.to_string();
+        }
+        number << shift
+    } else {
+        let shift = (-power) as u32;
+        if shift >= u128::BITS {
+            0
+        } else {
+            let denominator = 1u128 << shift;
+            let whole = number / denominator;
+            let rest = number % denominator;
+            if rest >= denominator - rest {
+                whole + 1
+            } else {
+                whole
+            }
+        }
+    };
+    let mut text = rounded.to_string();
+    if digits > 0 {
+        let digits = digits as usize;
+        if text.len() <= digits {
+            text.insert_str(0, &"0".repeat(digits + 1 - text.len()));
+        }
+        let split = text.len() - digits;
+        text.insert(split, '.');
+    }
+    if negative {
+        text.insert(0, '-');
+    }
+    text
+}
+
 /// A run that took seconds says seconds. A run that took minutes says
 /// minutes, to one place at most.
 pub fn duration(minutes: f64) -> String {
@@ -54,9 +123,9 @@ pub fn duration(minutes: f64) -> String {
         };
     }
     let text = if minutes < 10.0 {
-        format!("{minutes:.1}")
+        to_fixed(minutes, 1)
     } else {
-        format!("{minutes:.0}")
+        to_fixed(minutes, 0)
     };
     format!("{} min", trimmed(text))
 }
@@ -144,5 +213,19 @@ mod tests {
         assert_eq!(shell_path(Path::new("/tmp/a b")), "'/tmp/a b'");
         assert_eq!(shell_path(Path::new("/tmp/a")), "/tmp/a");
         assert_eq!(shell_path(Path::new("~x")), "'~x'");
+    }
+
+    #[test]
+    fn a_fixed_number_rounds_a_tie_up_and_keeps_its_places() {
+        assert_eq!(to_fixed(12.5, 0), "13");
+        assert_eq!(to_fixed(2.25, 1), "2.3");
+        assert_eq!(to_fixed(0.0625, 3), "0.063");
+        assert_eq!(to_fixed(1.005, 2), "1.00");
+        assert_eq!(to_fixed(2.55, 1), "2.5");
+        assert_eq!(to_fixed(2.0, 3), "2.000");
+        assert_eq!(to_fixed(-0.004, 2), "-0.00");
+        assert_eq!(to_fixed(-0.0, 2), "0.00");
+        assert_eq!(duration(12.5), "13 min");
+        assert_eq!(duration(2.25), "2.3 min");
     }
 }

@@ -19,7 +19,7 @@ use super::blind::{
 };
 use super::receipt::{receipt_state, sha256_hex};
 use super::stats::{median, sign_test, wilson};
-use super::words::{are, duration, plural, shell_path};
+use super::words::{are, duration, plural, shell_path, to_fixed};
 
 /// "Ahead" needs at least 6 decisive pairs and an exact two-sided sign test
 /// under 0.05.
@@ -1349,7 +1349,7 @@ fn not_shown_reason(n: u64, min_decisive: u64, p: f64, aside: bool) -> String {
 }
 
 fn pct(value: f64) -> String {
-    format!("{value:.3}")
+    to_fixed(value, 3)
 }
 
 /// The whole `report.md` of a bake-off.

@@ -33,7 +33,7 @@ use routing::{
     score_routing, stage,
 };
 use tally::{MIN_DECISIVE, ScoreOptions, bakeoff_report, score_bakeoff};
-use words::{duration, plural, shell_path, wrap};
+use words::{duration, plural, shell_path, to_fixed, wrap};
 
 /// The hash of the embedded `evals/PROTOCOL.md`, recorded by `bakeoff init`.
 pub fn protocol_hash() -> String {
@@ -313,8 +313,8 @@ fn report(
     }
     if let Some(min) = min {
         ctx.say(format!(
-            "Accuracy {:.3} against --min {}. {}",
-            accuracy.unwrap_or(0.0),
+            "Accuracy {} against --min {}. {}",
+            to_fixed(accuracy.unwrap_or(0.0), 3),
             number_text(min),
             if accuracy.unwrap_or(0.0) < min {
                 "Under it."

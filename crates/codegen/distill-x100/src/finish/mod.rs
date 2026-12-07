@@ -3,6 +3,9 @@
 
 use crate::{CmdResult, Ctx};
 
+pub mod facts;
+pub mod report;
+
 pub const FINISH_USAGE: &str = "";
 
 pub fn run_finish(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {

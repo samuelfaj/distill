@@ -417,8 +417,7 @@ fn serve(
         .value("port")
         .and_then(|port| port.parse::<u16>().ok())
         .unwrap_or(0);
-    let mut server =
-        server::start_server(&ctx.global, port, hours, parsed.flag("all"), refresh)?;
+    let mut server = server::start_server(&ctx.global, port, hours, parsed.flag("all"), refresh)?;
     fs::create_dir_all(morning_dir(&ctx.global))?;
     let record = server::info_record(server.port, &server.url);
     fs::write(
@@ -521,4 +520,25 @@ pub fn build_stamp() -> String {
         crate::embedded::UPSTREAM_VERSION,
         &crate::embedded::UPSTREAM_COMMIT[..12]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_since_window_of_zero_is_rejected_like_upstream() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: temp.path().to_path_buf(),
+            global: temp.path().join("x100"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let fail = run_morning(&mut ctx, &["--since".to_owned(), "0".to_owned()])
+            .expect_err("--since 0 must fail");
+        assert!(fail.message.contains("--since takes hours or days"));
+    }
 }

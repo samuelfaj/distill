@@ -165,10 +165,7 @@ fn with_tools_on_path(env: &mut Vec<(String, String)>, dir: &Path) {
         .iter()
         .position(|(name, _)| name.eq_ignore_ascii_case("PATH"))
         .unwrap_or_else(|| {
-            env.push((
-                "PATH".to_owned(),
-                std::env::var("PATH").unwrap_or_default(),
-            ));
+            env.push(("PATH".to_owned(), std::env::var("PATH").unwrap_or_default()));
             env.len() - 1
         });
     let current = env[key].1.clone();
@@ -496,15 +493,9 @@ mod tests {
         with_tools_on_path(&mut env, Path::new("C:\\Git\\usr\\bin"));
         assert_eq!(
             env,
-            [(
-                "PATH".to_owned(),
-                "C:\\Git\\usr\\bin;C:\\other".to_owned()
-            )]
+            [("PATH".to_owned(), "C:\\Git\\usr\\bin;C:\\other".to_owned())]
         );
-        let mut env = vec![(
-            "Path".to_owned(),
-            "c:\\git\\usr\\bin;C:\\other".to_owned(),
-        )];
+        let mut env = vec![("Path".to_owned(), "c:\\git\\usr\\bin;C:\\other".to_owned())];
         with_tools_on_path(&mut env, Path::new("C:\\Git\\usr\\bin"));
         assert_eq!(env[0].1, "c:\\git\\usr\\bin;C:\\other");
     }

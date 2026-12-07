@@ -17,9 +17,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::Fail;
-use crate::proc::{
-    ShellOptions, kill_tree, open_log, process_alive, process_command, spawn_shell,
-};
+use crate::proc::{ShellOptions, kill_tree, open_log, process_alive, process_command, spawn_shell};
 use crate::runlog::in_progress::in_progress;
 
 use super::page::{GalleryOptions, THEME, esc, render_gallery, startable_address, window_words};
@@ -179,10 +177,7 @@ fn split_authority(authority: &str) -> (&str, Option<&str>) {
     if let Some(rest) = authority.strip_prefix('[')
         && let Some(end) = rest.find(']')
     {
-        return (
-            &authority[..end + 2],
-            rest[end + 1..].strip_prefix(':'),
-        );
+        return (&authority[..end + 2], rest[end + 1..].strip_prefix(':'));
     }
     match authority.rsplit_once(':') {
         Some((host, port)) if !host.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
@@ -1105,8 +1100,11 @@ mod tests {
         let project = global.join("project");
         let run = project.join(".100x");
         fs::create_dir_all(&run).expect("run folder");
-        fs::write(run.join("finished.json"), json!({ "runId": "run1" }).to_string())
-            .expect("marker");
+        fs::write(
+            run.join("finished.json"),
+            json!({ "runId": "run1" }).to_string(),
+        )
+        .expect("marker");
         fs::write(run.join("style.css"), "body{}").expect("css");
         fs::write(run.join("app.js"), "1;").expect("js");
         fs::write(run.join("shot.png"), b"\x89PNG").expect("png");
@@ -1169,10 +1167,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut server = server(temp.path());
         run_files(temp.path());
-        assert_eq!(
-            percent_decode("%aé".as_bytes()),
-            "%aé".as_bytes().to_vec()
-        );
+        assert_eq!(percent_decode("%aé".as_bytes()), "%aé".as_bytes().to_vec());
         let host = format!("127.0.0.1:{}", server.port);
         let decoded = get(
             server.port,

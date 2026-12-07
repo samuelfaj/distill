@@ -908,8 +908,13 @@ pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Resul
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    for reader in [out_reader, err_reader].into_iter().flatten() {
-        let _ = reader.join();
+    // A descendant that left the group keeps the pipe open, so after a timeout
+    // the readers are left to finish on their own and the run returns what it
+    // has read; `spawnSync` closes its pipes at the deadline too.
+    if !timed_out {
+        for reader in [out_reader, err_reader].into_iter().flatten() {
+            let _ = reader.join();
+        }
     }
     drop(guard);
     let bytes = shared.lock().map(|bytes| bytes.clone()).unwrap_or_default();
@@ -2330,6 +2335,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(gone, "sleep {pid} still runs after the deadline");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_descendant_in_its_own_session_does_not_hold_the_run_past_the_deadline() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let started = Instant::now();
+        let ran = run_command(
+            &std::env::temp_dir(),
+            "python3 -c \"import subprocess;p=subprocess.Popen(['sleep','99999'],start_new_session=True);print(p.pid,flush=True);p.wait()\"",
+            Duration::from_secs(1),
+        )
+        .expect("runs");
+        let elapsed = started.elapsed();
+        assert!(ran.timed_out);
+        assert!(elapsed < Duration::from_secs(5), "the run took {elapsed:?}");
+        if let Some(pid) = ran
+            .output
+            .split_whitespace()
+            .next()
+            .and_then(|word| word.parse::<u32>().ok())
+        {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 
     #[cfg(unix)]

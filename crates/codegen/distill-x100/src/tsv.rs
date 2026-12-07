@@ -35,9 +35,12 @@ pub fn timestamp(now: DateTime<Utc>) -> String {
 
 /// The rows of `path` after the header, each with every column of `columns`.
 pub fn read(path: &Path, columns: &[&str]) -> Vec<Row> {
-    let Ok(text) = fs::read_to_string(path) else {
+    // Upstream reads the file as UTF-8 and keeps every row, replacing a byte
+    // that is not UTF-8, so one hand-edited byte does not hide the log.
+    let Ok(bytes) = fs::read(path) else {
         return Vec::new();
     };
+    let text = String::from_utf8_lossy(&bytes);
     text.split('\n')
         .filter(|line| !line.is_empty())
         .skip(1)
@@ -129,6 +132,17 @@ mod tests {
             fs::read_to_string(&path).expect("read").lines().next(),
             Some("a\tb")
         );
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_keeps_the_rows() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("log.tsv");
+        fs::write(&path, b"a\tb\n1\tcaf\xe9\n").expect("write");
+        let rows = read(&path, &["a", "b"]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("a").map(String::as_str), Some("1"));
+        assert_eq!(rows[0].get("b").map(String::as_str), Some("caf\u{fffd}"));
     }
 
     #[test]

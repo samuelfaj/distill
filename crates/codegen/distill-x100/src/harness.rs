@@ -105,7 +105,16 @@ pub fn proof_gaps(root: &Path, global: &Path, changed: &[String]) -> Vec<String>
             if !seen.insert(id.to_owned()) {
                 continue;
             }
-            let state = verify::row_state(root, row);
+            let state = match verify::row_state(root, row) {
+                Ok(state) => state,
+                Err(error) => {
+                    gaps.push(format!(
+                        "rule `{id}` covering {file} cannot be checked: {}.",
+                        error.message
+                    ));
+                    continue;
+                }
+            };
             if !matches!(state, RowState::Holds | RowState::Waived) {
                 gaps.push(format!(
                     "rule `{id}` covering {file} is {}: {}.",
@@ -144,12 +153,12 @@ pub fn proof_summary(root: &Path, global: &Path, changed: &[String]) -> Option<S
                 continue;
             }
             match verify::row_state(root, row) {
-                RowState::Holds => {
+                Ok(RowState::Holds) => {
                     *levels
                         .entry(row.get("level").cloned().unwrap_or_default())
                         .or_default() += 1
                 }
-                RowState::Waived => waived += 1,
+                Ok(RowState::Waived) => waived += 1,
                 _ => open += 1,
             }
         }
@@ -272,9 +281,10 @@ pub fn continuation_reminder(run: &OpenRun, round: u32) -> String {
 }
 
 /// Whether a final message hands the turn to the owner with a question: the
-/// last non-empty paragraph, outside code fences, that is not an option list,
-/// contains a `?`. A question followed by a blank line and `1. A` / `- A`
-/// choices still asks it.
+/// last non-empty paragraph, outside code fences, contains a `?`. An option
+/// list counts only when one of its items holds a `?`: a question followed by
+/// a blank line and `1. A` / `- A` choices still asks it, and so does
+/// `- Postgres?` / `- SQLite?`.
 pub fn asks_the_owner(final_message: &str) -> bool {
     let mut paragraph: Vec<&str> = Vec::new();
     let mut last: Vec<&str> = Vec::new();
@@ -291,7 +301,7 @@ pub fn asks_the_owner(final_message: &str) -> bool {
         if line.trim().is_empty() {
             if !paragraph.is_empty() {
                 let done = std::mem::take(&mut paragraph);
-                if !is_list(&done) {
+                if asks_in(&done) {
                     last = done;
                 }
             }
@@ -299,10 +309,16 @@ pub fn asks_the_owner(final_message: &str) -> bool {
             paragraph.push(line);
         }
     }
-    if !paragraph.is_empty() && !is_list(&paragraph) {
+    if !paragraph.is_empty() && asks_in(&paragraph) {
         last = paragraph;
     }
     last.join("\n").contains('?')
+}
+
+/// Whether the paragraph can carry the question: prose always can, and a list
+/// only when one of its items holds a `?`.
+fn asks_in(paragraph: &[&str]) -> bool {
+    !is_list(paragraph) || paragraph.iter().any(|line| line.contains('?'))
 }
 
 /// Whether every line of the paragraph is an option: `1. A`, `1) A`, `- A`,
@@ -628,9 +644,12 @@ mod tests {
         assert!(asks_the_owner(
             "The schema is ready.\n\nWhich database should I use,\ngiven the size?\n\n1. Postgres\n2. SQLite"
         ));
-        // A list with no question above it says nothing to the owner.
+        // A list with no question in it says nothing to the owner.
         assert!(!asks_the_owner("Pick one:\n\n1. Postgres\n2. SQLite"));
-        assert!(!asks_the_owner("- Postgres?\n- SQLite"));
+        // A list whose items ask the question does.
+        assert!(asks_the_owner("- Postgres?\n- SQLite"));
+        assert!(asks_the_owner("Pick one:\n\n- Postgres?\n- SQLite?"));
+        assert!(asks_the_owner("1. Postgres?\n2. SQLite?"));
         // The last paragraph decides, even after an earlier question.
         assert!(!asks_the_owner("Which one?\n\n1. A\n\nDone."));
     }

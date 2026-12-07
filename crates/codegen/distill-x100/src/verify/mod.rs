@@ -371,7 +371,7 @@ struct Covers {
     missing: Vec<String>,
 }
 
-fn covers_hash(root: &Path, covers: &[String]) -> Covers {
+fn covers_hash(root: &Path, covers: &[String]) -> Result<Covers, Fail> {
     let mut files = Vec::new();
     let mut missing = Vec::new();
     for entry in covers {
@@ -389,15 +389,17 @@ fn covers_hash(root: &Path, covers: &[String]) -> Covers {
     for file in unique {
         hasher.update(file.as_bytes());
         hasher.update([0]);
-        let bytes = fs::read(inside(root, file)).unwrap_or_default();
+        let path = inside(root, file);
+        let bytes = fs::read(&path)
+            .map_err(|error| Fail::new(format!("Could not read {}: {error}", path.display())))?;
         hasher.update(&bytes);
         hasher.update([0]);
     }
-    Covers {
+    Ok(Covers {
         hash: short(&format!("{:x}", hasher.finalize())),
         files: count,
         missing,
-    }
+    })
 }
 
 /// Orders two strings by UTF-16 code units, as JavaScript's `<` does.
@@ -405,8 +407,8 @@ fn utf16_cmp(left: &str, right: &str) -> std::cmp::Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
 }
 
-pub fn hash_covers(root: &Path, covers: &[String]) -> String {
-    covers_hash(root, covers).hash
+pub fn hash_covers(root: &Path, covers: &[String]) -> Result<String, Fail> {
+    Ok(covers_hash(root, covers)?.hash)
 }
 
 pub fn body_digest(text: &str) -> String {
@@ -549,35 +551,35 @@ fn cell<'a>(row: &'a Row, key: &str) -> &'a str {
     row.get(key).map_or("", String::as_str)
 }
 
-fn row_state_full(root: &Path, row: &Row) -> (RowState, String, Option<RedBy>) {
+fn row_state_full(root: &Path, row: &Row) -> Result<(RowState, String, Option<RedBy>), Fail> {
     if cell(row, "kind") == "waived" {
-        return (RowState::Waived, cell(row, "property").to_owned(), None);
+        return Ok((RowState::Waived, cell(row, "property").to_owned(), None));
     }
-    let now = covers_hash(root, &split_covers(cell(row, "covers")));
+    let now = covers_hash(root, &split_covers(cell(row, "covers")))?;
     if cell(row, "status") == "broken" {
-        return (
+        return Ok((
             RowState::Broken,
             format!("the last run failed at {}", cell(row, "commit")),
             None,
-        );
+        ));
     }
     if !now.missing.is_empty() {
-        return (
+        return Ok((
             RowState::Stale,
             format!("covered path is gone: {}", now.missing.join(", ")),
             None,
-        );
+        ));
     }
     if now.hash != cell(row, "covers_hash") {
-        return (
+        return Ok((
             RowState::Stale,
             "the covered code changed after the last sync. Read what changed, run the check, then sync"
                 .to_owned(),
             None,
-        );
+        ));
     }
     if cell(row, "status") != "holds" {
-        return (RowState::Unchecked, "never run".to_owned(), None);
+        return Ok((RowState::Unchecked, "never run".to_owned(), None));
     }
     let proof = red_proof(
         root,
@@ -585,14 +587,14 @@ fn row_state_full(root: &Path, row: &Row) -> (RowState, String, Option<RedBy>) {
         Some(cell(row, "red")),
         Some(cell(row, "command")),
     );
-    match proof {
+    Ok(match proof {
         Ok(by) => (RowState::Holds, String::new(), Some(by)),
         Err(why) => (RowState::Unproven, why, None),
-    }
+    })
 }
 
-pub fn row_state(root: &Path, row: &Row) -> RowState {
-    row_state_full(root, row).0
+pub fn row_state(root: &Path, row: &Row) -> Result<RowState, Fail> {
+    Ok(row_state_full(root, row)?.0)
 }
 
 fn check_row(root: &Path, row: &Row) -> Vec<String> {
@@ -684,7 +686,7 @@ pub fn add_row(root: &Path, fields: NewRow<'_>, now: DateTime<Utc>) -> Result<Ro
     if !errors.is_empty() {
         return Err(join_errors(errors));
     }
-    let hash = covers_hash(root, &split_covers(cell(&row, "covers"))).hash;
+    let hash = covers_hash(root, &split_covers(cell(&row, "covers")))?.hash;
     row.insert("covers_hash".to_owned(), hash.clone());
     let mut rows = rows;
     rows.push(row.clone());
@@ -738,7 +740,7 @@ pub fn waive(
             id = format!("{}-{n}", TRAILING_NUMBER.replace(&id, ""));
             n += 1;
         }
-        let hash = hash_covers(root, std::slice::from_ref(&entry));
+        let hash = hash_covers(root, std::slice::from_ref(&entry))?;
         let mut row = Row::new();
         row.insert("id".to_owned(), id.clone());
         row.insert("kind".to_owned(), "waived".to_owned());
@@ -1078,7 +1080,7 @@ pub fn run_row(
     );
     row.insert("checked_at".to_owned(), tsv::timestamp(now));
     row.insert("commit".to_owned(), crate::git::head_short(root));
-    let ran_hash = hash_covers(root, &split_covers(cell(row, "covers")));
+    let ran_hash = hash_covers(root, &split_covers(cell(row, "covers")))?;
     row.insert("ran_hash".to_owned(), ran_hash.clone());
     let mut history = Row::new();
     history.insert("id".to_owned(), cell(row, "id").to_owned());
@@ -1119,7 +1121,7 @@ pub fn sync_row(root: &Path, row: &mut Row, note: &str, now: DateTime<Utc>) -> R
             cell(row, "status")
         )]));
     }
-    let hash = covers_hash(root, &split_covers(cell(row, "covers")));
+    let hash = covers_hash(root, &split_covers(cell(row, "covers")))?;
     if !hash.missing.is_empty() {
         return Err(join_errors(vec![format!(
             "covered path is gone: {}. Amend the covers first",
@@ -1183,7 +1185,7 @@ pub fn amend_row(
     if !errors.is_empty() {
         return Err(join_errors(errors));
     }
-    let hash = covers_hash(root, &split_covers(cell(&next, "covers"))).hash;
+    let hash = covers_hash(root, &split_covers(cell(&next, "covers")))?.hash;
     next.insert("covers_hash".to_owned(), hash.clone());
     next.insert("status".to_owned(), "unchecked".to_owned());
     *row = next;
@@ -1391,7 +1393,13 @@ pub fn check_ledger(root: &Path, required: Required, base: Option<&str>) -> Ledg
     }
     let mut by_hand = Vec::new();
     for row in &proper {
-        let (state, why, by) = row_state_full(root, row);
+        let (state, why, by) = match row_state_full(root, row) {
+            Ok(found) => found,
+            Err(error) => {
+                errors.push(error.message);
+                continue;
+            }
+        };
         if state != RowState::Holds {
             let fix = if state == RowState::Stale {
                 format!(
@@ -1770,7 +1778,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             }
             write_ledger(&root, &rows)?;
             for &index in &list {
-                let (state, why, _) = row_state_full(&root, &rows[index]);
+                let (state, why, _) = row_state_full(&root, &rows[index])?;
                 if state != RowState::Holds && state != RowState::Broken {
                     ctx.say(format!(
                         "needs  {}. {}. {why}",
@@ -1906,7 +1914,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             let mut by_hand = Vec::new();
             let mut holding = 0;
             for row in &rows {
-                let (state, why, by) = row_state_full(&root, row);
+                let (state, why, by) = row_state_full(&root, row)?;
                 if state != RowState::Holds && state != RowState::Waived {
                     needs += 1;
                 }
@@ -1992,23 +2000,48 @@ mod tests {
         write(&temp.path().join("src/a.mjs"), "export const a = 1;\n");
         write(&temp.path().join("src/b.mjs"), "export const b = 2;\n");
         let covers = vec!["src".to_owned()];
-        let first = covers_hash(temp.path(), &covers);
+        let first = covers_hash(temp.path(), &covers).expect("hash");
         assert_eq!(first.files, 2);
         assert!(first.missing.is_empty());
-        let same = covers_hash(temp.path(), &covers);
+        let same = covers_hash(temp.path(), &covers).expect("hash");
         assert_eq!(same.hash, first.hash);
         write(&temp.path().join("src/a.mjs"), "export const a = 3;\n");
-        assert_ne!(covers_hash(temp.path(), &covers).hash, first.hash);
-        let gone = covers_hash(temp.path(), &["src/gone.mjs".to_owned()]);
+        assert_ne!(
+            covers_hash(temp.path(), &covers).expect("hash").hash,
+            first.hash
+        );
+        let gone = covers_hash(temp.path(), &["src/gone.mjs".to_owned()]).expect("hash");
         assert_eq!(gone.missing, vec!["src/gone.mjs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_covered_file_stops_the_hash_and_names_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("src/a.mjs");
+        write(&file, "export const a = 1;\n");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let Err(error) = covers_hash(temp.path(), &["src".to_owned()]) else {
+            panic!("an unreadable covered file must stop the hash");
+        };
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(error.message.contains("src/a.mjs"), "{}", error.message);
+        assert!(
+            error.message.contains("Could not read"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
     fn covers_hash_hashes_a_file_once_when_a_cover_is_also_under_another() {
         let temp = tempfile::tempdir().expect("tempdir");
         write(&temp.path().join("src/a.mjs"), "export const a = 1;\n");
-        let once = covers_hash(temp.path(), &["src".to_owned()]);
-        let twice = covers_hash(temp.path(), &["src".to_owned(), "src/a.mjs".to_owned()]);
+        let once = covers_hash(temp.path(), &["src".to_owned()]).expect("hash");
+        let twice =
+            covers_hash(temp.path(), &["src".to_owned(), "src/a.mjs".to_owned()]).expect("hash");
         assert_eq!(twice.hash, once.hash);
     }
 
@@ -2022,7 +2055,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         write(&temp.path().join("src/😀.mjs"), "smile\n");
         write(&temp.path().join("src/\u{FFFD}.mjs"), "replacement\n");
-        let found = covers_hash(temp.path(), &["src".to_owned()]);
+        let found = covers_hash(temp.path(), &["src".to_owned()]).expect("hash");
         let mut expected = Sha256::new();
         for file in ["src/😀.mjs", "src/\u{FFFD}.mjs"] {
             expected.update(file.as_bytes());
@@ -2039,7 +2072,7 @@ mod tests {
         let src = temp.path().join("src");
         write(&src.join("a.mjs"), "a\n");
         std::os::unix::fs::symlink("..", src.join("loop")).expect("symlink");
-        let hashed = covers_hash(temp.path(), &["src".to_owned()]);
+        let hashed = covers_hash(temp.path(), &["src".to_owned()]).expect("hash");
         assert_eq!(hashed.files, 1);
     }
 
@@ -2247,7 +2280,7 @@ mod tests {
         .expect("add");
         assert_eq!(cell(&row, "status"), "unchecked");
         assert_eq!(cell(&row, "red"), "verify/red/pay-rule.txt");
-        assert_eq!(row_state(root, &row), RowState::Unchecked);
+        assert_eq!(row_state(root, &row).expect("state"), RowState::Unchecked);
         assert!(
             add_row(
                 root,
@@ -2270,15 +2303,15 @@ mod tests {
                 .expect("run")
                 .ok
         );
-        assert_eq!(row_state(root, &row), RowState::Unproven);
+        assert_eq!(row_state(root, &row).expect("state"), RowState::Unproven);
         write(
             &red_file(root, "pay-rule"),
             "FAIL  pay-rule. typed by hand\n",
         );
-        assert_eq!(row_state(root, &row), RowState::Holds);
+        assert_eq!(row_state(root, &row).expect("state"), RowState::Holds);
 
         write(&root.join("src/pay.mjs"), "export const pay = 2;\n");
-        assert_eq!(row_state(root, &row), RowState::Stale);
+        assert_eq!(row_state(root, &row).expect("state"), RowState::Stale);
         assert!(sync_row(root, &mut row, "a short note", now).is_err());
         assert!(sync_row(root, &mut row, "read the change, only a number moved", now).is_err());
         assert!(
@@ -2287,7 +2320,7 @@ mod tests {
                 .ok
         );
         sync_row(root, &mut row, "read the change, only a number moved", now).expect("sync");
-        assert_eq!(row_state(root, &row), RowState::Holds);
+        assert_eq!(row_state(root, &row).expect("state"), RowState::Holds);
 
         amend_row(
             root,
@@ -2303,7 +2336,7 @@ mod tests {
         assert_eq!(cell(&row, "status"), "unchecked");
         let failed = run_row(root, &mut row, Duration::from_secs(10), now).expect("run");
         assert_eq!((failed.ok, failed.note.as_str()), (false, "exit 1"));
-        assert_eq!(row_state(root, &row), RowState::Broken);
+        assert_eq!(row_state(root, &row).expect("state"), RowState::Broken);
         let events: Vec<String> = read_history(root)
             .iter()
             .map(|line| format!("{}/{}", cell(line, "event"), cell(line, "result")))
@@ -2402,7 +2435,7 @@ mod tests {
         let rows = read_ledger(root);
         assert_eq!(rows.len(), 2);
         let waiver = &rows[0];
-        assert_eq!(row_state(root, waiver), RowState::Waived);
+        assert_eq!(row_state(root, waiver).expect("state"), RowState::Waived);
         let mut waiver = waiver.clone();
         assert_eq!(
             sync_row(root, &mut waiver, "read the change only", now)
@@ -2650,7 +2683,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
         write(&root.join("src/a.mjs"), "export const a = 1;\n");
-        let found = covers_hash(root, &["/src/a.mjs".to_owned()]);
+        let found = covers_hash(root, &["/src/a.mjs".to_owned()]).expect("hash");
         assert!(found.missing.is_empty());
         assert_eq!(found.files, 1);
     }

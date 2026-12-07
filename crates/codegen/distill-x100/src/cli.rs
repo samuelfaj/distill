@@ -509,7 +509,7 @@ fn purpose(name: &str) -> String {
 
 fn run_ref(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let names = embedded::references();
-    let Some((name, extra)) = argv.split_first() else {
+    let Some((name, extra)) = argv.split_first().filter(|(name, _)| !name.is_empty()) else {
         let width = names.iter().map(String::len).max().unwrap_or(0);
         for name in &names {
             ctx.say(format!("{name:width$}  {}", purpose(name)));
@@ -681,6 +681,12 @@ pub(crate) mod tests {
         let (code, _, err) = run_in(temp.path(), temp.path(), &["ref", "nothing"]);
         assert_eq!(code, 1);
         assert!(err.contains("No reference called \"nothing\""));
+        // Upstream treats an empty name as no name and lists every reference.
+        for argv in [&["ref", ""][..], &["ref", "", "properties"][..]] {
+            let (code, out, err) = run_in(temp.path(), temp.path(), argv);
+            assert_eq!(code, 0, "{err}");
+            assert!(out.contains("properties"), "{out}");
+        }
         let (code, out, _) = run_in(temp.path(), temp.path(), &["port", "--count", "3"]);
         assert_eq!(code, 0);
         assert_eq!(out.lines().count(), 3);

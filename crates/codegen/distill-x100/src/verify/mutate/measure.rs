@@ -1325,7 +1325,7 @@ pub fn record(
     history.insert("commit".to_owned(), crate::git::head_short(root));
     history.insert(
         "hash".to_owned(),
-        crate::verify::hash_covers(root, &crate::verify::split_covers(cell("covers"))),
+        crate::verify::hash_covers(root, &crate::verify::split_covers(cell("covers")))?,
     );
     history.insert("note".to_owned(), note);
     history.insert(

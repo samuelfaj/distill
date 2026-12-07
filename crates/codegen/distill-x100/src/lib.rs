@@ -29,6 +29,7 @@ pub mod review;
 pub mod runlog;
 pub mod seal;
 pub mod shots;
+pub mod signals;
 pub mod solo;
 pub mod state;
 pub mod text;

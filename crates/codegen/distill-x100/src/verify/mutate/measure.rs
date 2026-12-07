@@ -1483,6 +1483,17 @@ mod tests {
     }
 
     #[test]
+    fn a_seed_larger_than_thirty_two_bits_is_printed_as_given() {
+        let mut measured = result(vec![defect("killed", 3, "compare: < becomes <=")]);
+        measured.seed = 5_000_000_000.0;
+        measured.possible = 2;
+        measured.planted = 1;
+        measured.max = Some(1);
+        let text = summary(&measured).join("\n");
+        assert!(text.contains("seed 5000000000"), "{text}");
+    }
+
+    #[test]
     fn a_leading_slash_cover_is_read_inside_the_project_not_at_the_filesystem_root() {
         let temp = tempfile::tempdir().expect("temp");
         let root = temp.path();

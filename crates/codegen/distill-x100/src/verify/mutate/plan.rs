@@ -430,6 +430,13 @@ mod tests {
     }
 
     #[test]
+    fn a_seed_larger_than_thirty_two_bits_is_kept_as_given_and_truncated_only_for_sampling() {
+        let plan = read_options(&parsed(&["--seed", "5000000000"])).expect("seed");
+        assert_eq!(plan.seed, 5_000_000_000.0);
+        assert_eq!(seed_bits(plan.seed), 705_032_704);
+    }
+
+    #[test]
     fn read_options_takes_the_least_and_refuses_below_it_with_the_option_name() {
         let plan = read_options(&parsed(&[])).expect("empty");
         assert_eq!(

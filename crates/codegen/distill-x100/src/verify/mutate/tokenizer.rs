@@ -1484,5 +1484,7 @@ mod tests {
         assert_eq!(picked(many(20), 5, 1), vec![3, 6, 11, 13, 18]);
         assert_eq!(picked(many(20), 5, 2), vec![0, 2, 8, 12, 13]);
         assert_eq!(picked(many(20), 5, 0), vec![1, 3, 10, 11, 12]);
+        // 5000000000 >>> 0 === 705032704, upstream sample for 20 sites.
+        assert_eq!(picked(many(20), 5, 705_032_704), vec![4, 7, 8, 15, 16]);
     }
 }

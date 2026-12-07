@@ -191,26 +191,19 @@ fn number_matches(text: &str) -> Vec<(usize, usize)> {
             k += 1;
         }
         let run_end = k;
-        let decimal_end = if k + 1 < chars.len()
-            && chars[k].1 == '.'
-            && chars[k + 1].1.is_ascii_digit()
-        {
-            let mut end = k + 2;
-            while end < chars.len() && chars[end].1.is_ascii_digit() {
-                end += 1;
-            }
-            Some(end)
-        } else {
-            None
-        };
-        let is_suffix = |at: usize| {
-            matches!(
-                chars.get(at).map(|(_, c)| *c),
-                Some('%' | 'x' | '×' | '+')
-            )
-        };
-        let next_not_word =
-            |at: usize| !chars.get(at).map(|(_, c)| *c).is_some_and(is_word);
+        let decimal_end =
+            if k + 1 < chars.len() && chars[k].1 == '.' && chars[k + 1].1.is_ascii_digit() {
+                let mut end = k + 2;
+                while end < chars.len() && chars[end].1.is_ascii_digit() {
+                    end += 1;
+                }
+                Some(end)
+            } else {
+                None
+            };
+        let is_suffix =
+            |at: usize| matches!(chars.get(at).map(|(_, c)| *c), Some('%' | 'x' | '×' | '+'));
+        let next_not_word = |at: usize| !chars.get(at).map(|(_, c)| *c).is_some_and(is_word);
         // The upstream regex backtracks from the longer match to a shorter one
         // when the trailing lookahead sees a word char, so do the same.
         let mut chosen = None;
@@ -664,11 +657,7 @@ pub(crate) fn placeholder_matches(text: &str, strings: bool) -> Vec<(usize, usiz
     found
 }
 
-pub(crate) fn replace_matches(
-    text: &str,
-    matches: &[(usize, usize)],
-    replacement: &str,
-) -> String {
+pub(crate) fn replace_matches(text: &str, matches: &[(usize, usize)], replacement: &str) -> String {
     if matches.is_empty() {
         return text.to_owned();
     }
@@ -958,13 +947,8 @@ pub fn entities_of(text: &str) -> Vec<String> {
 }
 
 fn trim_name_word(word: &str) -> String {
-    word.trim_start_matches(|c| matches!(c, '(' | '"' | '\'' | '“' | '‘' | '['))
-        .trim_end_matches(|c| {
-            matches!(
-                c,
-                ')' | '"' | '\'' | '”' | '’' | ']' | '.' | ',' | ';' | ':' | '!' | '?'
-            )
-        })
+    word.trim_start_matches(['(', '"', '\'', '“', '‘', '['])
+        .trim_end_matches([')', '"', '\'', '”', '’', ']', '.', ',', ';', ':', '!', '?'])
         .to_owned()
 }
 
@@ -1122,8 +1106,7 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
     }
     let universals = regex(&UNIVERSALS, r"(?i)\b(?:every|each)\b");
     let each_other = regex(&EACH_OTHER, r"(?i)\beach\s+other\b");
-    let universal_count =
-        universals.find_iter(&text).count() - each_other.find_iter(&text).count();
+    let universal_count = universals.find_iter(&text).count() - each_other.find_iter(&text).count();
     let absolutes = count_re(
         &text,
         regex(
@@ -2075,9 +2058,6 @@ mod tests {
     #[test]
     fn tone_collapses_whitespace_inside_hedges_and_conditions() {
         assert_eq!(tone_of("It seems\nto work.").hedge_words, ["seems to"]);
-        assert_eq!(
-            tone_of("Only\nif you try.").conditions,
-            ["only if"]
-        );
+        assert_eq!(tone_of("Only\nif you try.").conditions, ["only if"]);
     }
 }

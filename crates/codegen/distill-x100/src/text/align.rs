@@ -331,6 +331,23 @@ fn owners_of(entries: &[AlignEntry], before: &[Stems], after: &[Stems]) -> HashM
     owners
 }
 
+/// Only a kept sentence anchors the matching of the other sentences. A reworded
+/// or split sentence may point anywhere and would put the texts out of order.
+fn kept_anchors(entries: &[AlignEntry]) -> Vec<(usize, usize)> {
+    let kept: Vec<AlignEntry> = entries
+        .iter()
+        .map(|entry| AlignEntry {
+            status: entry.status,
+            to: if entry.status == BeforeStatus::Kept {
+                entry.to.clone()
+            } else {
+                Vec::new()
+            },
+        })
+        .collect();
+    anchors_of(&kept)
+}
+
 fn anchors_of(entries: &[AlignEntry]) -> Vec<(usize, usize)> {
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
@@ -396,7 +413,7 @@ fn match_before(
         })
         .collect();
     let owners = owners_of(&entries, before, after);
-    let anchors = anchors_of(&entries);
+    let anchors = kept_anchors(&entries);
     let mut next = 0usize;
     for i in 0..entries.len() {
         if entries[i].status == BeforeStatus::Kept || before[i].len() == 0 {
@@ -461,7 +478,7 @@ fn match_after(
         .iter()
         .flat_map(|entry| entry.to.clone())
         .collect();
-    let anchors = anchors_of(before_entries);
+    let anchors = kept_anchors(before_entries);
     let mut next = 0usize;
     after
         .iter()
@@ -652,5 +669,25 @@ pub(crate) fn align_sentences(before_sentences: &[&str], after_sentences: &[&str
         before,
         after,
         counts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reworded_sentence_does_not_anchor_matching() {
+        let entries = [
+            AlignEntry {
+                status: BeforeStatus::Reworded,
+                to: vec![0],
+            },
+            AlignEntry {
+                status: BeforeStatus::Kept,
+                to: vec![1],
+            },
+        ];
+        assert_eq!(kept_anchors(&entries), vec![(1, 1)]);
     }
 }

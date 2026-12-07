@@ -235,7 +235,7 @@ pub(crate) fn claim_tags(sentence: &str) -> Vec<&'static str> {
         &OBLIGATION,
         r"(?-u:\b)(?:must|required?|requires?|should|needs? to|have to|has to|never|always|do not|don['’]t|cannot|forbidden|mandatory)(?-u:\b)",
     );
-    if obligation.is_match(sentence) || instruction_regex().is_match(sentence) {
+    if obligation.is_match(sentence) || is_instruction(sentence) {
         tags.push("obligation");
     }
     if insensitive(
@@ -440,9 +440,16 @@ pub(crate) fn compare_sentences(
     }
 }
 
+fn is_instruction(sentence: &str) -> bool {
+    instruction_regex().find(sentence).is_some_and(|hit| {
+        let rest = &sentence[hit.end()..];
+        !rest.starts_with("'s") && !rest.starts_with("’s")
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::prose_sentences;
+    use super::{claim_tags, prose_sentences};
 
     #[test]
     fn a_sentence_after_an_empty_cleaned_line_keeps_the_paragraph_line() {
@@ -452,5 +459,11 @@ mod tests {
         );
         assert_eq!(sentences.len(), 1);
         assert_eq!(sentences[0].line, 1);
+    }
+
+    #[test]
+    fn a_possessive_verb_is_not_an_instruction() {
+        assert!(claim_tags("Update the list.").contains(&"obligation"));
+        assert!(!claim_tags("Update's the only option.").contains(&"obligation"));
     }
 }

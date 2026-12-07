@@ -20,8 +20,17 @@ fn normalize(text: &str) -> String {
 }
 
 fn shorten(text: &str) -> String {
-    if text.chars().count() > 80 {
-        format!("{}…", text.chars().take(77).collect::<String>())
+    if text.encode_utf16().count() > 80 {
+        let mut units = 0usize;
+        let mut end = text.len();
+        for (index, c) in text.char_indices() {
+            if units + c.len_utf16() > 77 {
+                end = index;
+                break;
+            }
+            units += c.len_utf16();
+        }
+        format!("{}…", &text[..end])
     } else {
         text.to_owned()
     }
@@ -373,4 +382,20 @@ pub(crate) fn tell_changes(was: &Report, now: &Report) -> Tells {
     }
     removed.sort_by(|a, b| (b.before - b.after).cmp(&(a.before - a.after)));
     Tells { removed, added }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorten;
+
+    #[test]
+    fn shorten_counts_utf16_units_like_javascript() {
+        let long = "😀".repeat(41);
+        let short = shorten(&long);
+        assert!(short.ends_with('…'));
+        assert!(short.encode_utf16().count() <= 78);
+
+        let fits = "😀".repeat(40);
+        assert_eq!(shorten(&fits), fits);
+    }
 }

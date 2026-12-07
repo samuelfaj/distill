@@ -58,8 +58,8 @@ impl Finding {
     fn to_value(&self) -> Value {
         json!({
             "level": self.level,
-            "file": self.file,
             "rule": self.rule,
+            "file": self.file,
             "message": self.message,
         })
     }
@@ -154,10 +154,10 @@ impl Repo {
         self.files.contains_key(path) || self.dirs.contains(path)
     }
 
-    fn exists_on_disk(&self, path: &str) -> bool {
+    fn exists_on_disk(&self, dir: &str, path: &str) -> bool {
         self.root
             .as_ref()
-            .is_some_and(|root| root.join(path).exists())
+            .is_some_and(|root| root.join(dir).join(path).exists())
     }
 
     fn is_dir(&self, path: &str) -> bool {
@@ -938,8 +938,8 @@ fn validate_repo(repo: &Repo, check_invocations: bool) -> Result<Vec<Finding>, F
                 let here = resolve(&dir, target);
                 if !repo.exists(&beside)
                     && !repo.exists(&here)
-                    && !repo.exists_on_disk(&beside)
-                    && !repo.exists_on_disk(&here)
+                    && !repo.exists_on_disk(dirname(file), target)
+                    && !repo.exists_on_disk(&dir, target)
                 {
                     add(
                         file,
@@ -2085,5 +2085,29 @@ mod tests {
         let box_ = tempfile::tempdir().expect("tempdir");
         let root = repository(&box_, Some(&text), None, &[]);
         assert!(rules(&root).contains(&"description-length".to_owned()));
+    }
+
+    #[test]
+    fn a_link_may_resolve_outside_the_repository_root() {
+        let box_ = tempfile::tempdir().expect("dir");
+        let root = box_.path().join("repo");
+        write(
+            &root,
+            "skills/100x-demo/SKILL.md",
+            "---\nname: 100x-demo\ndescription: Demo stage. Use when testing the validator with a sample skill.\n---\n# Demo\n\nRead references/a.md before starting. See [shared](../../../shared.md).\n",
+        );
+        write(&root, "skills/100x-demo/references/a.md", "# A\n\nBody.\n");
+        fs::write(box_.path().join("shared.md"), "shared").expect("shared");
+
+        assert!(!rules(&root).contains(&"link-missing".to_owned()));
+    }
+
+    #[test]
+    fn a_finding_is_written_level_rule_file_message() {
+        let finding = Finding::error("SKILL.md", "line-budget", "too long");
+        assert_eq!(
+            serde_json::to_string(&finding.to_value()).expect("json"),
+            r#"{"level":"error","rule":"line-budget","file":"SKILL.md","message":"too long"}"#
+        );
     }
 }

@@ -251,11 +251,12 @@ fn node_found() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Whether a planted defect may be checked for a parse error before it runs:
-/// node must exist and some target must be one upstream checks, or the note
-/// about a missing node would claim something that never happened.
-fn syntax_is_checked(targets: &[String]) -> bool {
-    node_found() && targets.iter().any(|file| plan::is_syntax_checked(file))
+/// Whether the note about a missing node should print. Upstream runs
+/// `process.execPath`, which always exists, so it never prints one; here node
+/// may be absent, and the note is true only when a check was wanted and could
+/// not run.
+fn syntax_skipped(node: bool, targets: &[String]) -> bool {
+    !node && targets.iter().any(|file| plan::is_syntax_checked(file))
 }
 
 fn without_slashes(folder: &str) -> &str {
@@ -575,12 +576,8 @@ pub fn measure(
     options: MeasureOptions,
 ) -> Result<Measured, Fail> {
     let id = row.get("id").map_or("", String::as_str).to_owned();
-    let command = row
-        .get("command")
-        .map_or("", String::as_str)
-        .trim()
-        .to_owned();
-    if row.get("kind").map_or("", String::as_str) == "waived" || command.is_empty() {
+    let command = row.get("command").map_or("", String::as_str).to_owned();
+    if row.get("kind").map_or("", String::as_str) == "waived" || command.trim().is_empty() {
         return Ok(Measured::refused(
             vec![format!(
                 "{id} has no command to run, so there is nothing to measure"
@@ -717,11 +714,12 @@ pub fn measure(
         return Ok(result);
     }
     let limit = limit_of(first.seconds, options.timeout_sec);
-    let syntax_checked = syntax_is_checked(&targets);
-    if !syntax_checked {
+    let node = node_found();
+    let skipped = syntax_skipped(node, &targets);
+    if skipped {
         let _ = std::io::stderr().write_all(format!("{NO_NODE}\n").as_bytes());
     }
-    let parses = Arc::new(valid_parses(&targets, &copies[0], syntax_checked));
+    let parses = Arc::new(valid_parses(&targets, &copies[0], node));
     let sources = Arc::new(sources);
     let queue = Arc::new(Mutex::new(
         planted
@@ -852,7 +850,7 @@ pub fn measure(
         baseline_seconds: first.seconds,
         results,
         kept: None,
-        syntax_skipped: !syntax_checked,
+        syntax_skipped: skipped,
     };
     keep_answer(&mut result);
     Ok(result)
@@ -1459,11 +1457,17 @@ mod tests {
     }
 
     #[test]
-    fn a_target_node_cannot_parse_is_not_offered_to_it() {
-        assert!(!syntax_is_checked(&["a.py".to_owned(), "a.ts".to_owned()]));
-        if node_found() {
-            assert!(syntax_is_checked(&["a.mjs".to_owned()]));
-        }
+    fn the_missing_node_note_only_prints_when_node_is_missing_and_a_file_would_be_checked() {
+        assert!(!syntax_skipped(true, &["a.mjs".to_owned()]));
+        assert!(!syntax_skipped(
+            true,
+            &["a.ts".to_owned(), "a.jsx".to_owned()]
+        ));
+        assert!(syntax_skipped(false, &["a.mjs".to_owned()]));
+        assert!(!syntax_skipped(
+            false,
+            &["a.ts".to_owned(), "a.py".to_owned()]
+        ));
     }
 
     #[test]
@@ -1771,6 +1775,39 @@ mod tests {
         measured.max = Some(1.0);
         let text = summary(&measured).join("\n");
         assert!(text.contains("seed 5000000000"), "{text}");
+    }
+
+    #[test]
+    fn a_hand_edited_command_keeps_its_padding_when_measured() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), "if (a === b) {}\n").expect("write");
+        fs::write(root.join("check.sh"), "! grep -q '!==' src/a.js\n").expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("command".to_owned(), " sh check.sh".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        row.insert("level".to_owned(), "exhaustive".to_owned());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: root.to_path_buf(),
+            global: root.join("global"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let measured = measure(
+            &mut ctx,
+            root,
+            &row,
+            MeasureOptions {
+                max: 1.0,
+                ..MeasureOptions::default()
+            },
+        )
+        .expect("measure");
+        assert_eq!(measured.command, " sh check.sh");
     }
 
     #[test]

@@ -280,7 +280,7 @@ fn check_line(check: &Value) -> String {
                     .next()
                     .is_some_and(|next| next.is_ascii_lowercase())
                 {
-                    format!("{}{rest}", first.to_ascii_lowercase())
+                    words.sentence.to_lowercase()
                 } else {
                     words.sentence.clone()
                 }
@@ -1096,6 +1096,14 @@ mod tests {
 
     fn work(minutes: i64) -> Value {
         json!({ "minutes": minutes, "totalMinutes": 0, "rounds": 1 })
+    }
+
+    #[test]
+    fn a_check_sentence_is_lowercased_whole_when_it_starts_a_sentence() {
+        assert_eq!(
+            check_line(&json!({ "kind": "check", "status": "notRun" })),
+            "Must not break: check notrun"
+        );
     }
 
     #[test]

@@ -22,7 +22,9 @@ use crate::{CmdResult, Ctx, Fail, config, git, paths};
 const EARLIER: &str = "100x/archive/";
 
 fn read_text(file: &Path) -> String {
-    fs::read_to_string(file).unwrap_or_default()
+    fs::read(file)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
 }
 
 fn read_json(file: &Path) -> Option<Value> {
@@ -375,6 +377,7 @@ pub fn format_status(status: &Value, now_ms: i64) -> String {
         }
     }
     if let Some(risks) = text(status, "risks")
+        && !risks.is_empty()
         && !Regex::new(r"(?i)^none")
             .expect("valid none regex")
             .is_match(risks)
@@ -608,6 +611,35 @@ mod tests {
         assert!(shown.contains("Stage      3 Depth"), "{shown}");
         assert!(shown.contains("Next       pass 2"), "{shown}");
         assert!(shown.contains("Run        NOT FINISHED"), "{shown}");
+    }
+
+    #[test]
+    fn a_state_file_with_invalid_utf8_is_read_lossily() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = project(&temp);
+        fs::write(
+            root.join(".100x/STATE.md"),
+            b"# State\n\nStage: 3 D\xFFepth\nNext: pass 2\nOpen risks: none\n",
+        )
+        .expect("state");
+        let status = project_status(&root, &temp.path().join("global"), Utc::now());
+        assert_eq!(text(&status, "stage"), Some("3 D\u{fffd}epth"));
+    }
+
+    #[test]
+    fn an_empty_risks_line_prints_nothing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = project(&temp);
+        fs::write(
+            root.join(".100x/STATE.md"),
+            "# State\n\nStage: 3 Depth\nNext: pass 2\nOpen risks: \n",
+        )
+        .expect("state");
+        let now = Utc::now();
+        let status = project_status(&root, &temp.path().join("global"), now);
+        assert_eq!(text(&status, "risks"), Some(""));
+        let shown = format_status(&status, now.timestamp_millis());
+        assert!(!shown.contains("Risks"), "{shown}");
     }
 
     #[test]

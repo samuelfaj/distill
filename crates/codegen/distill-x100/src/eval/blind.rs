@@ -260,6 +260,7 @@ pub fn init_bakeoff(dir: &Path, global: &Path, options: InitOptions<'_>) -> Resu
             let task_file = where_.tasks.join(format!("{id}--{arm}.md"));
             let method = methods
                 .get(arm)
+                .filter(|text| !text.is_empty())
                 .map(|text| format!("\n## Method\n{}\n", text.trim()))
                 .unwrap_or_default();
             fs::write(
@@ -419,6 +420,12 @@ pub fn mark_run(dir: &Path, global: &Path, options: MarkOptions<'_>) -> Result<V
         .get(key)
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
+    if !entry.is_object() {
+        return Err(Fail::new(format!(
+            "{key} in the run times is not an object. Fix {} before marking it.",
+            file.display()
+        )));
+    }
     if action == "start" {
         if let Some(started) = entry.get("startedAt").and_then(Value::as_str) {
             return Err(Fail::new(format!(
@@ -897,7 +904,7 @@ fn copy_product(from: &Path, to: &Path) -> Result<(), Fail> {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        let metadata = entry.metadata()?;
+        let metadata = fs::metadata(&path)?;
         let is_directory = metadata.is_dir();
         if not_product(&name, is_directory) {
             continue;
@@ -1614,6 +1621,91 @@ mod tests {
         )
         .expect_err("source");
         assert!(source.message.contains("--source is sdk, app, self"));
+    }
+
+    #[test]
+    fn an_empty_note_writes_no_method_section() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let dir = temp.path().join("run");
+        let briefs = [json!({ "id": "b-1", "title": "B", "text": "Make a clock." })];
+        let notes = [("skill-on".to_owned(), String::new())];
+        init_bakeoff(
+            &dir,
+            &global,
+            InitOptions {
+                briefs: &briefs,
+                arms: vec!["skill-off".to_owned(), "skill-on".to_owned()],
+                seed: Some(1),
+                notes: &notes,
+                minutes: 20,
+                pin: false,
+            },
+        )
+        .expect("init");
+        let task = fs::read_to_string(dir.join("tasks/b-1--skill-on.md")).expect("task");
+        assert!(!task.contains("## Method"), "{task}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_skip_folder_is_not_copied_as_product() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let from = temp.path().join("arm");
+        let to = temp.path().join("copy");
+        let real = temp.path().join("real");
+        fs::create_dir_all(&from).expect("arm");
+        fs::create_dir_all(&real).expect("real");
+        fs::write(real.join("dep.js"), "x").expect("dep");
+        fs::write(from.join("index.html"), "<!doctype html>").expect("page");
+        std::os::unix::fs::symlink(&real, from.join("node_modules")).expect("link");
+        copy_product(&from, &to).expect("copy");
+        assert!(
+            !to.join("node_modules").exists(),
+            "a skipped folder stays out"
+        );
+    }
+
+    #[test]
+    fn marking_a_run_whose_record_is_not_an_object_returns_a_failure() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let dir = temp.path().join("run");
+        let briefs = [json!({ "id": "b-1", "title": "B", "text": "Make a clock." })];
+        init_bakeoff(
+            &dir,
+            &global,
+            InitOptions {
+                briefs: &briefs,
+                arms: vec!["skill-off".to_owned(), "skill-on".to_owned()],
+                seed: Some(1),
+                notes: &[],
+                minutes: 20,
+                pin: false,
+            },
+        )
+        .expect("init");
+        write_json(&dir.join("runs.json"), &json!({ "b-1/skill-on": 5 })).expect("runs");
+        let error = mark_run(
+            &dir,
+            &global,
+            MarkOptions {
+                key: Some("b-1/skill-on"),
+                action: Some("start"),
+                model: None,
+                ran: None,
+                source: None,
+                tokens: None,
+                receipt: None,
+                now: Utc::now(),
+            },
+        )
+        .expect_err("not an object");
+        assert!(
+            error.message.contains("is not an object"),
+            "{}",
+            error.message
+        );
     }
 
     #[cfg(unix)]

@@ -159,7 +159,8 @@ pub fn viewports_for(matrix: &str) -> Result<Vec<Viewport>, Fail> {
 
 /// `WIDTHxHEIGHT[@DPR]` comma lists become custom viewports.
 pub fn parse_viewports(list: &str) -> Result<Vec<Viewport>, Fail> {
-    let pattern = Regex::new(r"^(\d{2,5})x(\d{2,5})(?:@(\d+(?:\.\d+)?))?$").expect("pattern");
+    let pattern =
+        Regex::new(r"^([0-9]{2,5})x([0-9]{2,5})(?:@([0-9]+(?:\.[0-9]+)?))?$").expect("pattern");
     let mut viewports = Vec::new();
     for item in list
         .split(',')
@@ -1529,6 +1530,8 @@ mod tests {
                 },
             ]
         );
+        let error = parse_viewports("٣٩٠x٨٤٤").expect_err("non-ASCII digits");
+        assert!(error.message.contains("Bad viewport"), "{error:?}");
         let error = parse_viewports("390").expect_err("bad viewport");
         assert_eq!(
             error.message,

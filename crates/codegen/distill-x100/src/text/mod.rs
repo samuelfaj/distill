@@ -319,7 +319,7 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         }
         .map_err(|error| Fail::new(error.to_string()))?;
         ctx.say(text);
-        return Ok(0);
+        return Ok(exit_for(&reports, fail_above));
     }
     if summary && reports.len() < 2 {
         return Err(Fail::code(
@@ -980,6 +980,27 @@ fn read_source(path: &str) -> Result<String, Fail> {
 #[cfg(test)]
 mod tests {
     use super::in_our_words;
+
+    #[test]
+    fn lint_json_still_applies_fail_above() {
+        let temp = tempfile::tempdir().expect("temp");
+        let file = temp.path().join("padded.md");
+        std::fs::write(&file, include_str!("fixtures/padded.demo")).expect("write");
+        let file = file.to_str().expect("path");
+        let (code, out, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", file, "--json", "--fail-above", "0"],
+        );
+        assert_eq!(code, 1, "stderr: {err}");
+        assert!(out.trim_start().starts_with('{'), "{out}");
+        let (code, _, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", file, "--json", "--fail-above", "1000"],
+        );
+        assert_eq!(code, 0, "stderr: {err}");
+    }
 
     #[test]
     fn prints_the_100x_name_where_upstream_names_itself() {

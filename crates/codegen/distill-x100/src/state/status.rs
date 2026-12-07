@@ -375,6 +375,7 @@ pub fn format_status(status: &Value, now_ms: i64) -> String {
         }
     }
     if let Some(risks) = text(status, "risks")
+        && !risks.is_empty()
         && !Regex::new(r"(?i)^none")
             .expect("valid none regex")
             .is_match(risks)
@@ -608,6 +609,22 @@ mod tests {
         assert!(shown.contains("Stage      3 Depth"), "{shown}");
         assert!(shown.contains("Next       pass 2"), "{shown}");
         assert!(shown.contains("Run        NOT FINISHED"), "{shown}");
+    }
+
+    #[test]
+    fn an_empty_risks_line_prints_nothing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = project(&temp);
+        fs::write(
+            root.join(".100x/STATE.md"),
+            "# State\n\nStage: 3 Depth\nNext: pass 2\nOpen risks: \n",
+        )
+        .expect("state");
+        let now = Utc::now();
+        let status = project_status(&root, &temp.path().join("global"), now);
+        assert_eq!(text(&status, "risks"), Some(""));
+        let shown = format_status(&status, now.timestamp_millis());
+        assert!(!shown.contains("Risks"), "{shown}");
     }
 
     #[test]

@@ -1234,7 +1234,17 @@ fn listed(items: &[String], limit: usize) -> String {
 pub fn check_ledger(root: &Path, required: Required, base: Option<&str>) -> LedgerCheck {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
-    let rows = read_ledger(root);
+    // Upstream throws when the ledger exists and cannot be read; an empty
+    // ledger is the different, ordinary case below.
+    let rows = match read_ledger_checked(root) {
+        Ok(rows) => rows,
+        Err(error) => {
+            return LedgerCheck {
+                errors: vec![error.message],
+                warnings,
+            };
+        }
+    };
     let proper: Vec<&Row> = rows
         .iter()
         .filter(|row| cell(row, "kind") != "waived")
@@ -2184,6 +2194,17 @@ mod tests {
         amend_row(root, &mut current, Amend::default(), "looks fine👍", now).expect("amend");
         retire_row(root, "pay-rule", "looks fine👍", now).expect("retire");
         assert!(waive(root, &["src/pay.mjs".to_owned()], "looks fine👍", now).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_ledger_fails_check_ledger() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(ledger_dir(root)).expect("ledger dir");
+        fs::create_dir(ledger_file(root)).expect("a ledger that cannot be read");
+        let check = check_ledger(root, Required::Off, None);
+        let errors = check.errors.join("\n");
+        assert!(errors.contains("could not be read"), "{errors}");
     }
 
     #[test]

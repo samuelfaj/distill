@@ -347,6 +347,33 @@ mod tests {
     }
 
     #[test]
+    fn length_limits_and_counts_use_utf16_units_like_upstream() {
+        let emoji = "😀";
+        let run = json!({
+            "title": emoji.repeat(36),
+            "pitch": emoji.repeat(121),
+            "verdictWhy": emoji.repeat(161),
+            "moment": emoji.repeat(121),
+            "tryFirst": [emoji.repeat(101)],
+            "mustNotBreak": [{ "kind": "numbers", "summary": emoji.repeat(201) }],
+        });
+        let errors = checks::readable_facts(&run);
+        for expected in [
+            "title is 72 characters, 70 at most.",
+            "pitch is 242 characters, 240 at most.",
+            "verdictWhy is 322 characters, 320 at most.",
+            "moment is 242 characters, 240 at most.",
+            "tryFirst step 1 (202 characters) is over 200.",
+            "the must-not-break summary for numbers is 402 characters, 400 at most.",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.starts_with(expected)),
+                "{expected}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
     fn report_refuses_a_list_edited_into_the_wrong_shape() {
         let temp = project(r#"{"nextAsks":"one, two"}"#);
         let mut out = Vec::new();

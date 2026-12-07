@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Local, SecondsFormat, TimeZone, Utc};
 use regex::Regex;
 use serde_json::{Map, Value};
 
@@ -140,8 +140,22 @@ const TEXT_FIELDS: [&str; 8] = [
 ];
 
 fn parse_ms(text: &str) -> Option<i64> {
-    DateTime::parse_from_rfc3339(text)
-        .ok()
+    if let Ok(at) = DateTime::parse_from_rfc3339(text) {
+        return Some(at.timestamp_millis());
+    }
+    // `Date.parse` reads a date alone as UTC midnight.
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        return date
+            .and_hms_opt(0, 0, 0)
+            .map(|at| at.and_utc().timestamp_millis());
+    }
+    // A time with no zone is local, as `Date.parse` reads it.
+    let naive = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f"))
+        .ok()?;
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
         .map(|at| at.timestamp_millis())
 }
 
@@ -392,6 +406,19 @@ mod tests {
             }
             base
         })
+    }
+
+    #[test]
+    fn finished_at_accepts_the_date_forms_date_parse_reads() {
+        assert!(parse_ms("2026-11-15").is_some(), "date alone");
+        assert!(parse_ms("2026-11-15T03:00").is_some(), "time, no zone");
+        assert!(
+            parse_ms("2026-11-15T03:00:00").is_some(),
+            "seconds, no zone"
+        );
+        assert!(parse_ms("2026-11-15T03:00:00.000Z").is_some(), "UTC");
+        assert!(parse_ms("2026-11-15T03:00:00+01:00").is_some(), "offset");
+        assert!(parse_ms("not a date").is_none());
     }
 
     #[test]

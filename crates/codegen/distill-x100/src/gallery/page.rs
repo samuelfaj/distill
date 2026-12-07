@@ -82,15 +82,22 @@ pub fn startable_address(address: &str) -> bool {
     let Some((scheme, rest)) = address.split_once("://") else {
         return false;
     };
-    if !matches!(scheme, "http" | "https") {
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
         return false;
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = match authority.rsplit_once(':') {
-        Some((host, port)) if !host.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
-        _ => authority,
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+            (host, Some(port))
+        }
+        _ => (authority, None),
     };
-    is_local_host(host)
+    // `new URL` throws on a port over 65535, so the address is not usable.
+    if port.is_some_and(|port| port.parse::<u16>().is_err()) {
+        return false;
+    }
+    // `new URL` lowercases the host, and the page tests the lowercased name.
+    is_local_host(&host.to_ascii_lowercase())
 }
 
 /// Node's `pathToFileURL(path).href` for the paths a run folder holds. The bytes it
@@ -1026,6 +1033,12 @@ mod tests {
         assert!(startable_address("http://127.0.0.1:5173"));
         assert!(startable_address("https://localhost:3000/app"));
         assert!(startable_address("http://[::1]:8080"));
+        // `new URL` lowercases the scheme and the host.
+        assert!(startable_address("HTTP://LOCALHOST:3000/"));
+        assert!(startable_address("Https://LocalHost/app"));
+        // A port `new URL` cannot read makes the address unusable.
+        assert!(!startable_address("http://localhost:99999/"));
+        assert!(startable_address("http://localhost:0/"));
         assert!(!startable_address("https://example.com"));
         assert!(!startable_address("file:///tmp/a.html"));
         assert!(!startable_address("nope"));

@@ -48,7 +48,7 @@ pub struct Options {
 }
 
 fn number(text: &str) -> f64 {
-    let text = text.trim();
+    let text = text.trim_matches(super::tokenizer::js_space);
     if text.is_empty() {
         return 0.0;
     }
@@ -517,6 +517,18 @@ mod tests {
         assert_eq!(
             read_options(&parsed(&["--max", "0x10"])).expect("hex").max,
             16.0
+        );
+    }
+
+    #[test]
+    fn a_number_is_trimmed_of_javascript_space_only() {
+        let plan = read_options(&parsed(&["--max", "\u{feff}5"])).expect("bom");
+        assert_eq!(plan.max, 5.0);
+        assert_eq!(
+            read_options(&parsed(&["--max", "\u{85}5"]))
+                .unwrap_err()
+                .message,
+            "--max must be a whole number from 1. Got \"\u{85}5\"."
         );
     }
 

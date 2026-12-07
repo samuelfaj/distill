@@ -539,18 +539,43 @@ fn screenshot_to(
     }))
 }
 
+/// The base URL with `/` after an authority that has no path.
+fn base_with_path(base: &str) -> String {
+    let Some(scheme_end) = base.find("://") else {
+        return base.to_owned();
+    };
+    let after = &base[scheme_end + 3..];
+    if after.contains('/') {
+        return base.to_owned();
+    }
+    let at = after.find(['?', '#']).unwrap_or(after.len());
+    let (authority, rest) = after.split_at(at);
+    format!("{}://{authority}/{rest}", &base[..scheme_end])
+}
+
 fn resolve_url(base: &str, reference: &str) -> String {
-    let scheme = Regex::new(r"(?i)^[a-z][a-z0-9+.-]*://").expect("pattern");
+    let scheme = Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:").expect("pattern");
     if scheme.is_match(reference) {
         return reference.to_owned();
     }
     if let Some(rest) = reference.strip_prefix("//") {
-        let prefix = base.find("://").map(|at| &base[..at]).unwrap_or("http");
+        let prefix = base.find(':').map(|at| &base[..at]).unwrap_or("http");
         return format!("{prefix}:{rest}");
     }
     if let Some(rest) = reference.strip_prefix('#') {
-        return format!("{}#{rest}", base.split('#').next().unwrap_or(base));
+        let base = base_with_path(base.split('#').next().unwrap_or(base));
+        return format!("{base}#{rest}");
     }
+    if let Some(rest) = reference.strip_prefix('?') {
+        let base = base_with_path(base.split('#').next().unwrap_or(base));
+        let path = base.split('?').next().unwrap_or(&base);
+        return format!("{path}?{rest}");
+    }
+    if reference.is_empty() {
+        return base.split('#').next().unwrap_or(base).to_owned();
+    }
+    let base = base.split('#').next().unwrap_or(base);
+    let base = base.split('?').next().unwrap_or(base);
     if reference.starts_with('/')
         && let Some(scheme_end) = base.find("://")
     {
@@ -558,6 +583,7 @@ fn resolve_url(base: &str, reference: &str) -> String {
         let authority_end = after.find('/').unwrap_or(after.len());
         return format!("{}{}", &base[..scheme_end + 3 + authority_end], reference);
     }
+    let base = base_with_path(base);
     let directory = base.rfind('/').map_or("", |at| &base[..=at]);
     normalize_url(&format!("{directory}{reference}"))
 }
@@ -1611,6 +1637,30 @@ mod tests {
         assert_eq!(
             resolve_url("http://localhost:5173/a/b", "../c"),
             "http://localhost:5173/c"
+        );
+        assert_eq!(
+            resolve_url("http://localhost:5173", "play"),
+            "http://localhost:5173/play"
+        );
+        assert_eq!(
+            resolve_url("file:///tmp/site/index.html", "?level=5"),
+            "file:///tmp/site/index.html?level=5"
+        );
+        assert_eq!(
+            resolve_url("http://localhost:5173/a/b?x=1#top", "next.html"),
+            "http://localhost:5173/a/next.html"
+        );
+        assert_eq!(
+            resolve_url("http://localhost:5173", "about:blank"),
+            "about:blank"
+        );
+        assert_eq!(
+            resolve_url("http://localhost:5173", "data:text/html,<h1>hi</h1>"),
+            "data:text/html,<h1>hi</h1>"
+        );
+        assert_eq!(
+            resolve_url("http://localhost:5173/a/b?x=1#top", ""),
+            "http://localhost:5173/a/b?x=1"
         );
     }
 

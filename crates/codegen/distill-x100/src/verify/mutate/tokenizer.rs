@@ -653,10 +653,10 @@ fn string_content(text: &str) -> &str {
         return "";
     };
     let start = first.len_utf8();
-    let end = text
-        .char_indices()
-        .last()
-        .map_or(start, |(at, last)| if last == first { at } else { text.len() });
+    let end = text.char_indices().last().map_or(
+        start,
+        |(at, last)| if last == first { at } else { text.len() },
+    );
     text.get(start..end).unwrap_or("")
 }
 
@@ -1036,15 +1036,7 @@ mod tests {
     fn site_fields(source: &str) -> Vec<SiteFields> {
         sites_of(source, Region::default())
             .into_iter()
-            .map(|site| {
-                (
-                    site.op.to_owned(),
-                    site.from,
-                    site.to,
-                    site.line,
-                    site.col,
-                )
-            })
+            .map(|site| (site.op.to_owned(), site.from, site.to, site.line, site.col))
             .collect()
     }
 
@@ -1063,24 +1055,15 @@ mod tests {
     #[test]
     fn a_template_with_a_quote_inside_and_a_multibyte_escape_ends_where_upstream_says() {
         let html = "const t = `<p>\n dogs'\n</p>`;\nconst n = 1;\n";
-        assert_eq!(
-            site_fields(html),
-            vec![site("number", "1", "0", 4, 11)]
-        );
+        assert_eq!(site_fields(html), vec![site("number", "1", "0", 4, 11)]);
         let template = "const t = `a\\é b`;\nconst n = 1;\n";
-        assert_eq!(
-            site_fields(template),
-            vec![site("number", "1", "0", 2, 11)]
-        );
+        assert_eq!(site_fields(template), vec![site("number", "1", "0", 2, 11)]);
     }
 
     #[test]
     fn a_regex_after_an_escape_ends_where_upstream_says() {
         let source = "const s = \"\\é\";\nconst r = /a\\é/g;\nconst n = 1;\n";
-        assert_eq!(
-            site_fields(source),
-            vec![site("number", "1", "0", 3, 11)]
-        );
+        assert_eq!(site_fields(source), vec![site("number", "1", "0", 3, 11)]);
     }
 
     #[test]

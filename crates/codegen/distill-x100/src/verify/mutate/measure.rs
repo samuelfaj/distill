@@ -207,6 +207,12 @@ pub struct MeasureOptions {
     pub quiet: bool,
 }
 
+/// A covered file as upstream reads it: invalid bytes become U+FFFD instead of
+/// stopping the run.
+fn read_source(path: &Path) -> std::io::Result<String> {
+    fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn syntax_problem(file: &Path) -> Option<String> {
     let result = Command::new("node")
         .arg("--check")
@@ -586,7 +592,7 @@ pub fn measure(
             if fs::metadata(&full).map_or(true, |meta| meta.len() > BIGGEST_FILE) {
                 continue;
             }
-            let source = fs::read_to_string(&full)?;
+            let source = read_source(&full)?;
             all.extend(super::tokenizer::sites_of(
                 &source,
                 super::tokenizer::Region { file, from, to },
@@ -614,7 +620,7 @@ pub fn measure(
     let sources: HashMap<String, String> = targets
         .iter()
         .map(|file| {
-            let source = fs::read_to_string(root.join(file)).unwrap_or_default();
+            let source = read_source(&root.join(file)).unwrap_or_default();
             (file.clone(), source)
         })
         .collect();
@@ -1357,6 +1363,15 @@ mod tests {
         );
         assert!(said.contains("\n\nverify/red/order.txt now holds the first defect caught."));
         assert!(!said.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn an_invalid_utf8_covered_file_is_read_lossily() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("a.mjs");
+        fs::write(&path, b"const a = 1; \xFF\n").expect("write");
+        let source = read_source(&path).expect("read");
+        assert!(source.contains('\u{FFFD}'));
     }
 
     #[cfg(unix)]

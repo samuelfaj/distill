@@ -223,8 +223,30 @@ fn short(hash: &str) -> String {
     hash.chars().take(16).collect()
 }
 
+/// `path.relative` as Node writes it: a path outside the project is named with
+/// `..`, and a path inside it is relative. A lexically different root (another
+/// drive) keeps the absolute path, as Node does.
 fn relative(root: &Path, file: &Path) -> String {
-    crate::paths::relative(root, file)
+    let root = normalize(root);
+    let file = normalize(file);
+    let root_parts: Vec<Component> = root.components().collect();
+    let file_parts: Vec<Component> = file.components().collect();
+    if root_parts.first() != file_parts.first() {
+        return file.to_string_lossy().replace('\\', "/");
+    }
+    let common = root_parts
+        .iter()
+        .zip(&file_parts)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut parts: Vec<String> = Vec::new();
+    for _ in common..root_parts.len() {
+        parts.push("..".to_owned());
+    }
+    for part in &file_parts[common..] {
+        parts.push(part.as_os_str().to_string_lossy().into_owned());
+    }
+    parts.join("/")
 }
 
 fn parse_rows(text: &str, columns: &[&str]) -> Vec<Row> {
@@ -296,10 +318,16 @@ pub fn split_covers(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// `path.join(root, entry)` as Node writes it: a leading slash does not
+/// replace the project, it names a path inside it.
+pub(crate) fn inside(root: &Path, entry: &str) -> PathBuf {
+    root.join(entry.trim_start_matches(['/', '\\']))
+}
+
 /// Walks `entry` below `root`, pushing each file's relative path. A link is not
 /// followed; it only counts as present when its target exists.
 pub(crate) fn walk(root: &Path, entry: &str, out: &mut Vec<String>) -> bool {
-    let full = root.join(entry);
+    let full = inside(root, entry);
     let Ok(stat) = fs::symlink_metadata(&full) else {
         return false;
     };
@@ -356,7 +384,7 @@ fn covers_hash(root: &Path, covers: &[String]) -> Covers {
     for file in unique {
         hasher.update(file.as_bytes());
         hasher.update([0]);
-        let bytes = fs::read(root.join(file)).unwrap_or_default();
+        let bytes = fs::read(inside(root, file)).unwrap_or_default();
         hasher.update(&bytes);
         hasher.update([0]);
     }
@@ -580,7 +608,7 @@ fn check_row(root: &Path, row: &Row) -> Vec<String> {
     }
     let gone: Vec<&String> = covers
         .iter()
-        .filter(|entry| !root.join(entry.as_str()).exists())
+        .filter(|entry| !inside(root, entry).exists())
         .collect();
     if !gone.is_empty() {
         let names: Vec<&str> = gone.iter().map(|entry| entry.as_str()).collect();
@@ -2257,6 +2285,34 @@ mod tests {
         )
         .expect("runs");
         assert_eq!(ran.output, "abc");
+    }
+
+    #[test]
+    fn a_leading_slash_in_covers_names_a_path_inside_the_project() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        write(&root.join("src/a.mjs"), "export const a = 1;\n");
+        let found = covers_hash(root, &["/src/a.mjs".to_owned()]);
+        assert!(found.missing.is_empty());
+        assert_eq!(found.files, 1);
+    }
+
+    #[test]
+    fn a_path_outside_the_project_is_named_with_dot_dot() {
+        assert_eq!(
+            relative(
+                Path::new("/tmp/study/proj"),
+                Path::new("/tmp/study/other/a.mjs")
+            ),
+            "../other/a.mjs"
+        );
+        assert_eq!(
+            relative(
+                Path::new("/tmp/study/proj"),
+                Path::new("/tmp/study/proj/src/a.mjs")
+            ),
+            "src/a.mjs"
+        );
     }
 
     #[test]

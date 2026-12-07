@@ -39,9 +39,9 @@ pub fn is_syntax_checked(file: &str) -> bool {
 /// The numbers a command line gives.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
-    pub lines: Option<(usize, usize)>,
+    pub lines: Option<(f64, f64)>,
     pub min: Option<f64>,
-    pub max: usize,
+    pub max: f64,
     pub seed: f64,
     pub jobs: usize,
     pub timeout_sec: Option<u32>,
@@ -61,6 +61,10 @@ fn number(text: &str) -> f64 {
     };
     if body == "Infinity" {
         return sign * f64::INFINITY;
+    }
+    // `Number` reads one leading sign at most: "--5" and "+-0" are NaN.
+    if body.starts_with(['+', '-']) {
+        return f64::NAN;
     }
     if !signed && body.len() > 2 && body.is_char_boundary(2) {
         let digits = &body[2..];
@@ -128,9 +132,9 @@ pub fn read_options(values: &Parsed) -> Result<Options, Fail> {
     if let Some(text) = values.value("lines") {
         let found = LINES.captures(text);
         let parsed = found.as_ref().and_then(|found| {
-            let from = found.get(1)?.as_str().parse::<usize>().ok()?;
-            let to = found.get(2)?.as_str().parse::<usize>().ok()?;
-            (from >= 1 && from <= to).then_some((from, to))
+            let from = found.get(1)?.as_str().parse::<f64>().ok()?;
+            let to = found.get(2)?.as_str().parse::<f64>().ok()?;
+            (from >= 1.0 && from <= to).then_some((from, to))
         });
         match parsed {
             Some(range) => lines = Some(range),
@@ -166,7 +170,7 @@ pub fn read_options(values: &Parsed) -> Result<Options, Fail> {
     Ok(Options {
         lines,
         min,
-        max: whole("max", values.value("max"), DEFAULTS_MAX as f64, 1, None)? as usize,
+        max: whole("max", values.value("max"), DEFAULTS_MAX as f64, 1, None)?,
         seed: whole("seed", values.value("seed"), DEFAULTS_SEED, 0, None)?,
         jobs: whole("jobs", values.value("jobs"), DEFAULTS_JOBS as f64, 1, None)? as usize,
         timeout_sec,
@@ -495,12 +499,24 @@ mod tests {
             "--max must be a whole number from 1. Got \"0x1_0\"."
         );
         assert_eq!(
+            refused(&["--max=--5"]),
+            "--max must be a whole number from 1. Got \"--5\"."
+        );
+        assert_eq!(
+            refused(&["--max=++5"]),
+            "--max must be a whole number from 1. Got \"++5\"."
+        );
+        assert_eq!(
+            refused(&["--seed=+-0"]),
+            "--seed must be a whole number from 0. Got \"+-0\"."
+        );
+        assert_eq!(
             refused(&["--seed", "+ 5"]),
             "--seed must be a whole number from 0. Got \"+ 5\"."
         );
         assert_eq!(
             read_options(&parsed(&["--max", "0x10"])).expect("hex").max,
-            16
+            16.0
         );
     }
 
@@ -569,7 +585,7 @@ mod tests {
             Options {
                 lines: None,
                 min: None,
-                max: 300,
+                max: 300.0,
                 seed: 1.0,
                 jobs: 1,
                 timeout_sec: None
@@ -647,7 +663,17 @@ mod tests {
             read_options(&parsed(&["--lines", "3-3"]))
                 .expect("lines")
                 .lines,
-            Some((3, 3))
+            Some((3.0, 3.0))
+        );
+        assert_eq!(
+            read_options(&parsed(&["--max", "1e30"])).expect("max").max,
+            1e30
+        );
+        assert_eq!(
+            read_options(&parsed(&["--lines", "1-99999999999999999999"]))
+                .expect("big lines")
+                .lines,
+            Some((1.0, 1e20))
         );
         for bad in ["4-3", "0-3", "3", "a-b", "3-"] {
             assert_eq!(

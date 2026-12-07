@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
 use super::plan::{self, BIGGEST_FILE, TIMEOUT_MOST};
-use super::tokenizer::{Site, apply, js_number, sample, say};
+use super::tokenizer::{Site, apply, js_number, js_space, sample, say};
 use crate::tsv::Row;
 use crate::verify::run_command;
 use crate::{Ctx, Fail};
@@ -103,9 +103,9 @@ pub struct Measured {
     pub id: String,
     pub command: String,
     pub files: Vec<String>,
-    pub lines: Option<(usize, usize)>,
+    pub lines: Option<(f64, f64)>,
     pub seed: f64,
-    pub max: Option<usize>,
+    pub max: Option<f64>,
     pub edits: bool,
     pub possible: usize,
     pub planted: usize,
@@ -148,14 +148,14 @@ impl Measured {
                 None => Value::Null,
                 Some((from, to)) => {
                     let mut lines = Map::new();
-                    lines.insert("from".into(), Value::from(from));
-                    lines.insert("to".into(), Value::from(to));
+                    lines.insert("from".into(), number_value(from));
+                    lines.insert("to".into(), number_value(to));
                     Value::Object(lines)
                 }
             },
         );
         map.insert("seed".into(), number_value(self.seed));
-        map.insert("max".into(), self.max.map_or(Value::Null, Value::from));
+        map.insert("max".into(), self.max.map_or(Value::Null, number_value));
         map.insert("edits".into(), Value::from(self.edits));
         map.insert("possible".into(), Value::from(self.possible));
         map.insert("planted".into(), Value::from(self.planted));
@@ -202,8 +202,8 @@ impl Measured {
 #[derive(Debug, Clone, Default)]
 pub struct MeasureOptions {
     pub files: Vec<String>,
-    pub lines: Option<(usize, usize)>,
-    pub max: usize,
+    pub lines: Option<(f64, f64)>,
+    pub max: f64,
     pub seed: f64,
     pub jobs: usize,
     pub timeout_sec: Option<u32>,
@@ -249,6 +249,13 @@ fn node_found() -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// Whether a planted defect may be checked for a parse error before it runs:
+/// node must exist and some target must be one upstream checks, or the note
+/// about a missing node would claim something that never happened.
+fn syntax_is_checked(targets: &[String]) -> bool {
+    node_found() && targets.iter().any(|file| plan::is_syntax_checked(file))
 }
 
 fn without_slashes(folder: &str) -> &str {
@@ -366,7 +373,7 @@ fn tail(text: &str, copy: &Path, root: &Path) -> String {
     for (name, word) in machine_places(copy, root) {
         output = write_place(&output, &name, word);
     }
-    let lines: Vec<&str> = output.trim().split('\n').collect();
+    let lines: Vec<&str> = output.trim_matches(js_space).split('\n').collect();
     let kept = lines[lines.len().saturating_sub(200)..].join("\n");
     let mut units = kept.encode_utf16().count();
     if units > OUTPUT_KEPT {
@@ -602,7 +609,10 @@ pub fn measure(
         }
         targets = chosen.files;
         all = Vec::new();
-        let (from, to) = options.lines.unwrap_or((1, usize::MAX));
+        // Upstream compares lines with the read numbers; a bound above
+        // `usize::MAX` saturates and passes the same lines.
+        let (from, to) = options.lines.unwrap_or((1.0, f64::INFINITY));
+        let (from, to) = (from as usize, to as usize);
         for file in &targets {
             let full = crate::verify::inside(root, file);
             if fs::metadata(&full).map_or(true, |meta| meta.len() > BIGGEST_FILE) {
@@ -621,7 +631,9 @@ pub fn measure(
                     targets.join(", "),
                     options
                         .lines
-                        .map(|(from, to)| format!(" between lines {from} and {to}"))
+                        .map(|(from, to)| {
+                            format!(" between lines {} and {}", js_number(from), js_number(to))
+                        })
                         .unwrap_or_default()
                 )],
                 Some("no-code"),
@@ -648,6 +660,8 @@ pub fn measure(
             let _ = fs::remove_dir_all(&base);
         }
     });
+    // Upstream's mutate handler exits 130 on SIGINT and SIGTERM.
+    let _interrupt_exit = crate::signals::interrupt_exits_with(130);
     let mut cleanup = Cleanup {
         path: Some(base.clone()),
         keep: options.keep,
@@ -703,7 +717,7 @@ pub fn measure(
         return Ok(result);
     }
     let limit = limit_of(first.seconds, options.timeout_sec);
-    let syntax_checked = node_found();
+    let syntax_checked = syntax_is_checked(&targets);
     if !syntax_checked {
         let _ = std::io::stderr().write_all(format!("{NO_NODE}\n").as_bytes());
     }
@@ -1022,7 +1036,7 @@ pub fn summary(result: &Measured) -> Vec<String> {
             result.possible,
             js_number(result.seed),
             match result.max {
-                Some(max) => max.to_string(),
+                Some(max) => js_number(max),
                 None => "null".to_owned(),
             }
         )
@@ -1096,7 +1110,7 @@ pub fn report(
             result.files.join(", "),
             result
                 .lines
-                .map(|(from, to)| format!(" (lines {from} to {to})"))
+                .map(|(from, to)| { format!(" (lines {} to {})", js_number(from), js_number(to)) })
                 .unwrap_or_default()
         ),
     ];
@@ -1229,10 +1243,9 @@ pub fn record(
     fs::write(&file, full)?;
     written.push(crate::paths::relative(root, &file));
 
-    let proof = result
-        .results
-        .iter()
-        .find(|item| item.status == "killed" && !item.timed_out && !item.output.trim().is_empty());
+    let proof = result.results.iter().find(|item| {
+        item.status == "killed" && !item.timed_out && !item.output.trim_matches(js_space).is_empty()
+    });
     let red_note;
     if let Some(proof) = proof {
         let named = cell("red");
@@ -1385,7 +1398,7 @@ mod tests {
             command: "node check.mjs".to_owned(),
             files: vec!["lib/pay.mjs".to_owned()],
             seed: 1.0,
-            max: Some(300),
+            max: Some(300.0),
             possible: results.len(),
             planted: results.len(),
             killed,
@@ -1443,6 +1456,14 @@ mod tests {
                 .map(|error| error.message.as_str()),
             Some("boom")
         );
+    }
+
+    #[test]
+    fn a_target_node_cannot_parse_is_not_offered_to_it() {
+        assert!(!syntax_is_checked(&["a.py".to_owned(), "a.ts".to_owned()]));
+        if node_found() {
+            assert!(syntax_is_checked(&["a.mjs".to_owned()]));
+        }
     }
 
     #[test]
@@ -1545,6 +1566,39 @@ mod tests {
         );
         assert!(said.contains("\n\nverify/red/order.txt now holds the first defect caught."));
         assert!(!said.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn a_tail_trims_the_whitespace_javascript_trims() {
+        let temp = tempfile::tempdir().expect("temp");
+        let copy = temp.path().join("copy");
+        fs::create_dir(&copy).expect("copy");
+        assert_eq!(tail("\u{feff}  a  \u{feff}", &copy, temp.path()), "a");
+        assert_eq!(tail("\u{85}a", &copy, temp.path()), "\u{85}a");
+    }
+
+    #[test]
+    fn a_failure_output_reads_as_present_when_javascript_keeps_its_whitespace() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        write(&root.join("src/a.mjs"), "export const a = 1;\n");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a-rule".to_owned());
+        row.insert("covers".to_owned(), "src/a.mjs".to_owned());
+        row.insert("command".to_owned(), "node check.mjs".to_owned());
+        row.insert("level".to_owned(), "sampled".to_owned());
+        let mut item = defect("killed", 3, "compare: < becomes <=");
+        item.file = "src/a.mjs".to_owned();
+        item.output = "\u{85}".to_owned();
+        let mut measured = result(vec![item]);
+        measured.id = "a-rule".to_owned();
+        measured.files = vec!["src/a.mjs".to_owned()];
+        let made = record(root, &row, &measured, false, None, Utc::now()).expect("record");
+        assert!(
+            made.red_note.contains("now holds the first defect caught"),
+            "{}",
+            made.red_note
+        );
     }
 
     #[test]
@@ -1691,12 +1745,30 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_max_and_lines_are_printed_as_javascript_numbers() {
+        let mut measured = result(vec![defect("killed", 3, "compare: < becomes <=")]);
+        measured.possible = 2;
+        measured.planted = 1;
+        measured.max = Some(1e30);
+        measured.lines = Some((1.0, 1e20));
+        let counts = summary(&measured).join("\n");
+        assert!(counts.contains("at most 1e+30"), "{counts}");
+        let text = report(&measured, None, None, true, true);
+        assert!(
+            text.contains("(lines 1 to 100000000000000000000)"),
+            "{text}"
+        );
+        let json = measured.json().to_string();
+        assert!(json.contains("\"max\":1e+30"), "{json}");
+    }
+
+    #[test]
     fn a_seed_larger_than_thirty_two_bits_is_printed_as_given() {
         let mut measured = result(vec![defect("killed", 3, "compare: < becomes <=")]);
         measured.seed = 5_000_000_000.0;
         measured.possible = 2;
         measured.planted = 1;
-        measured.max = Some(1);
+        measured.max = Some(1.0);
         let text = summary(&measured).join("\n");
         assert!(text.contains("seed 5000000000"), "{text}");
     }
@@ -1725,7 +1797,7 @@ mod tests {
             root,
             &row,
             MeasureOptions {
-                max: 1,
+                max: 1.0,
                 ..MeasureOptions::default()
             },
         )

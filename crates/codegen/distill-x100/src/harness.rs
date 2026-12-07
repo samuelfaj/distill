@@ -331,9 +331,9 @@ fn has_question(line: &str) -> bool {
     let mut rest = line;
     loop {
         let Some(start) = rest.find('`') else {
-            return rest.contains('?');
+            return holds_question(rest);
         };
-        if rest[..start].contains('?') {
+        if holds_question(&rest[..start]) {
             return true;
         }
         let ticks = rest[start..]
@@ -344,9 +344,22 @@ fn has_question(line: &str) -> bool {
         match after.find(&rest[start..start + ticks]) {
             Some(end) => rest = &after[end + ticks..],
             // No closing run: the backticks are literal text.
-            None => return after.contains('?'),
+            None => return holds_question(after),
         }
     }
+}
+
+/// Whether `text` holds a `?` that asks something: one followed by nothing,
+/// whitespace or closing punctuation. A `?` inside a URL query (`?tab=1`) is
+/// part of an address, not a question to the owner.
+fn holds_question(text: &str) -> bool {
+    text.match_indices('?')
+        .any(|(index, _)| match text[index + 1..].chars().next() {
+            None => true,
+            Some(next) => {
+                next.is_whitespace() || matches!(next, ')' | ']' | '"' | '\'' | '*' | '_')
+            }
+        })
 }
 
 /// Whether every line of the paragraph is an option: `1. A`, `1) A`, `- A`,
@@ -728,6 +741,13 @@ mod tests {
         assert!(!asks_the_owner("Done: use `which?` in the log"));
         assert!(asks_the_owner("Done:\n\n- use `map` and `filter`?\n- skip"));
         assert!(asks_the_owner("Done:\n\n- `a?`\n- b?"));
+    }
+
+    #[test]
+    fn a_question_mark_in_a_url_query_does_not_ask_the_owner() {
+        assert!(!asks_the_owner("Preview: http://localhost:5173/?tab=1"));
+        assert!(asks_the_owner("Preview ready. Open it?"));
+        assert!(asks_the_owner("Preview ready (open it?)"));
     }
 
     #[test]

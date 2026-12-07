@@ -56,8 +56,12 @@ pub fn write_finished(root: &Path, marker: &Value) -> Result<(), Fail> {
 }
 
 pub fn read_finished(root: &Path) -> Option<Value> {
-    let text = fs::read_to_string(state_file(root, &["finished.json"])).ok()?;
-    serde_json::from_str(&text).ok()
+    jsonfile::read_value(
+        &state_file(root, &["finished.json"]),
+        "run `100x finish` again",
+    )
+    .ok()
+    .flatten()
 }
 
 /// The marker of the run in this folder, or `None` when that run is not finished.
@@ -273,9 +277,10 @@ pub fn scan(markdown: &str) -> Scan {
 /// The `## Asks` ledger of `.100x/project.md`.
 pub fn read_asks(root: &Path) -> Value {
     let file = state_file(root, &["project.md"]);
-    let Ok(text) = fs::read_to_string(&file) else {
+    let Ok(bytes) = fs::read(&file) else {
         return json!({ "found": false, "asks": [] });
     };
+    let text = String::from_utf8_lossy(&bytes);
     let scanned = scan(&text);
     let lines = if scanned.unclosed.is_some() {
         split_lines(&text)
@@ -1053,6 +1058,32 @@ mod tests {
         .expect("marker");
         assert_eq!(
             finished_marker(root)
+                .as_ref()
+                .and_then(|marker| marker.get("runId")),
+            Some(&json!("abc"))
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_byte_in_project_md_or_finished_json_is_replaced_not_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        std::fs::create_dir_all(root.join(".100x")).expect("project");
+        std::fs::write(
+            root.join(".100x/project.md"),
+            b"## Asks\n- [ ] 1. caf\xe9\n",
+        )
+        .expect("asks");
+        let asks = read_asks(root);
+        assert_eq!(asks["found"], json!(true));
+        assert_eq!(asks["asks"][0]["text"], json!("1. caf\u{FFFD}"));
+        std::fs::write(
+            root.join(".100x/finished.json"),
+            b"{\"runId\":\"abc\",\"note\":\"\xff\"}",
+        )
+        .expect("finished");
+        assert_eq!(
+            read_finished(root)
                 .as_ref()
                 .and_then(|marker| marker.get("runId")),
             Some(&json!("abc"))

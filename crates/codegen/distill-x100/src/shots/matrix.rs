@@ -657,11 +657,40 @@ fn normalize_url(url: &str) -> String {
     out
 }
 
+/// `String(value)`, which every step argument goes through upstream.
 fn value_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Null => "null".to_owned(),
-        other => other.to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => js_number_text(number.as_f64().unwrap_or(f64::NAN)),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                other => value_string(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
+    }
+}
+
+fn js_number_text(value: f64) -> String {
+    if value.is_nan() {
+        "NaN".to_owned()
+    } else if value.is_infinite() {
+        if value.is_sign_negative() {
+            "-Infinity".to_owned()
+        } else {
+            "Infinity".to_owned()
+        }
+    } else if value == 0.0 {
+        "0".to_owned()
+    } else if value.fract() == 0.0 && value.abs() < 1e21 {
+        format!("{value:.0}")
+    } else {
+        value.to_string()
     }
 }
 
@@ -1339,7 +1368,7 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     };
     let init_script_file = parsed.value("init-script").map(|file| {
         let base = root.clone().unwrap_or_else(|| ctx.cwd.clone());
-        paths::relative(&base, &ctx.cwd.join(file))
+        paths::relative_lexical(&base, &ctx.cwd.join(file))
     });
     let wait_for = parsed.value("wait").map(str::to_owned);
     let options = Options {
@@ -1457,6 +1486,17 @@ mod tests {
         assert_eq!(number(3.0).to_string(), "3");
         assert_eq!(number(2.5).to_string(), "2.5");
         assert_eq!(number(1.0), json!(1));
+    }
+
+    #[test]
+    fn a_step_value_is_written_the_way_js_string_does() {
+        assert_eq!(value_string(&json!(["a", 1.0, 2])), "a,1,2");
+        assert_eq!(value_string(&json!({"a": 1})), "[object Object]");
+        assert_eq!(value_string(&json!(1.0)), "1");
+        assert_eq!(value_string(&json!(2.5)), "2.5");
+        assert_eq!(value_string(&json!(null)), "null");
+        assert_eq!(value_string(&json!(true)), "true");
+        assert_eq!(value_string(&json!([[1, 2], null, 3])), "1,2,,3");
     }
 
     #[test]

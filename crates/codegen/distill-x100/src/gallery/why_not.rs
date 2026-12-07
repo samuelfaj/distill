@@ -14,7 +14,10 @@ use crate::words::clip_words;
 use super::run_dir::run_dir;
 
 fn read(file: &Path) -> String {
-    fs::read_to_string(file).unwrap_or_default()
+    let Ok(bytes) = fs::read(file) else {
+        return String::new();
+    };
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn state_words(decision: Option<&str>) -> &'static str {
@@ -75,18 +78,38 @@ fn clip(text: &str, max: usize) -> String {
         .expect("valid tail regex")
         .replace_all(&line, "");
     let line = line.trim();
-    if line.chars().count() <= max {
+    if line.encode_utf16().count() <= max {
         return line.to_owned();
     }
-    let cut: String = line.chars().take(max).collect();
+    let cut = take_utf16(line, max);
     let cut = regex::Regex::new(r"\s+\S*$")
         .expect("valid cut regex")
         .replace(&cut, "");
     format!("{cut}…")
 }
 
+/// The first `max` UTF-16 units, as JS `slice` counts a string. A cut through
+/// a surrogate pair leaves U+FFFD, since a Rust string cannot hold half of one.
+fn take_utf16(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut units = 0;
+    for character in text.chars() {
+        let width = character.len_utf16();
+        if units + width > max {
+            if units < max {
+                out.push('\u{FFFD}');
+            }
+            break;
+        }
+        units += width;
+        out.push(character);
+    }
+    out
+}
+
 fn last_round(review: &Path) -> Option<Value> {
-    let text = fs::read_to_string(review.join("rounds.json")).ok()?;
+    let bytes = fs::read(review.join("rounds.json")).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     let state: Value = serde_json::from_str(&text).ok()?;
     state
         .get("entries")
@@ -448,5 +471,33 @@ mod tests {
         assert_eq!(shown.first.len(), 2);
         assert_eq!(shown.rest.len(), 2);
         assert_eq!(shown.more, 2);
+    }
+
+    #[test]
+    fn a_title_is_cut_by_utf16_units_as_js_slice_counts_them() {
+        assert_eq!(clip("😀abc", 4), "😀ab…");
+        assert_eq!(clip("😀😀", 3), "😀\u{FFFD}…");
+        assert_eq!(clip("plain", 5), "plain");
+    }
+
+    #[test]
+    fn a_non_utf8_byte_in_a_judge_file_is_replaced_not_dropped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let findings = temp.path().join("findings.md");
+        std::fs::write(&findings, b"# Findings\n- caf\xe9\n").expect("findings");
+        assert_eq!(read(&findings), "# Findings\n- caf\u{FFFD}\n");
+        let review = temp.path().join("review");
+        std::fs::create_dir_all(&review).expect("review");
+        std::fs::write(
+            review.join("rounds.json"),
+            b"{\"entries\":[{\"ready\":false,\"slot\":2,\"note\":\"\xff\"}]}",
+        )
+        .expect("rounds");
+        assert_eq!(
+            last_round(&review)
+                .as_ref()
+                .and_then(|round| round.get("slot")),
+            Some(&json!(2))
+        );
     }
 }

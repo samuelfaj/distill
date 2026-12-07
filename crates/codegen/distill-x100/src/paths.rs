@@ -65,6 +65,43 @@ pub fn relative(root: &Path, path: &Path) -> String {
     relative.to_string_lossy().replace('\\', "/")
 }
 
+/// A path relative to `from`, with `..` parts when `to` is outside it, as Node's `path.relative` names it.
+pub fn relative_lexical(from: &Path, to: &Path) -> String {
+    let from_parts = lexical_parts(from);
+    let to_parts = lexical_parts(to);
+    let common = from_parts
+        .iter()
+        .zip(&to_parts)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in common..from_parts.len() {
+        relative.push("..");
+    }
+    for part in &to_parts[common..] {
+        relative.push(part.as_os_str());
+    }
+    relative.to_string_lossy().replace('\\', "/")
+}
+
+fn lexical_parts(path: &Path) -> Vec<std::path::Component<'_>> {
+    let mut parts: Vec<_> = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => match parts.last() {
+                Some(std::path::Component::Normal(_)) => {
+                    parts.pop();
+                }
+                Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) => {}
+                _ => parts.push(component),
+            },
+            _ => parts.push(component),
+        }
+    }
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +141,25 @@ mod tests {
         );
         assert_eq!(find_project_root(&temp.path().join("home"), &global), None);
         assert_eq!(relative(&project, &project.join("src/a.rs")), "src/a.rs");
+    }
+
+    #[test]
+    fn a_path_outside_the_root_is_named_with_parent_parts() {
+        assert_eq!(
+            relative_lexical(Path::new("/work/app"), Path::new("/work/seed/init.js")),
+            "../seed/init.js"
+        );
+        assert_eq!(
+            relative_lexical(Path::new("/work/app/sub"), Path::new("/work/app/a.js")),
+            "../a.js"
+        );
+        assert_eq!(
+            relative_lexical(Path::new("/work/app"), Path::new("/work/app/a/b.js")),
+            "a/b.js"
+        );
+        assert_eq!(
+            relative_lexical(Path::new("/work/app"), Path::new("/work/app")),
+            ""
+        );
     }
 }

@@ -156,6 +156,15 @@ fn finish(status: TurnStatus, gaps: Option<&str>) -> NextStep {
     NextStep::Finish {
         status,
         gaps: gaps.map(str::to_owned),
+        reviewed: true,
+    }
+}
+
+fn finish_unreviewed(status: TurnStatus, gaps: Option<&str>) -> NextStep {
+    NextStep::Finish {
+        status,
+        gaps: gaps.map(str::to_owned),
+        reviewed: false,
     }
 }
 
@@ -190,7 +199,10 @@ fn an_unavailable_review_is_unverified() {
     );
     assert_eq!(
         step,
-        finish(TurnStatus::Unverified("the review could not run: sampler_error".into()), None)
+        finish_unreviewed(
+            TurnStatus::Unverified("the review could not run: sampler_error".into()),
+            None
+        )
     );
     assert_eq!(s.judged_reviews(), 0, "an unavailable reviewer judged nothing");
 }
@@ -254,6 +266,31 @@ fn rework_is_bounded_to_two_rounds() {
     );
     assert!(!s.panel_used());
     assert_eq!(s.reviews(), 3);
+}
+
+/// A proof-gate finish after a refuted review keeps the reviewer's gaps, and
+/// names no judge: no review decided this finish.
+#[test]
+fn a_proof_gate_finish_keeps_the_refutations_gaps_and_names_no_judge() {
+    let mut s = state();
+    s.before_review();
+    assert!(matches!(
+        s.after_review(refuted("a"), None),
+        NextStep::Rework { .. }
+    ));
+    assert_eq!(s.proof_rework(), Some(1));
+    assert_eq!(s.proof_rework(), Some(2));
+    assert_eq!(s.proof_rework(), None);
+    assert_eq!(
+        s.finish_with_gaps(
+            "the proof ledger does not cover the changed code",
+            "- uncovered".to_owned()
+        ),
+        finish_unreviewed(
+            TurnStatus::Unverified("the proof ledger does not cover the changed code".into()),
+            Some("- uncovered\n\n- gap a")
+        )
+    );
 }
 
 /// The same gaps twice in a row go to one three-reviewer panel, whose verdict
@@ -517,6 +554,7 @@ fn the_proof_gate_has_two_rounds_of_its_own() {
         NextStep::Finish {
             status: TurnStatus::Unverified("proof gaps open".to_owned()),
             gaps: Some("- NO RULE src/a.rs".to_owned()),
+            reviewed: false,
         }
     );
     assert!(proof_reminder(1, "- NO RULE src/a.rs").contains("proof round 1 of 2"));

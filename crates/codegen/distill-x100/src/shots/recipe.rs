@@ -37,11 +37,10 @@ pub fn redact_steps(steps: &[Value]) -> Vec<Value> {
             };
             match key.as_str() {
                 "fill" => {
-                    let selector = value
-                        .as_array()
-                        .and_then(|pair| pair.first())
-                        .cloned()
-                        .unwrap_or_else(|| Value::String(NOT_SAVED.to_owned()));
+                    let selector = match value.as_array() {
+                        Some(pair) => pair.first().cloned().unwrap_or(Value::Null),
+                        None => Value::String(NOT_SAVED.to_owned()),
+                    };
                     let mut object = Map::new();
                     object.insert("fill".to_owned(), json!([selector, NOT_SAVED]));
                     Value::Object(object)
@@ -179,6 +178,18 @@ mod tests {
             ])
         );
         assert_eq!(steps[1]["fill"][1], json!("me@example.com"));
+    }
+
+    #[test]
+    fn an_empty_fill_keeps_a_null_selector_as_upstream_indexing_does() {
+        assert_eq!(
+            Value::Array(redact_steps(&[json!({"fill": []})])),
+            json!([{"fill": [null, NOT_SAVED]}])
+        );
+        assert_eq!(
+            Value::Array(redact_steps(&[json!({"fill": "#email"})])),
+            json!([{"fill": [NOT_SAVED, NOT_SAVED]}])
+        );
     }
 
     #[test]

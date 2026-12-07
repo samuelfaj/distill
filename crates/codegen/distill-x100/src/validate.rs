@@ -27,7 +27,7 @@ It is skipped with a note when the pinned unslop-text is missing. Exit code 1 wh
 ";
 
 const LONG_DASH: &str = r"[\u{2013}\u{2014}]";
-const PLACEHOLDER: &str = r#"\b(TODO|FIXME|XXX|lorem ipsum)\b"#;
+const PLACEHOLDER: &str = r#"(?i)(?-u:\b)(TODO|FIXME|XXX|lorem ipsum)(?-u:\b)"#;
 const PATH_MENTION: &str = r"(?:references|assets|templates|modes)/[A-Za-z0-9_./-]*[A-Za-z0-9_]\.(?:md|mjs|json|html|tsv|sh|css|js)";
 const ESCAPING_MENTION: &str = r"\.\./[A-Za-z0-9_.-]+/\z";
 const FLAGS: &str = r"(?:^|\s)(--[a-z][a-z0-9-]*)";
@@ -585,7 +585,7 @@ fn spec_findings(
     let sibling_path = regex(
         r"\.\./([A-Za-z0-9][A-Za-z0-9_.-]*)/(?:SKILL\.md|references/|assets/|[A-Za-z0-9_./-]+)",
     );
-    let skill_named = regex(r"`(100x(?:-[a-z0-9]+)*)` skill\b");
+    let skill_named = regex(r"`(100x(?:-[a-z0-9]+)*)` skill(?-u:\b)");
     for file in repo.list_files(dir, &|path| path.ends_with(".md")) {
         let rel = file
             .strip_prefix(&format!("{dir}/"))
@@ -743,7 +743,7 @@ fn flags_in(rest: &str) -> Vec<String> {
 fn command_invocations(text: &str) -> Vec<Invocation> {
     let mut found = Vec::new();
     let fenced = regex(r"(?ms)^```[^\n]*\n(.*?)^```");
-    let fence_line = regex(r"^\s*(?:\$\s+)?(?:~/\.100x/bin/)?100x\s+([a-z][a-z-]*)\b(.*)$");
+    let fence_line = regex(r"^\s*(?:\$\s+)?(?:~/\.100x/bin/)?100x\s+([a-z][a-z-]*)(?-u:\b)(.*)$");
     for block in fenced.captures_iter(text) {
         for line in block[1].split('\n') {
             if let Some(hit) = fence_line.captures(line) {
@@ -757,7 +757,7 @@ fn command_invocations(text: &str) -> Vec<Invocation> {
     let body = fenced.replace_all(text, "");
     let span = regex("`([^`\\n]+)`");
     let slash = regex(r"^/100x[\s-]");
-    let hit_pattern = regex(r"(?:^|[\s/])100x\s+([a-z][a-z-]*)\b(.*)$");
+    let hit_pattern = regex(r"(?:^|[\s/])100x\s+([a-z][a-z-]*)(?-u:\b)(.*)$");
     for span in span.captures_iter(&body) {
         let text = &span[1];
         if slash.is_match(text) {
@@ -854,7 +854,7 @@ fn validate_repo(repo: &Repo, check_invocations: bool) -> Result<Vec<Finding>, F
                     ),
                 );
             }
-            if !regex(r"\bUse (when|for)\b").is_match(description) {
+            if !regex(r"(?-u:\b)Use (when|for)(?-u:\b)").is_match(description) {
                 add(
                     &skill_file,
                     "description-trigger",
@@ -1573,6 +1573,15 @@ mod tests {
         let root = repository(
             &box_,
             Some(&format!("{GOOD}\nTODO finish this.\n")),
+            None,
+            &[],
+        );
+        assert!(rules(&root).contains(&"placeholder".to_owned()));
+
+        let box_ = tempfile::tempdir().expect("tempdir");
+        let root = repository(
+            &box_,
+            Some(&format!("{GOOD}\ntodo finish this.\n")),
             None,
             &[],
         );

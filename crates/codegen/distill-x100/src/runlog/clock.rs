@@ -337,10 +337,17 @@ pub fn stop_clock(root: &Path, reason: &str, now: DateTime<Utc>) -> Result<Value
 }
 
 /// Removes the clock, and says whether there was one.
-pub fn clear_clock(root: &Path) -> bool {
-    let had = clock_file(root).exists();
-    let _ = fs::remove_file(clock_file(root));
-    had
+pub fn clear_clock(root: &Path) -> Result<bool, Fail> {
+    let file = clock_file(root);
+    let had = file.exists();
+    match fs::remove_file(&file) {
+        Ok(()) => Ok(had),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(had),
+        Err(error) => Err(Fail::new(format!(
+            "The clock file {} cannot be removed ({error}).",
+            file.display()
+        ))),
+    }
 }
 
 /// When the clock was set and how long it was set for, or `None` when there is none.
@@ -577,7 +584,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(0)
         }
         "clear" => {
-            ctx.say(if clear_clock(&root) {
+            ctx.say(if clear_clock(&root)? {
                 "Clock cleared."
             } else {
                 "No clock was set."
@@ -710,6 +717,20 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_that_cannot_be_removed_is_an_error() {
+        use crate::cli::tests::run_in;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        project(&root);
+        std::fs::create_dir_all(clock_file(&root).join("busy")).expect("blocked clock");
+        let global = temp.path().join("global");
+        let (code, out, err) = run_in(&root, &global, &["clock", "clear"]);
+        assert_ne!(code, 0, "{out}");
+        assert!(!out.contains("Clock cleared"), "{out}");
+        assert!(err.contains("cannot be removed"), "{err}");
+    }
+
+    #[test]
     fn one_minute_from_now_is_a_deadline() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
@@ -743,8 +764,8 @@ mod tests {
         assert_eq!(late["leftMinutes"], json!(-20));
         assert_eq!(late["usedPercent"], json!(100));
         assert!(describe(&late).contains("passed 20 minutes ago"));
-        assert!(clear_clock(root));
-        assert!(!clear_clock(root));
+        assert!(clear_clock(root).expect("clear"));
+        assert!(!clear_clock(root).expect("clear again"));
     }
 
     #[test]

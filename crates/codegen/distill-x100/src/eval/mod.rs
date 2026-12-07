@@ -192,7 +192,8 @@ fn triggers_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
                 "Say which answers to score: 100x eval triggers score <answers.json>.",
             ));
         };
-        let text = fs::read_to_string(&target)
+        let answers_file = absolute(ctx, &target);
+        let text = fs::read_to_string(&answers_file)
             .map_err(|error| Fail::new(format!("Could not read {target}: {error}")))?;
         let parsed_answers: Value = serde_json::from_str(&text)
             .map_err(|error| Fail::new(format!("Could not read {target}: {error}")))?;
@@ -1645,6 +1646,53 @@ mod tests {
             "{out}"
         );
         assert!(global.join("evals/holdout-looks.tsv").is_file());
+    }
+
+    #[test]
+    fn an_answers_file_is_read_from_the_context_cwd() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let file = temp.path().join("triggers.json");
+        fs::write(
+            &file,
+            serde_json::to_string(&json!({
+                "distractors": [{"name": "api-docs", "description": "Write API docs."}],
+                "prompts": [
+                    {"id": "p-001", "set": "tune", "text": "make a prototype", "expect": "100x"}
+                ]
+            }))
+            .expect("json"),
+        )
+        .expect("write");
+        let staged = temp.path().join("stage");
+        let (code, _, err) = run_eval(
+            temp.path(),
+            &global,
+            &[
+                "triggers",
+                "stage",
+                staged.to_str().expect("dir"),
+                "--file",
+                file.to_str().expect("file"),
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        fs::write(staged.join("answers.json"), r#"{"p-001":"100x"}"#).expect("answers");
+        let (code, out, err) = run_eval(
+            &staged,
+            &global,
+            &[
+                "triggers",
+                "score",
+                "answers.json",
+                "--file",
+                file.to_str().expect("file"),
+                "--json",
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        let scored: Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(scored["correct"], 1);
     }
 
     #[test]

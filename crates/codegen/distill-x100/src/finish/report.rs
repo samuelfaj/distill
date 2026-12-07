@@ -831,6 +831,26 @@ pub fn build_report(root: &Path, global: &Path, run: &Value) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
+/// The report page the gallery rebuilds from a run folder.
+pub fn html_for(root: &Path, global: &Path, run: &Value) -> String {
+    let model = report_model(root, global, run);
+    let hero_name = run
+        .get("heroRel")
+        .and_then(Value::as_str)
+        .and_then(|path| Path::new(path).file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    let hero_exists = hero_name
+        .as_ref()
+        .is_some_and(|name| state_file(root, &[name]).exists());
+    let gallery = global.join("morning").join("index.html");
+    super::html::render(
+        &model,
+        &file_url(&gallery),
+        hero_name.as_deref().filter(|_| hero_exists),
+        hero_name.is_some() && !hero_exists,
+    )
+}
+
 fn list_block(label: &str, items: &[String]) -> Vec<String> {
     if items.is_empty() {
         Vec::new()

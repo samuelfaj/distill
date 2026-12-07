@@ -4,6 +4,7 @@
 use crate::{CmdResult, Ctx};
 
 pub mod facts;
+pub mod html;
 pub mod report;
 
 pub const FINISH_USAGE: &str = "";

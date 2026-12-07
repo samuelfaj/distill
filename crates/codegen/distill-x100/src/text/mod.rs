@@ -182,6 +182,9 @@ fn dispatch(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         "apply" => apply::run_apply(ctx, rest),
         "audit" => audit::run_audit(ctx, rest),
         "--help" | "-h" | "help" => {
+            if !rest.is_empty() {
+                return Err(Fail::code(2, "help takes no arguments"));
+            }
             ctx.say(USAGE);
             Ok(0)
         }
@@ -1178,6 +1181,15 @@ mod tests {
             err.contains("docs is a folder. Name one file, or use \"100x text begin docs\""),
             "stderr: {err}"
         );
+    }
+
+    #[test]
+    fn help_takes_no_arguments() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (code, _, err) =
+            crate::cli::tests::run_in(temp.path(), temp.path(), &["text", "help", "extra"]);
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(err.contains("help takes no arguments"), "stderr: {err}");
     }
 
     #[test]

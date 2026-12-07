@@ -7,6 +7,7 @@ mod check;
 mod claims;
 mod diff;
 mod facts;
+mod info;
 mod lint;
 mod markdown;
 mod model;
@@ -136,6 +137,9 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         "begin" => run_begin(ctx, rest),
         "finish" => run_finish(ctx, rest),
         "restore" => run_restore(ctx, rest),
+        "words" => info::run_words(ctx, rest),
+        "rules" => info::run_rules(ctx, rest),
+        "profiles" => info::run_profiles(ctx, rest),
         "--help" | "-h" | "help" => {
             ctx.say(USAGE);
             Ok(0)
@@ -413,22 +417,22 @@ const PROFILE_NAMES: &[&str] = &["ui", "docs", "article", "message", "marketing"
 const FORMATS: &[&str] = &["auto", "prose", "lines", "json", "kv", "csv", "xml"];
 
 #[derive(Default)]
-struct ParsedArgs {
+pub(crate) struct ParsedArgs {
     positionals: Vec<String>,
     flags: HashMap<String, Option<String>>,
 }
 
 impl ParsedArgs {
-    fn value(&self, name: &str) -> Option<&str> {
+    pub(crate) fn value(&self, name: &str) -> Option<&str> {
         self.flags.get(name).and_then(|value| value.as_deref())
     }
 
-    fn flag(&self, name: &str) -> bool {
+    pub(crate) fn flag(&self, name: &str) -> bool {
         self.flags.contains_key(name)
     }
 }
 
-fn parse_command(
+pub(crate) fn parse_command(
     command: &str,
     argv: &[String],
     options: &[(&'static str, bool)],
@@ -482,6 +486,28 @@ fn parse_command(
         parsed.positionals.push(arg.clone());
     }
     Ok(parsed)
+}
+
+pub(crate) fn check_stdin_twice(command: &str, positionals: &[String]) -> Result<(), Fail> {
+    if positionals.iter().filter(|path| *path == "-").count() > 1 {
+        return Err(Fail::code(
+            2,
+            format!(
+                "{command} cannot read stdin twice. Save one of the texts to a file and give \"-\" for the other"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn no_arguments(command: &str, positionals: &[String]) -> Result<(), Fail> {
+    match positionals.first() {
+        Some(first) => Err(Fail::code(
+            2,
+            format!("{command} takes no arguments, but got \"{first}\""),
+        )),
+        None => Ok(()),
+    }
 }
 
 fn number_option(

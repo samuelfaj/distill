@@ -469,7 +469,7 @@ impl ParsedArgs {
     }
 
     pub(crate) fn flag(&self, name: &str) -> bool {
-        self.flags.contains_key(name)
+        matches!(self.flags.get(name), Some(value) if value.as_deref() != Some(""))
     }
 }
 
@@ -1143,6 +1143,20 @@ mod tests {
             err.contains("lint cannot read stdin twice"),
             "stderr: {err}"
         );
+    }
+
+    #[test]
+    fn a_boolean_flag_with_an_empty_value_is_false() {
+        let temp = tempfile::tempdir().expect("temp");
+        let file = temp.path().join("a.md");
+        std::fs::write(&file, "Hello there.").expect("write");
+        let (code, out, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", file.to_str().expect("path"), "--json="],
+        );
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(!out.trim_start().starts_with('{'), "{out}");
     }
 
     #[test]

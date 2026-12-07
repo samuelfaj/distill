@@ -920,7 +920,9 @@ fn collect_files(paths: &[String]) -> Result<Vec<String>, Fail> {
 fn collect_files_in(base: &Path, paths: &[String]) -> Result<Vec<String>, Fail> {
     let mut files = Vec::new();
     for path in paths {
-        visit(&base.join(path), true, &mut files)?;
+        let joined = base.join(path);
+        std::fs::metadata(&joined).map_err(|error| path_error(Path::new(path), error))?;
+        visit(&joined, true, &mut files)?;
     }
     Ok(files
         .into_iter()
@@ -1174,6 +1176,19 @@ mod tests {
         assert_eq!(code, 2, "stderr: {err}");
         assert!(
             err.contains("docs is a folder. Name one file, or use \"100x text begin docs\""),
+            "stderr: {err}"
+        );
+    }
+
+    #[test]
+    fn a_missing_begin_file_is_named_as_given() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (code, _, err) =
+            crate::cli::tests::run_in(temp.path(), temp.path(), &["text", "begin", "missing.md"]);
+        assert_eq!(code, 2, "stderr: {err}");
+        assert_eq!(
+            err.trim(),
+            "100x text: no such file: missing.md",
             "stderr: {err}"
         );
     }

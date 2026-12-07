@@ -185,25 +185,58 @@ fn number_matches(text: &str) -> Vec<(usize, usize)> {
             i += 1;
             continue;
         }
+        let first_digit = k;
         k += 1;
         while k < chars.len() && (chars[k].1.is_ascii_digit() || chars[k].1 == ',') {
             k += 1;
         }
-        if k + 1 < chars.len() && chars[k].1 == '.' && chars[k + 1].1.is_ascii_digit() {
-            k += 2;
-            while k < chars.len() && chars[k].1.is_ascii_digit() {
-                k += 1;
+        let run_end = k;
+        let decimal_end = if k + 1 < chars.len()
+            && chars[k].1 == '.'
+            && chars[k + 1].1.is_ascii_digit()
+        {
+            let mut end = k + 2;
+            while end < chars.len() && chars[end].1.is_ascii_digit() {
+                end += 1;
+            }
+            Some(end)
+        } else {
+            None
+        };
+        let is_suffix = |at: usize| {
+            matches!(
+                chars.get(at).map(|(_, c)| *c),
+                Some('%' | 'x' | '×' | '+')
+            )
+        };
+        let next_not_word =
+            |at: usize| !chars.get(at).map(|(_, c)| *c).is_some_and(is_word);
+        // The upstream regex backtracks from the longer match to a shorter one
+        // when the trailing lookahead sees a word char, so do the same.
+        let mut chosen = None;
+        if let Some(decimal_end) = decimal_end {
+            if is_suffix(decimal_end) && next_not_word(decimal_end + 1) {
+                chosen = Some(decimal_end + 1);
+            } else if next_not_word(decimal_end) {
+                chosen = Some(decimal_end);
             }
         }
-        let plain_end = k;
-        let suffix = k < chars.len() && matches!(chars[k].1, '%' | 'x' | '×' | '+');
-        let with_suffix_end = if suffix { k + 1 } else { k };
-        let next_after = |end: usize| chars.get(end).map(|(_, c)| *c);
-        let mut chosen = None;
-        if suffix && !next_after(with_suffix_end).is_some_and(is_word) {
-            chosen = Some(with_suffix_end);
-        } else if !next_after(plain_end).is_some_and(is_word) {
-            chosen = Some(plain_end);
+        if chosen.is_none() {
+            if is_suffix(run_end) && next_not_word(run_end + 1) {
+                chosen = Some(run_end + 1);
+            } else if next_not_word(run_end) {
+                chosen = Some(run_end);
+            }
+        }
+        if chosen.is_none() {
+            let mut base = run_end;
+            while base > first_digit + 1 {
+                base -= 1;
+                if next_not_word(base) {
+                    chosen = Some(base);
+                    break;
+                }
+            }
         }
         if let Some(end) = chosen {
             let byte_end = chars.get(end).map_or(text.len(), |(b, _)| *b);
@@ -2029,5 +2062,13 @@ mod tests {
     #[test]
     fn printf_length_modifiers_still_reject_a_trailing_letter() {
         assert!(placeholders_of("a %lldx b", false).is_empty());
+    }
+
+    #[test]
+    fn numbers_backtrack_like_the_upstream_regex() {
+        assert_eq!(numbers_of("2.5em", false), ["2"]);
+        assert_eq!(numbers_of("2020,the", false), ["2020"]);
+        assert_eq!(numbers_of("1,2.5em", false), ["12"]);
+        assert!(numbers_of("1,234em", false).is_empty());
     }
 }

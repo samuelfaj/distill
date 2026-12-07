@@ -537,7 +537,7 @@ fn valid_parses(files: &[String], copy: &Path) -> HashMap<String, bool> {
         .iter()
         .map(|file| {
             let checked =
-                plan::is_syntax_checked(file) && syntax_problem(&copy.join(file)).is_none();
+                plan::is_syntax_checked(file) && syntax_problem(&crate::verify::inside(copy, file)).is_none();
             (file.clone(), checked)
         })
         .collect()
@@ -588,7 +588,7 @@ pub fn measure(
         all = Vec::new();
         let (from, to) = options.lines.unwrap_or((1, usize::MAX));
         for file in &targets {
-            let full = root.join(file);
+            let full = crate::verify::inside(root, file);
             if fs::metadata(&full).map_or(true, |meta| meta.len() > BIGGEST_FILE) {
                 continue;
             }
@@ -620,7 +620,7 @@ pub fn measure(
     let sources: HashMap<String, String> = targets
         .iter()
         .map(|file| {
-            let source = read_source(&root.join(file)).unwrap_or_default();
+            let source = read_source(&crate::verify::inside(root, file)).unwrap_or_default();
             (file.clone(), source)
         })
         .collect();
@@ -828,7 +828,7 @@ fn run_one(
     index: usize,
     site: &Site,
 ) -> Result<Defect, Fail> {
-    let target = copy.join(&site.file);
+    let target = crate::verify::inside(copy, &site.file);
     let original = sources.get(&site.file).cloned().unwrap_or_default();
     let mut item = Defect::new(index, site);
     let outcome = (|| -> Result<(), Fail> {
@@ -1479,6 +1479,43 @@ mod tests {
             fs::read_to_string(root.join("verify/red/a-rule.txt"))
                 .expect("red")
                 .starts_with("# made by 100x verify mutate\n")
+        );
+    }
+
+    #[test]
+    fn a_leading_slash_cover_is_read_inside_the_project_not_at_the_filesystem_root() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), "const a = 1;\n").expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("command".to_owned(), "exit 1".to_owned());
+        row.insert("covers".to_owned(), "/src/a.js".to_owned());
+        row.insert("level".to_owned(), "exhaustive".to_owned());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: root.to_path_buf(),
+            global: root.join("global"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let measured = measure(
+            &mut ctx,
+            root,
+            &row,
+            MeasureOptions {
+                max: 1,
+                ..MeasureOptions::default()
+            },
+        )
+        .expect("measure");
+        assert_eq!(
+            measured.reason.as_deref(),
+            Some("red"),
+            "the cover was not read inside the project: {:?}",
+            measured.errors
         );
     }
 }

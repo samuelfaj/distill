@@ -29,15 +29,26 @@ pub(crate) fn voice_of(text: &str) -> Voice {
     static CONTRACTION: OnceLock<Regex> = OnceLock::new();
     static FIRST: OnceLock<Regex> = OnceLock::new();
     static S_CONTRACTION: OnceLock<Regex> = OnceLock::new();
-    let contractions = regex(&CONTRACTION, r"\p{L}(?:n['’]t|['’](?:re|ve|ll|d|m))")
-        .find_iter(text)
-        .filter(|m| {
-            text[m.end()..]
+    let contractions = regex(
+        &CONTRACTION,
+        r"\p{L}(?:n['’]t|['’](?:re|ve|ll|d|m))|['’](?:re|ve|ll|d|m)",
+    )
+    .find_iter(text)
+    .filter(|m| {
+        if matches!(m.as_str().chars().next(), Some('\'' | '’'))
+            && !text[..m.start()]
                 .chars()
-                .next()
-                .is_none_or(|c| !c.is_alphabetic())
-        })
-        .count()
+                .last()
+                .is_some_and(char::is_alphabetic)
+        {
+            return false;
+        }
+        text[m.end()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphabetic())
+    })
+    .count()
         + regex(
             &S_CONTRACTION,
             r"(?-u:\b)(?:it|that|there|here|what|who|let|he|she)['’]s(?-u:\b)",
@@ -225,6 +236,11 @@ pub(crate) fn compare_cut_voice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contraction_after_another_contraction_is_counted() {
+        assert_eq!(voice_of("Shouldn't've it.").contractions, 2);
+    }
 
     #[test]
     fn first_person_is_case_sensitive() {

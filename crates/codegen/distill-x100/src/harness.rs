@@ -173,8 +173,12 @@ pub fn proof_summary(root: &Path, global: &Path, changed: &[String]) -> Option<S
         "no rule holds".to_owned()
     } else {
         format!(
-            "{holding} {} hold ({by_level})",
-            if holding == 1 { "rule" } else { "rules" }
+            "{holding} {} ({by_level})",
+            if holding == 1 {
+                "rule holds"
+            } else {
+                "rules hold"
+            }
         )
     }];
     if waived > 0 {
@@ -312,13 +316,37 @@ pub fn asks_the_owner(final_message: &str) -> bool {
     if !paragraph.is_empty() && asks_in(&paragraph) {
         last = paragraph;
     }
-    last.join("\n").contains('?')
+    last.iter().any(|line| has_question(line))
 }
 
 /// Whether the paragraph can carry the question: prose always can, and a list
 /// only when one of its items holds a `?`.
 fn asks_in(paragraph: &[&str]) -> bool {
-    !is_list(paragraph) || paragraph.iter().any(|line| line.contains('?'))
+    !is_list(paragraph) || paragraph.iter().any(|line| has_question(line))
+}
+
+/// Whether `line` holds a `?` outside an inline code span: a `?` in `code` is
+/// syntax, not a question to the owner.
+fn has_question(line: &str) -> bool {
+    let mut rest = line;
+    loop {
+        let Some(start) = rest.find('`') else {
+            return rest.contains('?');
+        };
+        if rest[..start].contains('?') {
+            return true;
+        }
+        let ticks = rest[start..]
+            .bytes()
+            .take_while(|byte| *byte == b'`')
+            .count();
+        let after = &rest[start + ticks..];
+        match after.find(&rest[start..start + ticks]) {
+            Some(end) => rest = &after[end + ticks..],
+            // No closing run: the backticks are literal text.
+            None => return after.contains('?'),
+        }
+    }
 }
 
 /// Whether every line of the paragraph is an option: `1. A`, `1) A`, `- A`,
@@ -564,6 +592,45 @@ mod tests {
     }
 
     #[test]
+    fn one_holding_rule_reads_rule_holds() {
+        let temp = project();
+        let global = temp.path().join("global");
+        let now = chrono::Utc::now();
+        verify::add_row(
+            temp.path(),
+            verify::NewRow {
+                id: "a-is-one",
+                kind: Some("invariant"),
+                property: Some("a is always exactly one"),
+                covers: Some("src/a.mjs"),
+                command: Some("true"),
+                level: Some("exhaustive"),
+            },
+            now,
+        )
+        .expect("add");
+        let mut row = verify::read_ledger(temp.path()).remove(0);
+        assert!(
+            verify::run_row(
+                temp.path(),
+                &mut row,
+                std::time::Duration::from_secs(10),
+                now
+            )
+            .expect("run")
+            .ok
+        );
+        verify::write_ledger(temp.path(), std::slice::from_ref(&row)).expect("ledger");
+        let red = verify::red_file(temp.path(), "a-is-one");
+        std::fs::create_dir_all(red.parent().expect("red folder")).expect("red folder");
+        std::fs::write(&red, "FAIL  a-is-one. typed by hand\n").expect("red");
+        assert_eq!(
+            proof_summary(temp.path(), &global, &["src/a.mjs".to_owned()]).as_deref(),
+            Some("Proof: 1 rule holds (1 exhaustive).")
+        );
+    }
+
+    #[test]
     fn paths_outside_the_ledger_root_have_no_relative_form() {
         let temp = project();
         let inside = temp.path().join("src/a.mjs");
@@ -652,6 +719,15 @@ mod tests {
         assert!(asks_the_owner("1. Postgres?\n2. SQLite?"));
         // The last paragraph decides, even after an earlier question.
         assert!(!asks_the_owner("Which one?\n\n1. A\n\nDone."));
+    }
+
+    #[test]
+    fn a_question_mark_inside_inline_code_does_not_ask_the_owner() {
+        assert!(!asks_the_owner("Done:\n\n- propagate errors with `?`"));
+        assert!(!asks_the_owner("Done:\n\n- fixed `a ? b : c`"));
+        assert!(!asks_the_owner("Done: use `which?` in the log"));
+        assert!(asks_the_owner("Done:\n\n- use `map` and `filter`?\n- skip"));
+        assert!(asks_the_owner("Done:\n\n- `a?`\n- b?"));
     }
 
     #[test]

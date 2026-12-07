@@ -26,9 +26,50 @@ const READ_TIMEOUT: Duration = Duration::from_millis(200);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 const STOPPED_ANSWERING: &str = "the browser stopped answering";
+/// Closing a page is best effort. A frozen browser must not hold the run for
+/// the full command timeout twice.
+const DROP_TIMEOUT: Duration = Duration::from_secs(5);
+/// The length upstream's `url.slice(0, 160)` keeps.
+const URL_LIMIT: usize = 160;
 /// The error a page returns once its viewport deadline passed, so the matrix
 /// can name the viewport and the limit the way upstream does.
 pub const VIEWPORT_STOPPED: &str = "the page stopped answering before the viewport deadline";
+
+/// Sleeps for `duration`, but never past the page deadline. A wait that would
+/// cross the deadline stops at it and reports `VIEWPORT_STOPPED`, because
+/// upstream races every page wait against the viewport deadline.
+fn sleep_within(duration: Duration, deadline: Option<Instant>) -> Result<(), Fail> {
+    let Some(deadline) = deadline else {
+        std::thread::sleep(duration);
+        return Ok(());
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(Fail::new(VIEWPORT_STOPPED));
+    }
+    if duration >= remaining {
+        std::thread::sleep(remaining);
+        return Err(Fail::new(VIEWPORT_STOPPED));
+    }
+    std::thread::sleep(duration);
+    Ok(())
+}
+
+/// Cuts a URL to the 160 UTF-16 units upstream's `slice(0, 160)` keeps,
+/// without splitting a surrogate pair.
+fn truncate_url(url: &str) -> String {
+    let mut kept = String::new();
+    let mut units = 0;
+    for character in url.chars() {
+        let width = character.len_utf16();
+        if units + width > URL_LIMIT {
+            break;
+        }
+        kept.push(character);
+        units += width;
+    }
+    kept
+}
 
 /// How a launched browser should treat sound.
 #[derive(Debug, Clone, Copy, Default)]
@@ -114,28 +155,28 @@ impl Browser {
                 )));
             }
         };
-        match connect(&child, &profile) {
-            Ok(socket) => {
-                let cleanup_child = Arc::clone(&child);
-                let cleanup_profile = profile.clone();
-                let cleanup = signals::on_interrupt(move || {
-                    if let Ok(mut child) = cleanup_child.lock() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                    let _ = std::fs::remove_dir_all(&cleanup_profile);
-                });
-                Ok(Self {
-                    child,
-                    profile,
-                    socket,
-                    next_id: 1,
-                    events: Vec::new(),
-                    requests: HashMap::new(),
-                    dead: false,
-                    _cleanup: cleanup,
-                })
+        // An interrupt during startup must kill the browser too, not only one
+        // that arrives after the DevTools handshake.
+        let cleanup_child = Arc::clone(&child);
+        let cleanup_profile = profile.clone();
+        let cleanup = signals::on_interrupt(move || {
+            if let Ok(mut child) = cleanup_child.lock() {
+                let _ = child.kill();
+                let _ = child.wait();
             }
+            let _ = std::fs::remove_dir_all(&cleanup_profile);
+        });
+        match connect(&child, &profile) {
+            Ok(socket) => Ok(Self {
+                child,
+                profile,
+                socket,
+                next_id: 1,
+                events: Vec::new(),
+                requests: HashMap::new(),
+                dead: false,
+                _cleanup: cleanup,
+            }),
             Err(error) => {
                 if let Ok(mut child) = child.lock() {
                     let _ = child.kill();
@@ -170,10 +211,16 @@ impl Browser {
         self.await_response(id, timeout)
     }
 
-    /// False once the connection failed; the matrix relaunches the browser
-    /// once, as upstream checks `isConnected`.
+    /// False once the connection failed or the browser process exited, the two
+    /// ways upstream's `isConnected` goes false. The matrix relaunches then.
     pub fn is_connected(&self) -> bool {
-        !self.dead
+        if self.dead {
+            return false;
+        }
+        self.child
+            .lock()
+            .map(|mut child| matches!(child.try_wait(), Ok(None)))
+            .unwrap_or(false)
     }
 
     /// Waits for one event and removes it from the queue.
@@ -548,6 +595,21 @@ impl<'a> Page<'a> {
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 
+    /// Sleeps for this page, stopping at its viewport deadline.
+    pub fn sleep(&self, duration: Duration) -> Result<(), Fail> {
+        sleep_within(duration, self.deadline)
+    }
+
+    /// Caps an event wait at what is left of the viewport deadline.
+    fn wait_timeout(&self, timeout_ms: u64) -> Result<Duration, Fail> {
+        let timeout = Duration::from_millis(timeout_ms);
+        match self.remaining() {
+            Some(remaining) if remaining.is_zero() => Err(Fail::new(VIEWPORT_STOPPED)),
+            Some(remaining) => Ok(remaining.min(timeout)),
+            None => Ok(timeout),
+        }
+    }
+
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Fail> {
         let timeout = match self.remaining() {
             Some(remaining) if remaining.is_zero() => return Err(Fail::new(VIEWPORT_STOPPED)),
@@ -618,12 +680,9 @@ impl<'a> Page<'a> {
         if response.get("loaderId").and_then(Value::as_str).is_none() {
             return Ok(());
         }
+        let wait = self.wait_timeout(timeout_ms)?;
         self.browser
-            .wait_event(
-                "Page.loadEventFired",
-                Some(&session),
-                Duration::from_millis(timeout_ms),
-            )
+            .wait_event("Page.loadEventFired", Some(&session), wait)
             .map(|_| ())
             .map_err(|error| Fail::new(format!("could not open {url}: {}", error.message)))
     }
@@ -799,7 +858,7 @@ impl<'a> Page<'a> {
         for character in text.chars() {
             self.press(&character.to_string())?;
             if delay_ms > 0 {
-                std::thread::sleep(Duration::from_millis(delay_ms));
+                self.sleep(Duration::from_millis(delay_ms))?;
             }
         }
         Ok(())
@@ -813,7 +872,10 @@ impl<'a> Page<'a> {
         let expression = format!(
             "(() => {{ {SELECTOR_JS}\nreturn x100Find(document, {quoted}).length > 0; }})()"
         );
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        if let Some(page_deadline) = self.deadline {
+            deadline = deadline.min(page_deadline);
+        }
         loop {
             if matches!(self.evaluate(&expression), Ok(Value::Bool(true))) {
                 return true;
@@ -821,7 +883,9 @@ impl<'a> Page<'a> {
             if Instant::now() >= deadline {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if self.sleep(Duration::from_millis(50)).is_err() {
+                return false;
+            }
         }
     }
 
@@ -873,13 +937,15 @@ impl<'a> Page<'a> {
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if !error.contains("ERR_ABORTED") {
-                        let url = event
-                            .params
-                            .get("requestId")
-                            .and_then(Value::as_str)
-                            .and_then(|id| self.browser.requests.get(id))
-                            .map(String::as_str)
-                            .unwrap_or("");
+                        let url = truncate_url(
+                            event
+                                .params
+                                .get("requestId")
+                                .and_then(Value::as_str)
+                                .and_then(|id| self.browser.requests.get(id))
+                                .map(String::as_str)
+                                .unwrap_or(""),
+                        );
                         problems.push(PageProblem {
                             kind: "requestfailed",
                             text: format!("{url} {error}").trim().to_owned(),
@@ -971,16 +1037,33 @@ impl<'a> Page<'a> {
 
 impl Drop for Page<'_> {
     fn drop(&mut self) {
-        let _ = self.browser.call(
+        if !self.browser.is_connected() {
+            return;
+        }
+        let timeout = drop_timeout(self.deadline);
+        let _ = self.browser.call_with_timeout(
             "Target.closeTarget",
             json!({"targetId": self.target_id}),
             None,
+            timeout,
         );
-        let _ = self.browser.call(
+        let _ = self.browser.call_with_timeout(
             "Target.disposeBrowserContext",
             json!({"browserContextId": self.context_id}),
             None,
+            timeout,
         );
+    }
+}
+
+/// What a page close may wait: the viewport deadline when less, never more
+/// than [`DROP_TIMEOUT`].
+fn drop_timeout(deadline: Option<Instant>) -> Duration {
+    match deadline {
+        Some(deadline) => deadline
+            .saturating_duration_since(Instant::now())
+            .min(DROP_TIMEOUT),
+        None => DROP_TIMEOUT,
     }
 }
 
@@ -1514,5 +1597,48 @@ mod tests {
             "exception": {"description": "Error: boom\n    at file:///page.html:1:1"}
         }});
         assert_eq!(exception_text(&params), "boom");
+    }
+
+    #[test]
+    fn a_sleep_stops_at_the_viewport_deadline() {
+        let started = Instant::now();
+        let error = sleep_within(
+            Duration::from_secs(10),
+            Some(started + Duration::from_millis(50)),
+        )
+        .expect_err("the deadline was crossed");
+        assert_eq!(error.message, VIEWPORT_STOPPED);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(
+            sleep_within(
+                Duration::from_millis(1),
+                Some(started + Duration::from_secs(10))
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_url_is_cut_to_160_utf16_units_without_splitting_a_pair() {
+        assert_eq!(truncate_url(&"a".repeat(200)).chars().count(), 160);
+        let keep = format!("{}😀", "a".repeat(158));
+        assert_eq!(truncate_url(&keep), keep);
+        let split = format!("{}😀", "a".repeat(159));
+        assert_eq!(truncate_url(&split), "a".repeat(159));
+        assert!(truncate_url(&split).encode_utf16().count() <= 160);
+    }
+
+    #[test]
+    fn a_page_close_never_waits_more_than_the_drop_cap() {
+        let now = Instant::now();
+        assert_eq!(drop_timeout(None), DROP_TIMEOUT);
+        assert_eq!(
+            drop_timeout(Some(now + Duration::from_secs(240))),
+            DROP_TIMEOUT
+        );
+        assert_eq!(
+            drop_timeout(Some(now - Duration::from_secs(1))),
+            Duration::ZERO
+        );
     }
 }

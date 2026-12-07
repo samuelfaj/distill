@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
 use super::plan::{self, BIGGEST_FILE, TIMEOUT_MOST};
-use super::tokenizer::{Site, apply, js_number, sample, say};
+use super::tokenizer::{Site, apply, js_number, js_space, sample, say};
 use crate::tsv::Row;
 use crate::verify::run_command;
 use crate::{Ctx, Fail};
@@ -366,7 +366,7 @@ fn tail(text: &str, copy: &Path, root: &Path) -> String {
     for (name, word) in machine_places(copy, root) {
         output = write_place(&output, &name, word);
     }
-    let lines: Vec<&str> = output.trim().split('\n').collect();
+    let lines: Vec<&str> = output.trim_matches(js_space).split('\n').collect();
     let kept = lines[lines.len().saturating_sub(200)..].join("\n");
     let mut units = kept.encode_utf16().count();
     if units > OUTPUT_KEPT {
@@ -1229,10 +1229,9 @@ pub fn record(
     fs::write(&file, full)?;
     written.push(crate::paths::relative(root, &file));
 
-    let proof = result
-        .results
-        .iter()
-        .find(|item| item.status == "killed" && !item.timed_out && !item.output.trim().is_empty());
+    let proof = result.results.iter().find(|item| {
+        item.status == "killed" && !item.timed_out && !item.output.trim_matches(js_space).is_empty()
+    });
     let red_note;
     if let Some(proof) = proof {
         let named = cell("red");
@@ -1545,6 +1544,39 @@ mod tests {
         );
         assert!(said.contains("\n\nverify/red/order.txt now holds the first defect caught."));
         assert!(!said.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn a_tail_trims_the_whitespace_javascript_trims() {
+        let temp = tempfile::tempdir().expect("temp");
+        let copy = temp.path().join("copy");
+        fs::create_dir(&copy).expect("copy");
+        assert_eq!(tail("\u{feff}  a  \u{feff}", &copy, temp.path()), "a");
+        assert_eq!(tail("\u{85}a", &copy, temp.path()), "\u{85}a");
+    }
+
+    #[test]
+    fn a_failure_output_reads_as_present_when_javascript_keeps_its_whitespace() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        write(&root.join("src/a.mjs"), "export const a = 1;\n");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a-rule".to_owned());
+        row.insert("covers".to_owned(), "src/a.mjs".to_owned());
+        row.insert("command".to_owned(), "node check.mjs".to_owned());
+        row.insert("level".to_owned(), "sampled".to_owned());
+        let mut item = defect("killed", 3, "compare: < becomes <=");
+        item.file = "src/a.mjs".to_owned();
+        item.output = "\u{85}".to_owned();
+        let mut measured = result(vec![item]);
+        measured.id = "a-rule".to_owned();
+        measured.files = vec!["src/a.mjs".to_owned()];
+        let made = record(root, &row, &measured, false, None, Utc::now()).expect("record");
+        assert!(
+            made.red_note.contains("now holds the first defect caught"),
+            "{}",
+            made.red_note
+        );
     }
 
     #[test]

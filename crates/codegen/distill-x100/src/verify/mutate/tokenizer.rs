@@ -251,7 +251,7 @@ fn skip_regex(source: &str, at: usize) -> usize {
     at
 }
 
-fn js_space(c: char) -> bool {
+pub(super) fn js_space(c: char) -> bool {
     matches!(
         c,
         '\u{0009}'..='\u{000D}'
@@ -799,7 +799,7 @@ pub fn sites_of(source: &str, region: Region<'_>) -> Vec<Site> {
                 &["false"]
             };
             for value in values {
-                if inner.trim() != *value {
+                if inner.trim_matches(js_space) != *value {
                     add(
                         &mut sites,
                         "condition",
@@ -1060,6 +1060,12 @@ mod tests {
         assert!(js_space('\u{feff}'));
         assert!(!js_space('\u{85}'));
         assert_eq!(clip("\u{85}a\u{feff}b", 100), "\u{85}a b");
+    }
+
+    #[test]
+    fn a_condition_is_trimmed_with_the_whitespace_javascript_trims() {
+        assert_eq!(said("if (true) {\n}\n"), said("if (\u{feff}true) {\n}\n"));
+        assert_eq!(said("if (\u{85}true) {\n}\n").len(), 3);
     }
 
     #[test]

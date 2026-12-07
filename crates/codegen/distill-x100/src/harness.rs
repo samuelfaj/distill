@@ -299,7 +299,9 @@ pub fn record_helper(root: &Path, entry: &HelperRecord<'_>) -> std::io::Result<(
         .create(true)
         .append(true)
         .open(dir.join("helpers.jsonl"))?;
-    writeln!(file, "{line}")
+    let mut text = line.to_string();
+    text.push('\n');
+    file.write_all(text.as_bytes())
 }
 
 /// Writes a receipt for a finished subagent at `<global>/receipts/<agentId>.json`,
@@ -342,22 +344,33 @@ pub fn write_receipt(
     Ok(file)
 }
 
+/// The file name and text of the `100x` shim, for `windows` or for a POSIX
+/// shell. A `%` in the executable path is doubled for `cmd`, which would
+/// otherwise read it as the start of a variable.
+fn shim_script(exe: &str, windows: bool) -> (&'static str, String) {
+    if windows {
+        (
+            "100x.cmd",
+            format!("@echo off\r\n\"{}\" x100 %*\r\n", exe.replace('%', "%%")),
+        )
+    } else {
+        (
+            "100x",
+            format!(
+                "#!/bin/sh\nexec '{}' x100 \"$@\"\n",
+                exe.replace('\'', "'\\''")
+            ),
+        )
+    }
+}
+
 /// Writes `<global>/bin/100x` (and `100x.cmd` on Windows), which runs
 /// `<exe> x100`, and returns the folder to put first on a shell's PATH.
 pub fn install_shim(global: &Path, exe: &Path) -> std::io::Result<PathBuf> {
     let dir = global.join("bin");
     fs::create_dir_all(&dir)?;
     let exe = exe.to_string_lossy();
-    #[cfg(windows)]
-    let (name, script) = ("100x.cmd", format!("@echo off\r\n\"{exe}\" x100 %*\r\n"));
-    #[cfg(not(windows))]
-    let (name, script) = (
-        "100x",
-        format!(
-            "#!/bin/sh\nexec '{}' x100 \"$@\"\n",
-            exe.replace('\'', "'\\''")
-        ),
-    );
+    let (name, script) = shim_script(&exe, cfg!(windows));
     let path = dir.join(name);
     if fs::read_to_string(&path).ok().as_deref() != Some(script.as_str()) {
         let temp = dir.join(format!(".{name}.{}", std::process::id()));
@@ -553,6 +566,50 @@ mod tests {
         assert_eq!(value["model"], "chatgpt/gpt-6.1-sol");
         assert_eq!(value["source"], "distill");
         assert_eq!(value["type"], "x100-judge");
+    }
+
+    #[test]
+    fn helpers_from_many_threads_leave_every_line_whole() {
+        let temp = project();
+        fs::create_dir_all(temp.path().join(".100x")).expect("dir");
+        std::thread::scope(|scope| {
+            for thread in 0..16 {
+                let root = temp.path().to_path_buf();
+                scope.spawn(move || {
+                    for turn in 0..8 {
+                        let agent = format!("a{thread}-{turn}");
+                        let task = format!("agent {thread} turn {turn} {}", "x".repeat(400));
+                        let entry = HelperRecord {
+                            agent_id: &agent,
+                            subagent_type: "x100-judge",
+                            builder: "b",
+                            model: "m",
+                            requested: None,
+                            task: &task,
+                            status: "finished",
+                            seconds: 1,
+                        };
+                        record_helper(&root, &entry).expect("record");
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(temp.path().join(".100x/helpers.jsonl")).expect("read");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 16 * 8);
+        for line in lines {
+            serde_json::from_str::<Value>(line).expect("whole line");
+        }
+    }
+
+    #[test]
+    fn the_windows_shim_doubles_percent_signs_in_the_executable_path() {
+        let (name, script) = shim_script("C:\\Tools\\100%\\distill.exe", true);
+        assert_eq!(name, "100x.cmd");
+        assert_eq!(
+            script,
+            "@echo off\r\n\"C:\\Tools\\100%%\\distill.exe\" x100 %*\r\n"
+        );
     }
 
     #[test]

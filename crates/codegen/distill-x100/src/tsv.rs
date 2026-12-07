@@ -85,15 +85,19 @@ pub fn append(path: &Path, columns: &[&str], row: &Row) -> std::io::Result<Strin
         fs::create_dir_all(parent)?;
     }
     let fresh = fs::metadata(path).map_or(true, |meta| meta.len() == 0);
+    let text = line(columns, row);
+    let mut whole = String::new();
+    if fresh {
+        whole.push_str(&columns.join("\t"));
+        whole.push('\n');
+    }
+    whole.push_str(&text);
+    whole.push('\n');
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)?;
-    let text = line(columns, row);
-    if fresh {
-        writeln!(file, "{}", columns.join("\t"))?;
-    }
-    writeln!(file, "{text}")?;
+    file.write_all(whole.as_bytes())?;
     Ok(text)
 }
 
@@ -123,6 +127,38 @@ mod tests {
             fs::read_to_string(&path).expect("read").lines().next(),
             Some("a\tb")
         );
+    }
+
+    #[test]
+    fn concurrent_appends_keep_one_column_count_per_line() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("log.tsv");
+        let columns = ["a", "b"];
+        let seed: Row = [("a".to_owned(), "seed".to_owned())].into_iter().collect();
+        append(&path, &columns, &seed).expect("header");
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let path = path.clone();
+                scope.spawn(move || {
+                    for row in 0..20 {
+                        let row: Row = [
+                            ("a".to_owned(), format!("{thread}-{row}")),
+                            ("b".to_owned(), "x".repeat(300)),
+                        ]
+                        .into_iter()
+                        .collect();
+                        append(&path, &columns, &row).expect("append");
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(&path).expect("read");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1 + 1 + 8 * 20);
+        for line in &lines[1..] {
+            assert_eq!(line.split('\t').count(), 2, "{line:?}");
+        }
+        assert_eq!(read(&path, &columns).len(), 1 + 8 * 20);
     }
 
     #[test]

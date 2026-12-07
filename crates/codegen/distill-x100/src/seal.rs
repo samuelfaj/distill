@@ -20,16 +20,19 @@ fn random_hex() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The signing key, created on first use when `create` is set.
+/// The signing key, created on first use when `create` is set. An empty or
+/// unreadable key file is no key, never a key of length zero.
 pub fn signing_key(global: &Path, create: bool) -> Result<Option<String>, Fail> {
-    if let Ok(text) = fs::read_to_string(key_file(global)) {
-        return Ok(Some(text.trim().to_owned()));
+    if let Some(key) = read_key(global) {
+        return Ok(Some(key));
     }
     if !create {
         return Ok(None);
     }
     let key = random_hex();
     let temp = global.join(format!("audit.key.{}", std::process::id()));
+    // A copy left by a crash would block the write below, as it does upstream.
+    let _ = fs::remove_file(&temp);
     let result = (|| -> std::io::Result<()> {
         fs::create_dir_all(global)?;
         write_private(&temp, &format!("{key}\n"))?;
@@ -39,15 +42,28 @@ pub fn signing_key(global: &Path, create: bool) -> Result<Option<String>, Fail> 
     match result {
         Ok(()) => Ok(Some(key)),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Ok(fs::read_to_string(key_file(global))
-                .ok()
-                .map(|text| text.trim().to_owned()))
+            // Another process wrote the key first; use that one when it is readable.
+            read_key(global)
+                .map(Some)
+                .ok_or_else(|| key_failure(global, &error))
         }
-        Err(error) => Err(Fail::new(format!(
-            "100x could not save its signing key in {} ({error}). It signs what its tools measure, and finish refuses a run that is not signed. Make that folder writable, or set X100_HOME to one that is.",
-            global.display()
-        ))),
+        Err(error) => Err(key_failure(global, &error)),
     }
+}
+
+fn read_key(global: &Path) -> Option<String> {
+    fs::read_to_string(key_file(global))
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|key| !key.is_empty())
+}
+
+/// The upstream message for a key that cannot be saved.
+fn key_failure(global: &Path, error: &std::io::Error) -> Fail {
+    Fail::new(format!(
+        "100x could not save its signing key in {} ({error}). It signs what its tools measure, and finish refuses a run that is not signed. Make that folder writable, or set X100_HOME to one that is.",
+        global.display()
+    ))
 }
 
 #[cfg(unix)]
@@ -87,7 +103,12 @@ fn seal_path(file: &Path) -> PathBuf {
 
 /// Writes `<file>.seal` beside `file`.
 pub fn seal_file(global: &Path, file: &Path) -> Result<(), Fail> {
-    let key = signing_key(global, true)?.unwrap_or_default();
+    let Some(key) = signing_key(global, true)? else {
+        return Err(Fail::new(format!(
+            "100x has no signing key in {}. It signs what its tools measure, and finish refuses a run that is not signed. Make that folder writable, or set X100_HOME to one that is.",
+            global.display()
+        )));
+    };
     let content = fs::read(file)?;
     fs::write(seal_path(file), format!("{}\n", sign(&content, &key)))?;
     Ok(())
@@ -167,6 +188,55 @@ mod tests {
         assert_eq!(seal_state(&global, &file), SealState::Ok);
         fs::write(&file, "{\"broken\":0}").expect("write");
         assert_eq!(seal_state(&global, &file), SealState::Unsigned);
+    }
+
+    #[test]
+    fn an_empty_key_file_is_no_key_and_nothing_is_signed_with_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        fs::create_dir_all(&global).expect("global");
+        fs::write(key_file(&global), "").expect("empty key");
+        let file = temp.path().join("matrix.json");
+        fs::write(&file, "{}").expect("write");
+        fs::write(seal_path(&file), format!("{}\n", sign(b"{}", ""))).expect("seal");
+        assert_eq!(signing_key(&global, false).expect("read"), None);
+        assert_eq!(seal_state(&global, &file), SealState::Unsigned);
+        assert!(seal_file(&global, &file).is_err());
+        assert_eq!(
+            fs::read_to_string(seal_path(&file)).expect("read"),
+            format!("{}\n", sign(b"{}", ""))
+        );
+    }
+
+    #[test]
+    fn a_stale_temporary_key_file_is_removed_before_a_new_key_is_written() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        fs::create_dir_all(&global).expect("global");
+        let stale = global.join(format!("audit.key.{}", std::process::id()));
+        fs::write(&stale, "stale").expect("stale");
+        let key = signing_key(&global, true)
+            .expect("key")
+            .expect("a key was made");
+        assert_eq!(key.len(), 64);
+        assert!(!stale.exists());
+        assert_eq!(
+            fs::read_to_string(key_file(&global)).expect("read").trim(),
+            key
+        );
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_saved_fails_with_the_message_that_says_so() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        fs::write(&global, "not a folder").expect("file");
+        let error = signing_key(&global, true).expect_err("refused");
+        assert!(
+            error.message.contains("could not save its signing key"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

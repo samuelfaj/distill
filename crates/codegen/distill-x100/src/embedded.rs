@@ -149,12 +149,22 @@ pub fn extract(global: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
 pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
     let dest = global.join("skills");
     let hash = content_hash();
-    if fs::read_to_string(dest.join(VERSION_FILE)).is_ok_and(|text| text.trim() == hash) {
+    if marker_is(&dest, &hash) {
         return Ok(dest);
+    }
+    // A folder without the marker is not this tool's to delete.
+    if dest.exists() && !dest.join(VERSION_FILE).is_file() {
+        return Err(foreign_skills(&dest));
     }
     fs::create_dir_all(global)?;
     let staging = global.join(format!("skills.{}.tmp", std::process::id()));
-    let _ = fs::remove_dir_all(&staging);
+    remove_path(&staging);
+    let _interrupted = crate::signals::on_interrupt({
+        let staging = staging.clone();
+        move || remove_path(&staging)
+    });
+    let _staging = Staging(staging.clone());
+    let mut written = 0usize;
     for (skill, prefix) in skill_sources() {
         for (name, bytes) in FILES
             .iter()
@@ -165,30 +175,86 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
+            if injected_failure(written) {
+                return Err(std::io::Error::other("injected write failure"));
+            }
             if relative == "SKILL.md" {
                 let upstream = std::str::from_utf8(bytes).unwrap_or_default();
                 fs::write(&target, skill_markdown(&skill, upstream))?;
             } else {
                 fs::write(&target, bytes)?;
             }
+            written += 1;
         }
     }
     fs::write(staging.join(VERSION_FILE), format!("{hash}\n"))?;
-    let _ = fs::remove_dir_all(&dest);
+    // Another process may have finished the same content while this one staged it.
+    if marker_is(&dest, &hash) {
+        return Ok(dest);
+    }
+    // Re-read the marker right before replacing: a folder that lost it is not this tool's to delete.
+    if dest.exists() && !dest.join(VERSION_FILE).is_file() {
+        return Err(foreign_skills(&dest));
+    }
+    remove_path(&dest);
     match fs::rename(&staging, &dest) {
         Ok(()) => Ok(dest),
         // Another process extracted the same content first.
-        Err(_)
-            if fs::read_to_string(dest.join(VERSION_FILE))
-                .is_ok_and(|text| text.trim() == hash) =>
-        {
-            let _ = fs::remove_dir_all(&staging);
-            Ok(dest)
-        }
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            Err(error)
-        }
+        Err(_) if marker_is(&dest, &hash) => Ok(dest),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the folder carries the marker of exactly this embedded content.
+fn marker_is(dest: &Path, hash: &str) -> bool {
+    fs::read_to_string(dest.join(VERSION_FILE)).is_ok_and(|text| text.trim() == hash)
+}
+
+/// A `skills` folder this tool did not write. Its message names the folder,
+/// so the owner can move it aside and run again.
+fn foreign_skills(dest: &Path) -> std::io::Error {
+    std::io::Error::other(format!(
+        "{} is a skills folder 100x did not write. 100x keeps its own skills there and rewrites them on update. \
+         Move it aside with `mv {} {}.distill-backup` and run again.",
+        dest.display(),
+        dest.display(),
+        dest.display()
+    ))
+}
+
+/// Removes a folder or a file, whichever sits at `path`, ignoring a missing one.
+fn remove_path(path: &Path) {
+    if fs::symlink_metadata(path).is_err() {
+        return;
+    }
+    let _ = fs::remove_dir_all(path).or_else(|_| fs::remove_file(path));
+}
+
+/// Removes the staging folder when extraction stops early, through an error
+/// return, a panic or an interrupt.
+struct Staging(PathBuf);
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        remove_path(&self.0);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_AFTER_WRITES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test-only: fails the extraction once `written` files are on disk.
+fn injected_failure(written: usize) -> bool {
+    #[cfg(test)]
+    {
+        FAIL_AFTER_WRITES.with(|after| after.get().is_some_and(|after| written >= after))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = written;
+        false
     }
 }
 
@@ -224,6 +290,53 @@ mod tests {
         assert!(references().iter().any(|name| name == "properties"));
         assert!(reference("apps").is_some_and(|text| text.contains("## Distill")));
         assert!(file("skills/100x/assets/property-checker.mjs").is_some());
+    }
+
+    #[test]
+    fn a_skills_folder_this_tool_did_not_write_is_left_alone() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mine = temp.path().join("skills/mine/SKILL.md");
+        fs::create_dir_all(mine.parent().expect("parent")).expect("dir");
+        fs::write(&mine, "my own skill\n").expect("mine");
+        let error = extract_skills(temp.path()).expect_err("refused");
+        assert!(
+            error
+                .to_string()
+                .contains(&temp.path().join("skills").display().to_string()),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&mine).expect("read"), "my own skill\n");
+        assert!(!temp.path().join("skills").join(VERSION_FILE).exists());
+    }
+
+    #[test]
+    fn a_stale_marked_folder_is_replaced() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dest = temp.path().join("skills");
+        fs::create_dir_all(dest.join("old")).expect("old");
+        fs::write(dest.join(VERSION_FILE), "stale\n").expect("marker");
+        let extracted = extract_skills(temp.path()).expect("extract");
+        assert!(extracted.join("100x/SKILL.md").is_file());
+        assert!(!dest.join("old").exists());
+        assert_eq!(
+            fs::read_to_string(dest.join(VERSION_FILE))
+                .expect("marker")
+                .trim(),
+            content_hash()
+        );
+    }
+
+    #[test]
+    fn a_failed_extraction_leaves_no_staging_folder() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        FAIL_AFTER_WRITES.with(|after| after.set(Some(1)));
+        let result = extract_skills(temp.path());
+        FAIL_AFTER_WRITES.with(|after| after.set(None));
+        assert!(result.is_err());
+        let staging = temp
+            .path()
+            .join(format!("skills.{}.tmp", std::process::id()));
+        assert!(!staging.exists(), "{} left behind", staging.display());
     }
 
     #[test]

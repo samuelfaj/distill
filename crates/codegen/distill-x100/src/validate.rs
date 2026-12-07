@@ -250,6 +250,27 @@ fn resolve(base: &str, path: &str) -> String {
     parts.join("/")
 }
 
+/// Whether `path`, read from `base`, is absolute or climbs above the repo root.
+fn escapes_root(base: &str, path: &str) -> bool {
+    if path.starts_with('/') {
+        return true;
+    }
+    let mut depth = base.split('/').filter(|part| !part.is_empty()).count();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            _ => depth += 1,
+        }
+    }
+    false
+}
+
 fn dirname(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
@@ -945,8 +966,10 @@ fn validate_repo(repo: &Repo, check_invocations: bool) -> Result<Vec<Finding>, F
                 }
                 let beside = resolve(dirname(file), target);
                 let here = resolve(&dir, target);
-                if !repo.exists(&beside)
-                    && !repo.exists(&here)
+                let in_beside = !escapes_root(dirname(file), target) && repo.exists(&beside);
+                let in_here = !escapes_root(&dir, target) && repo.exists(&here);
+                if !in_beside
+                    && !in_here
                     && !repo.exists_on_disk(dirname(file), target)
                     && !repo.exists_on_disk(&dir, target)
                 {
@@ -1306,6 +1329,24 @@ mod tests {
         assert_eq!(repo.text("UPSTREAM.md"), Some("upstream"));
         assert!(!repo.exists("target"));
         assert!(!repo.exists("node_modules"));
+    }
+
+    #[test]
+    fn links_outside_the_repo_are_checked_on_disk() {
+        let box_ = tempfile::tempdir().expect("dir");
+        let absolute = format!("{GOOD}\nSee [ref](/skills/100x-demo/references/a.md).\n");
+        let root = repository(&box_, Some(&absolute), None, &[]);
+        assert!(rules(&root).contains(&"link-missing".to_owned()));
+
+        let box_ = tempfile::tempdir().expect("dir");
+        let climbing = format!("{GOOD}\nSee [docs](../../../docs/design.md).\n");
+        let root = repository(
+            &box_,
+            Some(&climbing),
+            None,
+            &[("docs/design.md", "# Design\n")],
+        );
+        assert!(rules(&root).contains(&"link-missing".to_owned()));
     }
 
     fn repository(

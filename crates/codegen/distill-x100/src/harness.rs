@@ -511,9 +511,19 @@ pub fn install_shim(global: &Path, exe: &Path) -> std::io::Result<PathBuf> {
 
 /// The shim folder for a shell's PATH, when the shim exists.
 pub fn shim_dir() -> Option<PathBuf> {
-    let dir = crate::paths::global_dir().join("bin");
+    shim_dir_in(&crate::paths::global_dir())
+}
+
+/// The shim folder under `global`, or none when it cannot go on PATH whole.
+fn shim_dir_in(global: &Path) -> Option<PathBuf> {
+    let dir = global.join("bin");
     let name = if cfg!(windows) { "100x.cmd" } else { "100x" };
-    dir.join(name).is_file().then_some(dir)
+    if !dir.join(name).is_file() {
+        return None;
+    }
+    // A folder whose name holds the PATH separator would add a relative entry
+    // to PATH, which a later `cd` would let shadow `100x`.
+    std::env::join_paths([&dir]).ok().map(|_| dir)
 }
 
 /// One finished subagent, as the harness saw it.
@@ -546,6 +556,19 @@ mod tests {
         .expect("a");
         fs::write(temp.path().join("README.md"), "# x\n").expect("readme");
         temp
+    }
+
+    #[test]
+    fn a_shim_folder_that_cannot_go_on_path_whole_is_not_offered() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let shim = if cfg!(windows) { "100x.cmd" } else { "100x" };
+        let bad = if cfg!(windows) { "a;b" } else { "a:b" };
+        for (name, offered) in [(bad, false), ("plain", true)] {
+            let global = temp.path().join(name);
+            fs::create_dir_all(global.join("bin")).expect("bin");
+            fs::write(global.join("bin").join(shim), "").expect("shim");
+            assert_eq!(shim_dir_in(&global).is_some(), offered, "{name} on PATH");
+        }
     }
 
     #[test]

@@ -439,7 +439,7 @@ pub fn build_brief(
         if !focus.is_empty() {
             inner.push(format!("The builder's focus. {focus}"));
         }
-        if project::prompt::prompt_style(root) == "prompt" {
+        if matches!(project::prompt::prompt_style(root), Ok("prompt")) {
             for (label, heading) in OWN_TERMS {
                 let body = project::prompt::written_section(&text, heading);
                 if !body.is_empty() {

@@ -598,7 +598,12 @@ fn resolve_url(base: &str, reference: &str) -> String {
     }
     let base = base_with_path(base);
     let directory = base.rfind('/').map_or("", |at| &base[..=at]);
-    normalize_url(&format!("{directory}{reference}"))
+    // `new URL` keeps the query and fragment of the reference verbatim; only
+    // the path is resolved and normalized.
+    let suffix_at = reference.find(['?', '#']).unwrap_or(reference.len());
+    let (path, suffix) = reference.split_at(suffix_at);
+    let path = normalize_url(&format!("{directory}{path}"));
+    format!("{path}{suffix}")
 }
 
 fn normalize_url(url: &str) -> String {
@@ -610,11 +615,11 @@ fn normalize_url(url: &str) -> String {
         return url.to_owned();
     };
     let prefix = &url[..scheme_end + 3 + authority_end];
-    let path = &after[authority_end..];
+    let path = &after[authority_end + 1..];
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
-            "" | "." => {}
+            "." => {}
             ".." => {
                 parts.pop();
             }
@@ -704,7 +709,7 @@ fn run_step(
                 )));
             }
         }
-        "scroll" => page.scroll(&value_string(value))?,
+        "scroll" => page.scroll(value)?,
         "eval" => {
             page.evaluate(&value_string(value))?;
         }
@@ -1102,8 +1107,14 @@ fn render_sheet_png(browser: &mut Browser, out_dir: &Path) -> Result<(), Fail> {
 
 /// Relaunches whenever the browser is gone, before every viewport, as
 /// upstream's `if (!browser.isConnected()) browser = await launch()`.
+/// After an interrupt killed the browser, a relaunch would orphan a browser
+/// that the already-finished cleanup will never reach.
+fn relaunch_needed(connected: bool) -> bool {
+    !super::cdp::interrupted() && !connected
+}
+
 fn ensure_browser(browser: &mut Browser, path: &Path, launch: &LaunchOptions) -> Result<(), Fail> {
-    if !browser.is_connected() {
+    if relaunch_needed(browser.is_connected()) {
         *browser = Browser::launch(path, launch)?;
     }
     Ok(())
@@ -1489,6 +1500,15 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_run_does_not_relaunch_the_browser() {
+        assert!(relaunch_needed(false), "a dead browser is replaced");
+        assert!(!relaunch_needed(true));
+        crate::shots::cdp::mark_interrupted();
+        assert!(!relaunch_needed(false), "no relaunch after an interrupt");
+        crate::shots::cdp::clear_interrupted();
+    }
+
+    #[test]
     fn the_sizes_the_skills_quote_for_each_matrix_are_the_sizes_the_code_runs() {
         let sizes = |name: &str| -> Vec<String> {
             viewports_for(name)
@@ -1741,6 +1761,22 @@ mod tests {
             resolve_url("http://localhost:5173/a/b?x=1#top", ""),
             "http://localhost:5173/a/b?x=1"
         );
+    }
+
+    #[test]
+    fn a_query_or_fragment_is_kept_as_written_and_empty_path_segments_survive() {
+        assert_eq!(
+            resolve_url("http://h/a/", "s?u=http://x"),
+            "http://h/a/s?u=http://x"
+        );
+        assert_eq!(
+            resolve_url("http://h/a/", "s?u=../x"),
+            "http://h/a/s?u=../x"
+        );
+        assert_eq!(resolve_url("http://h/a/", "s#../x"), "http://h/a/s#../x");
+        assert_eq!(resolve_url("http://h/a/", "b//c"), "http://h/a/b//c");
+        assert_eq!(resolve_url("http://h/a/", ".//d"), "http://h/a//d");
+        assert_eq!(resolve_url("http://h/a/", "a/../b?q"), "http://h/a/b?q");
     }
 
     #[test]

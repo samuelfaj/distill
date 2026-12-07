@@ -10,6 +10,8 @@ use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+#[cfg(not(test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -104,6 +106,51 @@ pub struct LaunchOptions {
     pub sound: bool,
 }
 
+// An interrupt kills the browser in the signal thread while the main thread
+// may still be waking from a dead socket. Without this flag the main thread
+// relaunches a browser that no cleanup covers, and the process exit leaves it
+// and its temp profile behind.
+#[cfg(not(test))]
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static INTERRUPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True once an interrupt cleanup has killed the browser, so a relaunch would
+/// start a browser the finished cleanup can no longer reach.
+pub fn interrupted() -> bool {
+    #[cfg(not(test))]
+    return INTERRUPTED.load(Ordering::SeqCst);
+    #[cfg(test)]
+    INTERRUPTED.with(std::cell::Cell::get)
+}
+
+pub(crate) fn mark_interrupted() {
+    #[cfg(not(test))]
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    #[cfg(test)]
+    INTERRUPTED.with(|flag| flag.set(true));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_interrupted() {
+    INTERRUPTED.with(|flag| flag.set(false));
+}
+
+/// Marks the run interrupted before the child dies, so `ensure_browser` stops
+/// relaunching as soon as the socket closes.
+fn interrupt_cleanup(child: Arc<Mutex<Child>>, profile: PathBuf) -> impl Fn() + Send + 'static {
+    move || {
+        mark_interrupted();
+        if let Ok(mut child) = child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+}
+
 /// One browser process and its DevTools connection.
 pub struct Browser {
     child: Arc<Mutex<Child>>,
@@ -184,15 +231,7 @@ impl Browser {
         };
         // An interrupt during startup must kill the browser too, not only one
         // that arrives after the DevTools handshake.
-        let cleanup_child = Arc::clone(&child);
-        let cleanup_profile = profile.clone();
-        let cleanup = signals::on_interrupt(move || {
-            if let Ok(mut child) = cleanup_child.lock() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            let _ = std::fs::remove_dir_all(&cleanup_profile);
-        });
+        let cleanup = signals::on_interrupt(interrupt_cleanup(Arc::clone(&child), profile.clone()));
         match connect(&child, &profile) {
             Ok(socket) => Ok(Self {
                 child,
@@ -726,14 +765,19 @@ impl<'a> Page<'a> {
     }
 
     /// Runs an expression and returns its value; a thrown exception is a failure.
+    /// Upstream `page.evaluate` has no timeout of its own: it waits until the
+    /// viewport cap stops the page.
     pub fn evaluate(&mut self, expression: &str) -> Result<Value, Fail> {
-        let response = self.call(
+        let timeout = evaluate_timeout(self.remaining())?;
+        let response = self.browser.call_with_timeout(
             "Runtime.evaluate",
             json!({
                 "expression": expression,
                 "awaitPromise": true,
                 "returnByValue": true,
             }),
+            Some(&self.session_id),
+            timeout,
         )?;
         if let Some(details) = response.get("exceptionDetails") {
             let description = details
@@ -954,20 +998,8 @@ impl<'a> Page<'a> {
     }
 
     /// Scrolls to the top, the bottom or a pixel offset.
-    pub fn scroll(&mut self, to: &str) -> Result<(), Fail> {
-        let expression = match to {
-            "top" => "window.scrollTo(0, 0); true".to_owned(),
-            "bottom" => {
-                "window.scrollTo(0, document.documentElement.scrollHeight); true".to_owned()
-            }
-            other => {
-                let value: f64 = other.parse().map_err(|_| {
-                    Fail::new(format!("scroll takes top, bottom or a number, not {other}"))
-                })?;
-                format!("window.scrollTo(0, {value}); true")
-            }
-        };
-        self.evaluate(&expression)?;
+    pub fn scroll(&mut self, to: &Value) -> Result<(), Fail> {
+        self.evaluate(&scroll_expression(to))?;
         Ok(())
     }
 
@@ -1116,6 +1148,29 @@ impl Drop for Page<'_> {
             None,
             timeout,
         );
+    }
+}
+
+/// The expression upstream's scroll step evaluates: `top` and `bottom` are
+/// special, anything else goes through `Number`, so a non-number becomes NaN
+/// and `scrollTo` ignores it instead of the step failing.
+fn scroll_expression(to: &Value) -> String {
+    match to {
+        Value::String(text) if text == "top" => "window.scrollTo(0, 0); true".to_owned(),
+        Value::String(text) if text == "bottom" => {
+            "window.scrollTo(0, document.documentElement.scrollHeight); true".to_owned()
+        }
+        other => format!("window.scrollTo(0, Number({other})); true"),
+    }
+}
+
+/// What an evaluate may wait: the rest of the viewport deadline, not the
+/// shorter command cap, because upstream's `page.evaluate` has no own timeout.
+fn evaluate_timeout(remaining: Option<Duration>) -> Result<Duration, Fail> {
+    match remaining {
+        Some(remaining) if remaining.is_zero() => Err(Fail::new(VIEWPORT_STOPPED)),
+        Some(remaining) => Ok(remaining),
+        None => Ok(CALL_TIMEOUT),
     }
 }
 
@@ -1770,10 +1825,68 @@ mod tests {
     }
 
     #[test]
+    fn a_scroll_sends_the_value_as_a_number_like_upstream() {
+        assert_eq!(
+            scroll_expression(&json!("top")),
+            "window.scrollTo(0, 0); true"
+        );
+        assert_eq!(
+            scroll_expression(&json!("bottom")),
+            "window.scrollTo(0, document.documentElement.scrollHeight); true"
+        );
+        assert_eq!(
+            scroll_expression(&json!("middle")),
+            r#"window.scrollTo(0, Number("middle")); true"#,
+            "NaN is left to scrollTo, which ignores it"
+        );
+        assert_eq!(
+            scroll_expression(&json!("Infinity")),
+            r#"window.scrollTo(0, Number("Infinity")); true"#
+        );
+        assert_eq!(
+            scroll_expression(&json!(500)),
+            "window.scrollTo(0, Number(500)); true"
+        );
+    }
+
+    #[test]
+    fn evaluate_waits_for_the_rest_of_the_viewport_not_sixty_seconds() {
+        assert_eq!(
+            evaluate_timeout(Some(Duration::from_secs(70))).expect("wait"),
+            Duration::from_secs(70)
+        );
+        assert_eq!(evaluate_timeout(None).expect("wait"), CALL_TIMEOUT);
+        assert_eq!(
+            evaluate_timeout(Some(Duration::ZERO)).unwrap_err().message,
+            VIEWPORT_STOPPED
+        );
+    }
+
+    #[test]
     fn an_http_problem_cuts_its_url_to_160_units() {
         let problem = http_problem(404, &"a".repeat(200));
         assert_eq!(problem.kind, "http");
         assert_eq!(problem.text, format!("404 {}", "a".repeat(160)));
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test spawns a stand-in child and the cleanup kills and waits on it"
+    )]
+    fn an_interrupt_cleanup_marks_the_run_before_it_kills_the_browser() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        std::fs::write(folder.path().join("marker"), "x").expect("write");
+        let child = Arc::new(Mutex::new(
+            Command::new("sleep").arg("30").spawn().expect("spawn"),
+        ));
+        let cleanup = interrupt_cleanup(Arc::clone(&child), folder.path().to_path_buf());
+        assert!(!interrupted());
+        cleanup();
+        assert!(interrupted(), "the flag is set before the child dies");
+        assert!(!folder.path().exists(), "the profile is removed");
+        let status = child.lock().expect("child").try_wait().expect("try_wait");
+        assert!(status.is_some(), "the child was killed and waited on");
     }
 
     #[test]

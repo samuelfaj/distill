@@ -350,7 +350,7 @@ pub fn process_alive(pid: u32) -> bool {
         }
         let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
         let errno = (result != 0).then(|| std::io::Error::last_os_error().raw_os_error());
-        return alive_from(result, errno.flatten());
+        alive_from(result, errno.flatten())
     }
     #[cfg(not(unix))]
     {

@@ -251,6 +251,9 @@ fn diff_negations(before: &[String], after: &[String]) -> (Vec<String>, Vec<Stri
 }
 
 fn token_uses(text: &str, name: &str) -> usize {
+    if name.is_empty() {
+        return 0;
+    }
     let mut count = 0usize;
     let mut at = 0usize;
     while let Some(found) = text[at..].find(name) {
@@ -2098,5 +2101,11 @@ mod tests {
             .map(|issue| issue.code.as_str())
             .collect();
         assert_eq!(codes, vec!["negation-dropped", "modal-changed"]);
+    }
+
+    #[test]
+    fn token_uses_ignores_an_empty_name() {
+        assert_eq!(token_uses("abc def", ""), 0);
+        assert_eq!(token_uses("abc def", "abc"), 1);
     }
 }

@@ -245,7 +245,7 @@ fn morning(
             .pointer("/morning/windowHours")
             .and_then(Value::as_f64),
     };
-    if hours.is_none() {
+    if hours.is_none_or(|hours| hours == 0.0) {
         return Err(Fail::new(
             "--since takes hours or days, for example 18h or 2d.",
         ));
@@ -417,7 +417,7 @@ fn serve(
         .value("port")
         .and_then(|port| port.parse::<u16>().ok())
         .unwrap_or(0);
-    let server = server::start_server(&ctx.global, port, hours, parsed.flag("all"), refresh)?;
+    let mut server = server::start_server(&ctx.global, port, hours, parsed.flag("all"), refresh)?;
     fs::create_dir_all(morning_dir(&ctx.global))?;
     let record = server::info_record(server.port, &server.url);
     fs::write(
@@ -428,10 +428,8 @@ fn serve(
     if parsed.flag("open") {
         proc::open_target(&server.url);
     }
-    let _server = server;
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(3600));
-    }
+    server::wait_for_shutdown(&ctx.global, &mut server);
+    Ok(0)
 }
 
 pub const REGISTRY_USAGE: &str = "
@@ -522,4 +520,25 @@ pub fn build_stamp() -> String {
         crate::embedded::UPSTREAM_VERSION,
         &crate::embedded::UPSTREAM_COMMIT[..12]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_since_window_of_zero_is_rejected_like_upstream() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: temp.path().to_path_buf(),
+            global: temp.path().join("x100"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let fail = run_morning(&mut ctx, &["--since".to_owned(), "0".to_owned()])
+            .expect_err("--since 0 must fail");
+        assert!(fail.message.contains("--since takes hours or days"));
+    }
 }

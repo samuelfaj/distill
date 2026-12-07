@@ -598,7 +598,12 @@ fn resolve_url(base: &str, reference: &str) -> String {
     }
     let base = base_with_path(base);
     let directory = base.rfind('/').map_or("", |at| &base[..=at]);
-    normalize_url(&format!("{directory}{reference}"))
+    // `new URL` keeps the query and fragment of the reference verbatim; only
+    // the path is resolved and normalized.
+    let suffix_at = reference.find(['?', '#']).unwrap_or(reference.len());
+    let (path, suffix) = reference.split_at(suffix_at);
+    let path = normalize_url(&format!("{directory}{path}"));
+    format!("{path}{suffix}")
 }
 
 fn normalize_url(url: &str) -> String {
@@ -610,11 +615,11 @@ fn normalize_url(url: &str) -> String {
         return url.to_owned();
     };
     let prefix = &url[..scheme_end + 3 + authority_end];
-    let path = &after[authority_end..];
+    let path = &after[authority_end + 1..];
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
-            "" | "." => {}
+            "." => {}
             ".." => {
                 parts.pop();
             }
@@ -1756,6 +1761,22 @@ mod tests {
             resolve_url("http://localhost:5173/a/b?x=1#top", ""),
             "http://localhost:5173/a/b?x=1"
         );
+    }
+
+    #[test]
+    fn a_query_or_fragment_is_kept_as_written_and_empty_path_segments_survive() {
+        assert_eq!(
+            resolve_url("http://h/a/", "s?u=http://x"),
+            "http://h/a/s?u=http://x"
+        );
+        assert_eq!(
+            resolve_url("http://h/a/", "s?u=../x"),
+            "http://h/a/s?u=../x"
+        );
+        assert_eq!(resolve_url("http://h/a/", "s#../x"), "http://h/a/s#../x");
+        assert_eq!(resolve_url("http://h/a/", "b//c"), "http://h/a/b//c");
+        assert_eq!(resolve_url("http://h/a/", ".//d"), "http://h/a//d");
+        assert_eq!(resolve_url("http://h/a/", "a/../b?q"), "http://h/a/b?q");
     }
 
     #[test]

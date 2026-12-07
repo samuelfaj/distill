@@ -804,7 +804,8 @@ fn run_viewport(
                 options.timeout_ms,
                 touch,
                 &mut runner.current_width,
-            )? {
+            )? && !shot.is_empty()
+            {
                 page.sleep(Duration::from_millis(options.settle_ms / 2))?;
                 runner.snap(&mut page, options, texts, &shot, Vec::new(), true)?;
             }
@@ -1533,6 +1534,43 @@ mod tests {
             "{}",
             states[1]
         );
+    }
+
+    #[test]
+    fn an_empty_shot_name_takes_no_shot() {
+        let Some(path) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the empty-shot test did not run");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let page = temp.path().join("index.html");
+        fs::write(&page, "<h1>hi</h1>").expect("page");
+        let out = temp.path().join("shots");
+        fs::create_dir_all(&out).expect("out");
+        let launch = LaunchOptions { sound: false };
+        let mut browser = Browser::launch(&path, &launch).expect("launch");
+        let options = Options {
+            out_dir: out,
+            target: file_url(&page),
+            matrix_name: "custom".to_owned(),
+            viewports: parse_viewports("390x844").expect("viewport"),
+            steps: vec![json!({"shot": ""})],
+            init_script: None,
+            init_script_file: None,
+            wait_for: None,
+            resize_test: false,
+            full_page: false,
+            checks: true,
+            sound: false,
+            settle_ms: 600,
+            timeout_ms: 20_000,
+            viewport_timeout_ms: 240_000,
+        };
+        let mut texts = Vec::new();
+        let viewports =
+            run_viewports(&mut browser, &path, &launch, &options, &mut texts).expect("run");
+        let states = viewports[0]["states"].as_array().expect("states");
+        assert_eq!(states.len(), 1, "{states:?}");
     }
 
     #[test]

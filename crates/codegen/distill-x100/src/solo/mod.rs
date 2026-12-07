@@ -484,8 +484,16 @@ fn result_of(text: &str) -> Option<String> {
 }
 
 fn clip(text: &str) -> String {
-    if text.chars().count() > 60 {
-        format!("{}…", text.chars().take(59).collect::<String>())
+    if text.encode_utf16().count() > 60 {
+        let mut units = 0;
+        let cut: String = text
+            .chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= 59
+            })
+            .collect();
+        format!("{cut}…")
     } else {
         text.to_owned()
     }

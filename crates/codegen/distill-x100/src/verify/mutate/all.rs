@@ -24,13 +24,19 @@ pub fn group_rows(rows: &[Row]) -> Vec<Vec<Row>> {
     let mut groups: Vec<Vec<Row>> = Vec::new();
     let mut seen: HashMap<(String, Vec<String>, String), usize> = HashMap::new();
     for row in rows {
-        if cell(row, "kind") == "waived" || cell(row, "command").trim().is_empty() {
+        if cell(row, "kind") == "waived"
+            || cell(row, "command")
+                .trim_matches(super::tokenizer::js_space)
+                .is_empty()
+        {
             continue;
         }
         let mut covers = crate::verify::split_covers(cell(row, "covers"));
         covers.sort();
         let key = (
-            cell(row, "command").trim().to_owned(),
+            cell(row, "command")
+                .trim_matches(super::tokenizer::js_space)
+                .to_owned(),
             covers,
             cell(row, "level").to_owned(),
         );
@@ -577,6 +583,46 @@ mod tests {
             groups,
             vec![vec!["a", "b"], vec!["c"], vec!["d"], vec!["g", "h"]]
         );
+    }
+
+    #[test]
+    fn javascript_trim_decides_an_empty_command_and_the_group_key() {
+        let rows = vec![
+            row(&[
+                ("id", "a"),
+                ("kind", "invariant"),
+                ("command", "node x.mjs"),
+                ("covers", "lib/a.mjs"),
+                ("level", "sampled"),
+            ]),
+            row(&[
+                ("id", "b"),
+                ("kind", "invariant"),
+                ("command", "\u{feff}node x.mjs"),
+                ("covers", "lib/a.mjs"),
+                ("level", "sampled"),
+            ]),
+            row(&[
+                ("id", "c"),
+                ("kind", "invariant"),
+                ("command", "\u{85}"),
+                ("covers", "lib/a.mjs"),
+                ("level", "sampled"),
+            ]),
+            row(&[
+                ("id", "d"),
+                ("kind", "invariant"),
+                ("command", "\u{feff} "),
+                ("covers", "lib/a.mjs"),
+                ("level", "sampled"),
+            ]),
+        ];
+        let grouped = group_rows(&rows);
+        let groups: Vec<Vec<&str>> = grouped
+            .iter()
+            .map(|group| group.iter().map(|row| cell(row, "id")).collect())
+            .collect();
+        assert_eq!(groups, vec![vec!["a", "b"], vec!["c"]]);
     }
 
     fn result(id: &str, killed: usize, survived: usize, timed_out: usize) -> Measured {

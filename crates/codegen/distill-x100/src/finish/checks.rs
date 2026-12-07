@@ -85,8 +85,15 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+/// Cuts text at `max` UTF-16 units, as JavaScript `slice` does.
 fn slice(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= max
+        })
+        .collect()
 }
 
 fn within(parent: &Path, child: &Path) -> bool {
@@ -366,12 +373,15 @@ const MOCKUP_SET_WITHIN: i64 = 20;
 
 fn check_mockup(root: &Path, run: &Value, passes: &[String]) -> Vec<String> {
     let mut errors = Vec::new();
-    let polish = run.get("polishPasses").and_then(whole_number).unwrap_or(0);
-    if !passes.is_empty() || polish > 0 {
+    let polish = run.get("polishPasses");
+    let polished = polish
+        .and_then(Value::as_f64)
+        .is_some_and(|count| count > 0.0);
+    if !passes.is_empty() || polished {
         errors.push(format!(
             "run.json says mode mockup, but this run has polish passes ({}). A mockup has none. A run that was polished is a normal run: take the flag off with `100x run unset mode`, and a judge looks at it",
             if passes.is_empty() {
-                format!("polishPasses {polish}")
+                format!("polishPasses {}", super::report::js_number(polish))
             } else {
                 passes.join(", ")
             }
@@ -1325,4 +1335,30 @@ pub fn refresh_checked(root: &Path, state_dir: &Path) -> Result<(), Fail> {
         fs::write(&file, html)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn text_is_cut_at_forty_eight_utf16_units() {
+        let emoji = "😀";
+        let text = format!("{}{}{}", "a".repeat(47), emoji, "b");
+        assert_eq!(super::slice(&text, 48), "a".repeat(47));
+        assert_eq!(super::slice("abcdefghij", 48), "abcdefghij");
+    }
+
+    #[test]
+    fn a_mockup_with_fractional_polish_passes_names_the_count_as_written() {
+        let root = tempfile::tempdir().expect("root");
+        let run = json!({"mode": "mockup", "polishPasses": 2.5});
+        let errors = super::check_mockup(root.path(), &run, &[]);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("this run has polish passes (polishPasses 2.5)")),
+            "{errors:?}"
+        );
+    }
 }

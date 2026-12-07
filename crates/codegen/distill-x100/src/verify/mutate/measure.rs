@@ -577,7 +577,9 @@ pub fn measure(
 ) -> Result<Measured, Fail> {
     let id = row.get("id").map_or("", String::as_str).to_owned();
     let command = row.get("command").map_or("", String::as_str).to_owned();
-    if row.get("kind").map_or("", String::as_str) == "waived" || command.trim().is_empty() {
+    if row.get("kind").map_or("", String::as_str) == "waived"
+        || command.trim_matches(js_space).is_empty()
+    {
         return Ok(Measured::refused(
             vec![format!(
                 "{id} has no command to run, so there is nothing to measure"
@@ -1257,7 +1259,7 @@ pub fn record(
         };
         let old = target
             .exists()
-            .then(|| fs::read_to_string(&target).unwrap_or_default())
+            .then(|| read_source(&target).unwrap_or_default())
             .map(|text| crate::verify::read_red_run(&text));
         let name = crate::paths::relative(root, &target);
         if old
@@ -1707,6 +1709,16 @@ mod tests {
         let red = fs::read_to_string(root.join("verify/red/a-rule.txt")).expect("red");
         assert!(red.starts_with("# made by 100x verify mutate\n# command: node check.mjs\n"));
         assert!(red.contains("# exit: 1\n"));
+        let mut bytes = fs::read(root.join("verify/red/a-rule.txt")).expect("red");
+        bytes.push(0xff);
+        fs::write(root.join("verify/red/a-rule.txt"), bytes).expect("red");
+        let replaced = record(root, &row, &measured, false, None, Utc::now()).expect("record");
+        assert!(!replaced.kept);
+        assert!(
+            fs::read_to_string(root.join("verify/red/a-rule.txt"))
+                .expect("red")
+                .starts_with("# made by 100x verify mutate\n")
+        );
         let history = fs::read_to_string(root.join("verify/history.tsv")).expect("history");
         assert!(
             history

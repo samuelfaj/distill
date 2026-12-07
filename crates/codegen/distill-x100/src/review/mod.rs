@@ -119,7 +119,7 @@ pub fn run_brief(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let loaded = crate::config::load(&root, &ctx.global)?;
     let config = &loaded.effective;
     let now = chrono::Utc::now();
-    if parsed.flag("print") || parsed.value("out").is_some() {
+    if parsed.flag("print") || parsed.value("out").is_some_and(|out| !out.is_empty()) {
         let text = brief::build_brief(&root, &ctx.global, config, None, now);
         if parsed.flag("print") {
             ctx.print(text);
@@ -652,6 +652,32 @@ round was not a review by the model you chose, and it exits 1. unknown means the
 --setup      Prints that Distill records helpers itself and nothing needs setting up.
 ";
 
+/// `--list` shows 60 UTF-16 units with whitespace runs collapsed, as upstream does.
+fn listed_task(text: &str) -> String {
+    let mut units = 0;
+    let cut: String = text
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 60
+        })
+        .collect();
+    let mut out = String::new();
+    let mut space = false;
+    for c in cut.chars() {
+        if c.is_whitespace() {
+            if !space {
+                out.push(' ');
+                space = true;
+            }
+        } else {
+            out.push(c);
+            space = false;
+        }
+    }
+    out
+}
+
 pub fn run_review_verify(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let parsed = crate::args::parse(
         argv,
@@ -707,17 +733,10 @@ pub fn run_review_verify(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         for helper in &helpers {
             ctx.say(format!(
                 "{}  {:<26} {}  {}",
-                helper.at.as_deref().unwrap_or(""),
-                helper.model.as_deref().unwrap_or(""),
+                helper.at.as_deref().unwrap_or("undefined"),
+                helper.model.as_deref().unwrap_or("null"),
                 helper.id,
-                helper
-                    .task
-                    .chars()
-                    .take(60)
-                    .collect::<String>()
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                listed_task(&helper.task)
             ));
         }
         return Ok(0);
@@ -1024,6 +1043,37 @@ mod tests {
             "expected {} in {out}",
             wanted.display()
         );
+    }
+
+    #[test]
+    fn an_empty_brief_out_is_no_out_flag() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x")).expect("state");
+        fs::write(project.path().join(".100x/project.md"), "# Demo\n").expect("project");
+        let (code, out, err) = run_in(project.path(), global.path(), &["brief", "--out", ""]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(!out.starts_with("brief "), "{out}");
+        assert!(
+            project.path().join(".100x/review/brief.md").exists(),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn review_verify_list_keeps_task_space_and_names_a_missing_model() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x")).expect("state");
+        fs::write(
+            project.path().join(".100x/helpers.jsonl"),
+            "{\"agentId\":\"a1\",\"type\":\"x100-judge\",\"task\":\"  judge   task  \",\"source\":\"distill\"}\n",
+        )
+        .expect("ledger");
+        let (code, out, err) = run_in(project.path(), global.path(), &["review-verify", "--list"]);
+        assert_eq!(code, 0, "{out}{err}");
+        let expected = format!("undefined  {:<26} {}  {}", "null", "a1", " judge task ");
+        assert!(out.contains(&expected), "{out}");
     }
 
     #[test]

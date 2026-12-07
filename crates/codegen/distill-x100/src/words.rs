@@ -54,9 +54,6 @@ fn ends_sentence(line: &str, index: usize) -> bool {
     if !next_ok {
         return false;
     }
-    if line.as_bytes().get(index) != Some(&b'.') {
-        return true;
-    }
     let before = &line[..index];
     let word_start = before
         .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -183,6 +180,14 @@ mod tests {
         assert_eq!(
             after_first_sentence("A kana flashcard trainer. It drills you."),
             "It drills you."
+        );
+    }
+
+    #[test]
+    fn an_initial_before_a_bang_does_not_end_the_sentence() {
+        assert_eq!(
+            first_sentence("This app gives you a real Plan B! It works well."),
+            "This app gives you a real Plan B! It works well."
         );
     }
 

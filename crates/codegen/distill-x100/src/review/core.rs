@@ -604,6 +604,7 @@ pub fn review_call(
     loop_name: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<Value, Fail> {
+    let loop_name = loop_name.filter(|name| !name.is_empty());
     if crate::solo::is_solo(root) {
         return solo_call(root, config, loop_name, now);
     }
@@ -1036,6 +1037,22 @@ mod tests {
         assert!(route.contains("prompt"));
         assert!(route.contains("wakes this thread"));
         assert!(!route.contains("model:"));
+    }
+
+    #[test]
+    fn an_empty_loop_name_is_no_loop() {
+        let boxed = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(boxed.path().join(".100x")).expect("state");
+        fs::write(boxed.path().join(".100x/project.md"), "# Demo\n").expect("project");
+        let config = json!({
+            "review": { "enabled": true, "timeoutMinutes": 90, "rounds": 1 },
+            "builder": { "model": null },
+            "helper": { "only": null },
+            "subagents": { "models": {} },
+        });
+        let call = review_call(boxed.path(), &config, Some(""), Utc::now()).expect("call");
+        assert!(call.get("loop").is_none());
+        assert_eq!(call["via"], "harness");
     }
 
     #[test]

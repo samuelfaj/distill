@@ -59,7 +59,7 @@ pub fn review_env(
             "No backup judge is set. Set one with `100x config role fallback --model <id> --global`.",
         ));
     }
-    let info = match loop_name {
+    let info = match loop_name.filter(|name| !name.is_empty()) {
         Some(name) => Some(review::check_loop_name(root, name)?),
         None => None,
     };
@@ -412,6 +412,16 @@ mod tests {
             let error = review_env(temp.path(), &config, true, None).expect_err("no backup");
             assert!(error.message.contains("No backup judge is set"));
         }
+    }
+
+    #[test]
+    fn an_empty_loop_name_is_no_loop_for_the_environment() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config = json!({"review": {"model": "m"}, "helper": {"only": null}});
+        assert_eq!(
+            review_env(temp.path(), &config, false, Some("")).expect("empty loop"),
+            review_env(temp.path(), &config, false, None).expect("no loop")
+        );
     }
 
     #[cfg(unix)]

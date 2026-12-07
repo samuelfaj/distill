@@ -420,4 +420,19 @@ mod tests {
         assert_eq!(env["X100_EFFORT"], "max");
         assert_eq!(env["X100_OPT_CONTEXTWINDOW"], "300k");
     }
+
+    #[test]
+    fn a_fallback_with_no_backup_judge_is_refused_even_under_a_lock() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        for config in [
+            json!({"review": {"model": "m", "fallbackModel": null}, "helper": {"only": null}}),
+            json!({
+                "review": {"model": "m", "fallbackModel": null},
+                "helper": {"only": "muse-wonder-1.0 reasoning_effort=max"}
+            }),
+        ] {
+            let error = review_env(temp.path(), &config, true, None).expect_err("no backup");
+            assert!(error.message.contains("No backup judge is set"));
+        }
+    }
 }

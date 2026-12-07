@@ -282,7 +282,7 @@ fn file_url(path: &Path) -> String {
 }
 
 /// The steps to reach extra states: an inline JSON array or a file that holds one.
-pub fn parse_steps(value: Option<&str>) -> Result<Vec<Value>, Fail> {
+pub fn parse_steps(value: Option<&str>, cwd: &Path) -> Result<Vec<Value>, Fail> {
     let Some(value) = value.filter(|value| !value.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -290,12 +290,13 @@ pub fn parse_steps(value: Option<&str>) -> Result<Vec<Value>, Fail> {
     let text = if inline {
         value.to_owned()
     } else {
-        if !Path::new(value).exists() {
+        let file = resolve_path(cwd, Path::new(value));
+        if !file.exists() {
             return Err(Fail::new(format!(
                 "Steps file {value} does not exist. Pass a JSON file or an inline JSON array."
             )));
         }
-        fs::read_to_string(value)?
+        fs::read_to_string(file)?
     };
     let steps: Value = serde_json::from_str(&text)
         .map_err(|error| Fail::new(format!("Steps are not valid JSON. {error}")))?;
@@ -1208,7 +1209,7 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         Some(list) => parse_viewports(list)?,
         None => viewports_for(&matrix_name)?,
     };
-    let steps = parse_steps(parsed.value("steps"))?;
+    let steps = parse_steps(parsed.value("steps"), &ctx.cwd)?;
     let init_script = match parsed.value("init-script") {
         Some(file) => Some(fs::read_to_string(ctx.cwd.join(file))?),
         None => None,
@@ -1500,20 +1501,37 @@ mod tests {
 
     #[test]
     fn steps_are_an_inline_json_array_or_a_file_that_holds_one() {
-        let steps = parse_steps(Some(r#"[{"click":"text=Start"},{"wait":500}]"#)).expect("inline");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let steps = parse_steps(
+            Some(r#"[{"click":"text=Start"},{"wait":500}]"#),
+            temp.path(),
+        )
+        .expect("inline");
         assert_eq!(steps.len(), 2);
         assert_eq!(steps[0]["click"], json!("text=Start"));
 
-        let temp = tempfile::tempdir().expect("tempdir");
         let file = temp.path().join("steps.json");
         fs::write(&file, r#"[{"shot":"playing"}]"#).expect("write");
-        let steps = parse_steps(Some(file.to_str().expect("path"))).expect("file");
+        let steps = parse_steps(Some(file.to_str().expect("path")), temp.path()).expect("file");
         assert_eq!(steps[0]["shot"], json!("playing"));
 
-        assert!(parse_steps(Some(r#"{"click":1}"#)).is_err());
-        assert!(parse_steps(Some(r#"not json"#)).is_err());
-        assert!(parse_steps(Some("missing.json")).is_err());
-        assert!(parse_steps(Some("")).expect("empty").is_empty());
+        assert!(parse_steps(Some(r#"{"click":1}"#), temp.path()).is_err());
+        assert!(parse_steps(Some(r#"not json"#), temp.path()).is_err());
+        assert!(parse_steps(Some("missing.json"), temp.path()).is_err());
+        assert!(
+            parse_steps(Some(""), temp.path())
+                .expect("empty")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_relative_steps_file_is_read_from_the_command_cwd() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(temp.path().join("steps.json"), r#"[{"shot":"playing"}]"#).expect("write");
+        let steps =
+            parse_steps(Some("steps.json"), temp.path()).expect("steps from the command cwd");
+        assert_eq!(steps[0]["shot"], json!("playing"));
     }
 
     #[test]

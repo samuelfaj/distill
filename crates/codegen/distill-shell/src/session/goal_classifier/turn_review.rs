@@ -248,6 +248,9 @@ pub(crate) enum NextStep {
     Finish {
         status: TurnStatus,
         gaps: Option<String>,
+        /// Whether the finish came from a review that read the patch, so the
+        /// Judge line names those reviewers.
+        reviewed: bool,
     },
 }
 
@@ -305,8 +308,14 @@ impl TurnReviewState {
     }
 
     /// Ends the turn UNVERIFIED with the gaps that keep it from verifying.
+    /// A review that ran earlier in the turn keeps its gaps, but its verdict
+    /// is not this finish's, so no Judge line is printed.
     pub(crate) fn finish_with_gaps(&mut self, reason: &str, gaps: String) -> NextStep {
-        self.finish(TurnStatus::Unverified(reason.to_owned()), Some(gaps))
+        let gaps = match self.last_gaps.as_deref().filter(|prior| !prior.is_empty()) {
+            Some(prior) if !gaps.contains(prior) => format!("{gaps}\n\n{prior}"),
+            _ => gaps,
+        };
+        self.finish_with(TurnStatus::Unverified(reason.to_owned()), Some(gaps), false)
     }
 
     /// The next continuation of `prompt_id` the 100x run driver may give, or
@@ -384,8 +393,22 @@ impl TurnReviewState {
     }
 
     fn finish(&mut self, status: TurnStatus, gaps: Option<String>) -> NextStep {
+        let reviewed = self.judged_reviews > 0;
+        self.finish_with(status, gaps, reviewed)
+    }
+
+    fn finish_with(
+        &mut self,
+        status: TurnStatus,
+        gaps: Option<String>,
+        reviewed: bool,
+    ) -> NextStep {
         self.status = Some(status.clone());
-        NextStep::Finish { status, gaps }
+        NextStep::Finish {
+            status,
+            gaps,
+            reviewed,
+        }
     }
 
     /// Ends the turn without a review, e.g. outside a repository.

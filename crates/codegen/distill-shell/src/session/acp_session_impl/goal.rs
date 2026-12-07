@@ -3169,13 +3169,14 @@ impl SessionActor {
                     &crate::session::goal_classifier::neutralize_reminder_tags(gaps),
                 ))
             }
-            NextStep::Finish { status, gaps } => {
+            NextStep::Finish {
+                status,
+                gaps,
+                reviewed,
+            } => {
                 let extra = if x100 {
-                    let (reviewed, reviewers) = {
-                        let ledger = self.jev_ledger.borrow();
-                        let state = &ledger.ultracode_review;
-                        (state.judged_reviews() > 0, state.reviewer_models().to_vec())
-                    };
+                    let reviewers =
+                        self.jev_ledger.borrow().ultracode_review.reviewer_models().to_vec();
                     self.x100_status_lines(&root, &changed_files, reviewed, &reviewers)
                         .await
                 } else {

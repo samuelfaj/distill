@@ -293,7 +293,7 @@ fn date_of(record: &Map<String, Value>, key: &str) -> DateTime<Utc> {
 /// Sets the clock and returns its status.
 pub fn set_clock(root: &Path, text: &str, now: DateTime<Utc>, fill: bool) -> Result<Value, Fail> {
     let deadline = parse_deadline(text, now)?;
-    if deadline - now < chrono::Duration::minutes(1) {
+    if deadline.timestamp_millis() - now.timestamp_millis() < 60_000 {
         return Err(Fail::new("The deadline is less than a minute away."));
     }
     let mut record = Map::new();
@@ -707,6 +707,16 @@ mod tests {
 
     fn project(root: &Path) {
         std::fs::create_dir_all(root.join(".100x")).expect("project");
+    }
+
+    #[test]
+    fn one_minute_from_now_is_a_deadline() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        project(root);
+        let now = at(13, 0) + chrono::Duration::microseconds(500);
+        let status = set_clock(root, "+1m", now, false).expect("+1m is a minute away");
+        assert_eq!(status["state"], json!("running"));
     }
 
     #[test]

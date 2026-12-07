@@ -200,7 +200,7 @@ fn ask_item(ask: &Value) -> String {
 
 fn without_evidence(ask: &Value) -> String {
     let text = ask.get("text").and_then(Value::as_str).unwrap_or("");
-    let trimmed = match text.rfind("(evidence:") {
+    let trimmed = match text.find("(evidence:") {
         Some(at) if text.trim_end().ends_with(')') => text[..at].trim_end(),
         _ => text,
     };
@@ -544,4 +544,21 @@ pub fn render(model: &ReportModel, gallery: &str, hero: Option<&str>, hero_gone:
         esc(&title),
         copy_script = COPY_SCRIPT
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_evidence_is_cut_from_the_first_mention() {
+        let ask = json!({
+            "text": "A (evidence: a) and B (evidence: b)",
+            "status": "done"
+        });
+        let html = without_evidence(&ask);
+        assert!(html.contains("<span>A</span>"), "{html}");
+        assert!(!html.contains("and B"), "{html}");
+    }
 }

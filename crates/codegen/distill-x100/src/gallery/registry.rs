@@ -139,7 +139,7 @@ const TEXT_FIELDS: [&str; 8] = [
     "finishedAt",
 ];
 
-fn parse_ms(text: &str) -> Option<i64> {
+pub(super) fn parse_ms(text: &str) -> Option<i64> {
     if let Ok(at) = DateTime::parse_from_rfc3339(text) {
         return Some(at.timestamp_millis());
     }

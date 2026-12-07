@@ -8,6 +8,8 @@ use serde_json::Value;
 use crate::project::must_not_break::must_not_break_outcome;
 use crate::runlog::runfile::modern;
 
+use super::registry::parse_ms;
+
 fn verdict_rank(verdict: Option<&str>) -> i32 {
     match verdict {
         Some("ship") => 0,
@@ -76,12 +78,6 @@ pub fn facts_of(entry: &Value) -> Facts {
         reviewed,
         polish: integer(entry.get("polishPasses")).unwrap_or(0),
     }
-}
-
-fn parse_ms(text: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|at| at.timestamp_millis())
 }
 
 fn cmp_i64(a: i64, b: i64) -> Ordering {
@@ -229,6 +225,20 @@ mod tests {
             entry("new", json!({})),
         ];
         assert_eq!(order(&entries), ["polished", "new", "old", "unreviewed"]);
+    }
+
+    #[test]
+    fn the_newest_run_wins_for_every_date_the_registry_accepts() {
+        let dates = [
+            entry("older-day", json!({ "finishedAt": "2026-11-15" })),
+            entry("newer-day", json!({ "finishedAt": "2026-11-16" })),
+        ];
+        assert_eq!(order(&dates), ["newer-day", "older-day"]);
+        let times = [
+            entry("early", json!({ "finishedAt": "2026-11-15T03:00" })),
+            entry("late", json!({ "finishedAt": "2026-11-15T05:00" })),
+        ];
+        assert_eq!(order(&times), ["late", "early"]);
     }
 
     #[test]

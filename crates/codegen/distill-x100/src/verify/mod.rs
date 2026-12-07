@@ -1023,6 +1023,14 @@ fn run_command_with_cap(
             let _ = reader.join();
         }
     }
+    // A reader can set the flag just after the loop's last look and still
+    // finish, so the pipes are checked again before the result is built.
+    if overflow
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    {
+        overflowed = true;
+    }
     drop(guard);
     let mut bytes = shared.lock().map(|bytes| bytes.clone()).unwrap_or_default();
     if let Some(errors) = &errors
@@ -1031,7 +1039,11 @@ fn run_command_with_cap(
         bytes.extend_from_slice(&tail);
     }
     Ok(Ran {
-        status: status.and_then(|status| status.code()),
+        status: if overflowed {
+            None
+        } else {
+            status.and_then(|status| status.code())
+        },
         timed_out,
         output: String::from_utf8_lossy(&bytes).into_owned(),
         seconds: started.elapsed().as_secs_f64(),
@@ -2499,6 +2511,23 @@ mod tests {
         assert_eq!(ran.status, None, "an overflowed run has no exit status");
         assert!(!ran.timed_out, "an overflow is not a timeout");
         assert!(ran.seconds < 5.0, "the run took {} s", ran.seconds);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_just_past_the_cap_is_an_overflow_even_when_the_child_exits_first() {
+        for _ in 0..300 {
+            let ran = run_command_with_cap(
+                &std::env::temp_dir(),
+                "head -c 2048 /dev/zero",
+                Duration::from_secs(5),
+                Capture::Split,
+                1024,
+            )
+            .expect("runs");
+            assert_eq!(ran.status, None, "an overflowed run has no exit status");
+            assert!(ran.output.len() <= 1024, "kept {} bytes", ran.output.len());
+        }
     }
 
     #[cfg(unix)]

@@ -576,6 +576,14 @@ pub fn nominalization(noun: &str) -> Option<&'static str> {
         .map(|(_, verb)| *verb)
 }
 
+pub fn nominalization_pattern() -> String {
+    let keys: Vec<&str> = NOMINALIZATIONS.iter().map(|(key, _)| *key).collect();
+    format!(
+        r"(?-u:\b)(?:make|makes|made|making|take|takes|took|taking|give|gives|gave|giving|perform|performs|performed|performing|conduct|conducts|conducted|conducting|carry out|carries out|carried out|carrying out|undertake|undertakes|undertook|provide|provides|provided|providing|offer|offers|offered|offering|reach|reaches|reached|reaching|come to|comes to|came to|have|has|had|having)\s+(?:a|an|the)\s+(?:(?-u:\w)+\s+)?({})(?-u:\b)",
+        keys.join("|")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::find_vocab;
@@ -598,12 +606,4 @@ mod tests {
         let care = find_vocab("They foster care for children.", "docs");
         assert!(!care.iter().any(|f| f.word == "foster"));
     }
-}
-
-pub fn nominalization_pattern() -> String {
-    let keys: Vec<&str> = NOMINALIZATIONS.iter().map(|(key, _)| *key).collect();
-    format!(
-        r"(?-u:\b)(?:make|makes|made|making|take|takes|took|taking|give|gives|gave|giving|perform|performs|performed|performing|conduct|conducts|conducted|conducting|carry out|carries out|carried out|carrying out|undertake|undertakes|undertook|provide|provides|provided|providing|offer|offers|offered|offering|reach|reaches|reached|reaching|come to|comes to|came to|have|has|had|having)\s+(?:a|an|the)\s+(?:(?-u:\w)+\s+)?({})(?-u:\b)",
-        keys.join("|")
-    )
 }

@@ -1568,7 +1568,7 @@ fn heading_echo(ctx: &RuleCtx<'_>) -> Vec<Hit> {
             .text
             .to_lowercase()
             .chars()
-            .filter_map(|c| (c.is_alphanumeric() || c == ' ').then_some(c))
+            .filter(|c| c.is_alphanumeric() || *c == ' ')
             .collect::<String>()
             .split_whitespace()
             .map(str::to_owned)

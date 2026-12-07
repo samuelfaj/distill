@@ -363,7 +363,7 @@ fn tail(text: &str, copy: &Path, root: &Path) -> String {
 }
 
 fn left_out(root: &Path) -> String {
-    let Some(listed) = crate::git::git(
+    let Some(listed) = crate::git::git_raw(
         root,
         &[
             "ls-files",
@@ -426,7 +426,7 @@ fn make_temp(prefix: &str) -> std::io::Result<PathBuf> {
 
 fn copy_project(root: &Path, dest: &Path) -> Result<(), Fail> {
     let mut files: Vec<String> = Vec::new();
-    match crate::git::git(
+    match crate::git::git_raw(
         root,
         &[
             "ls-files",

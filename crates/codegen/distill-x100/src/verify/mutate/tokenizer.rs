@@ -950,21 +950,29 @@ pub fn say(site: &Site) -> String {
 }
 
 pub(super) fn js_number(value: f64) -> String {
-    if !value.is_finite() {
+    if value.is_nan() {
         return "NaN".to_owned();
     }
-    if value.fract() == 0.0 && value.abs() < 1e21 {
-        return format!("{value:.0}");
-    }
-    let mut text = format!("{value}");
-    if let Some(index) = text.find('e') {
-        // JS writes 1e+21 with a plus sign; Rust writes 1e21.
-        let (head, tail) = text.split_at(index + 1);
-        if !tail.starts_with(['+', '-']) {
-            text = format!("{head}+{tail}");
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-Infinity"
+        } else {
+            "Infinity"
         }
+        .to_owned();
     }
-    text
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let abs = value.abs();
+    if !(1e-6..1e21).contains(&abs) {
+        let text = format!("{value:e}");
+        return match text.split_once('e') {
+            Some((head, tail)) if !tail.starts_with(['+', '-']) => format!("{head}e+{tail}"),
+            _ => text,
+        };
+    }
+    format!("{value}")
 }
 
 fn mulberry32(seed: u32) -> impl FnMut() -> f64 {
@@ -1038,6 +1046,20 @@ mod tests {
             .into_iter()
             .map(|site| (site.op.to_owned(), site.from, site.to, site.line, site.col))
             .collect()
+    }
+
+    #[test]
+    fn a_big_integer_literal_is_written_as_javascript_writes_it() {
+        assert_eq!(
+            site_fields("const n = 123456789012345678901;\n"),
+            vec![site(
+                "number",
+                "123456789012345678901",
+                "123456789012345680000",
+                1,
+                11
+            )]
+        );
     }
 
     #[test]

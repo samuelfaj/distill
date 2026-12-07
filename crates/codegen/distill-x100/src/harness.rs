@@ -523,7 +523,8 @@ fn shim_dir_in(global: &Path) -> Option<PathBuf> {
     }
     // A folder whose name holds the PATH separator would add a relative entry
     // to PATH, which a later `cd` would let shadow `100x`.
-    std::env::join_paths([&dir]).ok().map(|_| dir)
+    let mut parts = std::env::split_paths(dir.as_os_str());
+    (parts.next().as_deref() == Some(dir.as_path()) && parts.next().is_none()).then_some(dir)
 }
 
 /// One finished subagent, as the harness saw it.

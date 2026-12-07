@@ -1,0 +1,47 @@
+A padded text, its plain rewrite, and a check that its facts held.
+
+BEFORE   slop 28.3 per 1,000 words, severe
+  | # Rate limits
+  | 
+  | It's worth noting that our platform seamlessly leverages a robust rate limiting mechanism to ensure a smooth experience for all users. Each API key can make up to 100 requests per minute. Limits apply per key, not per workspace. In the event that you exceed this limit, the server will respond with a `429` status code, and you should not retry for at least 90 seconds. Keys that keep retrying are blocked for 15 minutes. This is a testament to our unwavering commitment to reliability.
+
+AFTER    slop 0 per 1,000 words, clean
+  | # Rate limits
+  | 
+  | Each API key can make 100 requests per minute. The limit applies per key, not per workspace. If you go over the limit, the server returns a `429` status code. Do not retry for at least 90 seconds. A key that keeps retrying is blocked for 15 minutes.
+
+$ 100x text check padded.demo plain.demo --profile docs
+padded.demo → plain.demo  [docs · standard · prose]
+  PASS: 0 errors, 0 warnings
+  slop 28.3 → 0 (severe → clean)   clarity 5 → 1.7 (clear → clear)
+  words 87 → 50 (-43%)   burstiness 0.51 → 0.19
+  prose sentences 6 → 5: 2 kept, 1 reworded, 1 split, 2 cut
+  tells removed: stock-vocabulary 5 → 0, staged-runup 1 → 0
+  facts kept: code 1 of 1, numbers 3 of 3
+  slop: stock phrases and padding per 1,000 words (clean to 3, light to 8, heavy to 18, severe above)
+  clarity: hard-to-read patterns per 1,000 words (clear to 15, fair to 35, dense above)
+  burstiness: how much sentence length varies. Under 0.3 is even, and it is judged from 10 sentences
+  see each changed sentence: 100x text diff padded.demo plain.demo
+
+SABOTAGED  the same rewrite with one number changed and one "not" dropped
+  | # Rate limits
+  | 
+  | Each API key can make 1000 requests per minute. The limit applies per key, not per workspace. If you go over the limit, the server returns a `429` status code. Retry after at least 90 seconds. A key that keeps retrying is blocked for 15 minutes.
+
+$ 100x text check padded.demo sabotaged.demo --profile docs
+padded.demo → sabotaged.demo  [docs · standard · prose]
+  FAIL: 2 errors, 1 warning
+  slop 28.3 → 0 (severe → clean)   clarity 5 → 1.7 (clear → clear)
+  words 87 → 48 (-45%)   burstiness 0.51 → 0.25
+  prose sentences 6 → 5: 2 kept, 1 reworded, 1 split, 2 cut
+  tells removed: stock-vocabulary 5 → 0, staged-runup 1 → 0
+  facts kept: code 1 of 1, numbers 2 of 3
+  ERROR number-missing: numbers lost or changed: "100"
+  ERROR number-added: numbers added that the original does not have: "1000"
+  WARN  negation-dropped: a negation may be lost or flipped. The original negates: "retry"
+  slop: stock phrases and padding per 1,000 words (clean to 3, light to 8, heavy to 18, severe above)
+  clarity: hard-to-read patterns per 1,000 words (clear to 15, fair to 35, dense above)
+  burstiness: how much sentence length varies. Under 0.3 is even, and it is judged from 10 sentences
+  see each changed sentence: 100x text diff padded.demo sabotaged.demo
+
+check reads numbers, names, code, links, negations, hedges and conditions. It cannot judge tone or meaning, so a person still reads the result.

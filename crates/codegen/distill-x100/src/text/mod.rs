@@ -5,12 +5,16 @@ mod align;
 mod changes;
 mod check;
 mod claims;
+mod demo;
 mod diff;
 mod facts;
+mod info;
+mod ledger;
 mod lint;
 mod markdown;
 mod model;
 mod moved;
+mod plan;
 mod profiles;
 mod report;
 mod rules;
@@ -20,9 +24,13 @@ mod strength;
 mod text;
 mod vocab;
 mod voice;
+mod voice_sheet;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 use crate::{CmdResult, Ctx, Fail, args};
 
@@ -136,6 +144,14 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         "begin" => run_begin(ctx, rest),
         "finish" => run_finish(ctx, rest),
         "restore" => run_restore(ctx, rest),
+        "claims" => ledger::run_claims(ctx, rest),
+        "diff" => ledger::run_diff(ctx, rest),
+        "voice" => voice_sheet::run_voice(ctx, rest),
+        "plan" => plan::run_plan(ctx, rest),
+        "words" => info::run_words(ctx, rest),
+        "rules" => info::run_rules(ctx, rest),
+        "profiles" => info::run_profiles(ctx, rest),
+        "demo" => demo::run_demo(ctx, rest),
         "--help" | "-h" | "help" => {
             ctx.say(USAGE);
             Ok(0)
@@ -413,22 +429,22 @@ const PROFILE_NAMES: &[&str] = &["ui", "docs", "article", "message", "marketing"
 const FORMATS: &[&str] = &["auto", "prose", "lines", "json", "kv", "csv", "xml"];
 
 #[derive(Default)]
-struct ParsedArgs {
+pub(crate) struct ParsedArgs {
     positionals: Vec<String>,
     flags: HashMap<String, Option<String>>,
 }
 
 impl ParsedArgs {
-    fn value(&self, name: &str) -> Option<&str> {
+    pub(crate) fn value(&self, name: &str) -> Option<&str> {
         self.flags.get(name).and_then(|value| value.as_deref())
     }
 
-    fn flag(&self, name: &str) -> bool {
+    pub(crate) fn flag(&self, name: &str) -> bool {
         self.flags.contains_key(name)
     }
 }
 
-fn parse_command(
+pub(crate) fn parse_command(
     command: &str,
     argv: &[String],
     options: &[(&'static str, bool)],
@@ -484,7 +500,72 @@ fn parse_command(
     Ok(parsed)
 }
 
-fn number_option(
+pub(crate) fn check_stdin_twice(command: &str, positionals: &[String]) -> Result<(), Fail> {
+    if positionals.iter().filter(|path| *path == "-").count() > 1 {
+        return Err(Fail::code(
+            2,
+            format!(
+                "{command} cannot read stdin twice. Save one of the texts to a file and give \"-\" for the other"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn no_arguments(command: &str, positionals: &[String]) -> Result<(), Fail> {
+    match positionals.first() {
+        Some(first) => Err(Fail::code(
+            2,
+            format!("{command} takes no arguments, but got \"{first}\""),
+        )),
+        None => Ok(()),
+    }
+}
+
+const PRINTED_COMMANDS: &str = "lint|voice|plan|audit|check|claims|diff|begin|finish|restore|strings|apply|words|rules|profiles|demo|<command>";
+
+/// The names the upstream 100x wrapper respells in the tool's output.
+pub(crate) fn in_our_words(text: &str) -> String {
+    static ABOUT: OnceLock<Regex> = OnceLock::new();
+    static HELP: OnceLock<Regex> = OnceLock::new();
+    static SCRIPT: OnceLock<Regex> = OnceLock::new();
+    static PREFIX: OnceLock<Regex> = OnceLock::new();
+    static PROGRAM: OnceLock<Regex> = OnceLock::new();
+    let about = ABOUT.get_or_init(|| {
+        Regex::new(&format!(
+            r"(^|[^\w./-])unslop ((?:{PRINTED_COMMANDS}))([^\w-]|$)"
+        ))
+        .unwrap()
+    });
+    let text = about
+        .replace_all(text, |caps: &regex::Captures<'_>| {
+            format!("{}100x text {}{}", &caps[1], &caps[2], &caps[3])
+        })
+        .into_owned();
+    let help = HELP.get_or_init(|| Regex::new(r"(^|[^\w./-])unslop( --help)([^\w-]|$)").unwrap());
+    let text = help
+        .replace_all(&text, |caps: &regex::Captures<'_>| {
+            format!("{}100x text{}{}", &caps[1], &caps[2], &caps[3])
+        })
+        .into_owned();
+    let script = SCRIPT.get_or_init(|| {
+        Regex::new(&format!(
+            r#"node (?:'[^'\n]*[\\/]unslop\.mjs'|"[^"\n]*[\\/]unslop\.mjs"|\S*[\\/]unslop\.mjs) ((?:{PRINTED_COMMANDS}))([^\w-]|$)"#
+        ))
+        .unwrap()
+    });
+    let text = script
+        .replace_all(&text, |caps: &regex::Captures<'_>| {
+            format!("100x text {}{}", &caps[1], &caps[2])
+        })
+        .into_owned();
+    let prefix = PREFIX.get_or_init(|| Regex::new(r"(?m)^unslop(: )").unwrap());
+    let text = prefix.replace_all(&text, "100x text$1").into_owned();
+    let program = PROGRAM.get_or_init(|| Regex::new(r"^unslop( [a-z])").unwrap());
+    program.replace(&text, "100x text$1").into_owned()
+}
+
+pub(crate) fn number_option(
     value: Option<&str>,
     name: &str,
     fallback: Option<f64>,
@@ -527,7 +608,7 @@ fn common_options(parsed: &ParsedArgs) -> Result<SnapshotOptions, Fail> {
     })
 }
 
-fn read_source_in(base: &Path, path: &str) -> Result<String, Fail> {
+pub(crate) fn read_source_in(base: &Path, path: &str) -> Result<String, Fail> {
     if path == "-" {
         return read_source(path);
     }
@@ -538,7 +619,7 @@ fn read_pair(base: &Path, before: &str, after: &str) -> Result<(String, String),
     Ok((read_source_in(base, before)?, read_source_in(base, after)?))
 }
 
-fn structured_failure(command: &str, paths: &[String]) -> Option<Fail> {
+pub(crate) fn structured_failure(command: &str, paths: &[String]) -> Option<Fail> {
     for path in paths {
         if path != "-"
             && let Some(extension) = structured_extension(path)
@@ -783,7 +864,12 @@ fn exit_for(reports: &[model::Report], fail_above: Option<f64>) -> i32 {
     }
 }
 
-fn pick(value: Option<&str>, allowed: &[&str], fallback: &str, name: &str) -> Result<String, Fail> {
+pub(crate) fn pick(
+    value: Option<&str>,
+    allowed: &[&str],
+    fallback: &str,
+    name: &str,
+) -> Result<String, Fail> {
     let value = value.unwrap_or(fallback);
     if !allowed.contains(&value) {
         return Err(Fail::code(
@@ -901,5 +987,30 @@ fn read_source(path: &str) -> Result<String, Fail> {
         Ok(source)
     } else {
         std::fs::read_to_string(path).map_err(Fail::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_our_words;
+
+    #[test]
+    fn prints_the_100x_name_where_upstream_names_itself() {
+        assert_eq!(
+            in_our_words("Run unslop lint README.md, then unslop --help."),
+            "Run 100x text lint README.md, then 100x text --help."
+        );
+        assert_eq!(
+            in_our_words("Run `node scripts/unslop.mjs words` for the tables."),
+            "Run `100x text words` for the tables."
+        );
+        assert_eq!(
+            in_our_words("unslop: no such file"),
+            "100x text: no such file"
+        );
+        assert_eq!(
+            in_our_words("A file named unslop.txt and a made-up unslopthing stay."),
+            "A file named unslop.txt and a made-up unslopthing stay."
+        );
     }
 }

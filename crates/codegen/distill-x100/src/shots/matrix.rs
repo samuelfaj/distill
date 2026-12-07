@@ -1339,7 +1339,7 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     };
     let init_script_file = parsed.value("init-script").map(|file| {
         let base = root.clone().unwrap_or_else(|| ctx.cwd.clone());
-        paths::relative(&base, &ctx.cwd.join(file))
+        paths::relative_lexical(&base, &ctx.cwd.join(file))
     });
     let wait_for = parsed.value("wait").map(str::to_owned);
     let options = Options {

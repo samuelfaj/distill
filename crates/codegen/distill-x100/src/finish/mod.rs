@@ -301,7 +301,7 @@ pub fn run_report(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         report::html_for(&root, &ctx.global, &run),
     )?;
     if parsed.flag("print") {
-        ctx.print(text);
+        ctx.say(text);
     } else {
         ctx.say(format!(
             "wrote {} and {}",

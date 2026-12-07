@@ -1188,9 +1188,9 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
         "finishedAt".to_owned(),
         Value::String(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
     );
-    entry.insert(
-        "matrix".to_owned(),
-        matrix.map_or(Value::Null, |matrix| {
+    if let Some(matrix) = matrix {
+        entry.insert(
+            "matrix".to_owned(),
             json!({
                 "label": matrix.get("label").cloned().unwrap_or(Value::Null),
                 "matrix": matrix.get("matrix").cloned().unwrap_or(Value::Null),
@@ -1198,9 +1198,9 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
                 "viewports": matrix.get("viewports").cloned().unwrap_or(Value::Null),
                 "states": matrix.get("states").cloned().unwrap_or(Value::Null),
                 "examined": matrix.get("examined").cloned().unwrap_or(Value::Null),
-            })
-        }),
-    );
+            }),
+        );
+    }
     entry.insert(
         "asks".to_owned(),
         json!({

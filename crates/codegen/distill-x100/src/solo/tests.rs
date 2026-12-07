@@ -336,6 +336,7 @@ fn a_proof_is_a_command_a_file_or_a_commit_but_not_a_bare_number() {
         "e.g. it worked",
         "a/b testing showed it",
         "`ok`",
+        "`éa`",
     ] {
         assert!(!solo_proof(proof), "{proof}");
     }
@@ -347,6 +348,7 @@ fn a_proof_is_a_command_a_file_or_a_commit_but_not_a_bare_number() {
         "README.md",
         "`ls -la`",
         "`make`",
+        "`42` then ran npm test`",
         ".100x/review/findings.md",
     ] {
         assert!(solo_proof(proof), "{proof}");

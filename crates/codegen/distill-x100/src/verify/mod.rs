@@ -77,7 +77,7 @@ pub(crate) static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
 static FAIL_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])FAIL\s+\S").unwrap());
 static BOUNDED_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])BOUNDED\b").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])BOUNDED(?-u:\b)").unwrap());
 static WAIVED_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[^a-z0-9]+").unwrap());
 static TRAILING_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d+$").unwrap());
 
@@ -1991,6 +1991,11 @@ mod tests {
             fs::create_dir_all(parent).expect("parent");
         }
         fs::write(path, text).expect("write");
+    }
+
+    #[test]
+    fn a_bounded_marker_before_a_non_ascii_letter_counts() {
+        assert!(BOUNDED_LINE.is_match("\u{2028}BOUNDED\u{e9}"));
     }
 
     #[test]

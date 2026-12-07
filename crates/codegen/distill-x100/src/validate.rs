@@ -58,8 +58,8 @@ impl Finding {
     fn to_value(&self) -> Value {
         json!({
             "level": self.level,
-            "file": self.file,
             "rule": self.rule,
+            "file": self.file,
             "message": self.message,
         })
     }
@@ -2085,5 +2085,14 @@ mod tests {
         let box_ = tempfile::tempdir().expect("tempdir");
         let root = repository(&box_, Some(&text), None, &[]);
         assert!(rules(&root).contains(&"description-length".to_owned()));
+    }
+
+    #[test]
+    fn a_finding_is_written_level_rule_file_message() {
+        let finding = Finding::error("SKILL.md", "line-budget", "too long");
+        assert_eq!(
+            serde_json::to_string(&finding.to_value()).expect("json"),
+            r#"{"level":"error","rule":"line-budget","file":"SKILL.md","message":"too long"}"#
+        );
     }
 }

@@ -95,19 +95,25 @@ fn pairs_selection(params: &[Value]) -> Selection {
 }
 
 fn window_size(window: &str) -> Option<f64> {
-    let (number, scale) = if let Some(number) = window
-        .strip_suffix('k')
-        .or_else(|| window.strip_suffix('K'))
-    {
+    let (number, scale) = if let Some(number) = window.strip_suffix('k') {
         (number, 1e3)
-    } else if let Some(number) = window
-        .strip_suffix('m')
-        .or_else(|| window.strip_suffix('M'))
-    {
+    } else if let Some(number) = window.strip_suffix('m') {
         (number, 1e6)
     } else {
         (window, 1.0)
     };
+    let (whole, fraction) = match number.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (number, None),
+    };
+    if whole.is_empty()
+        || !whole.chars().all(|digit| digit.is_ascii_digit())
+        || fraction.is_some_and(|fraction| {
+            fraction.is_empty() || !fraction.chars().all(|digit| digit.is_ascii_digit())
+        })
+    {
+        return None;
+    }
     number.parse::<f64>().ok().map(|size| size * scale)
 }
 
@@ -258,6 +264,21 @@ mod tests {
             "runId": "r1",
             "agentId": "a1"
         })
+    }
+
+    #[test]
+    fn only_a_plain_number_with_an_optional_lowercase_scale_is_a_window() {
+        for (text, size) in [
+            ("1m", Some(1e6)),
+            ("300k", Some(3e5)),
+            ("1.5m", Some(1.5e6)),
+            ("999", Some(999.0)),
+        ] {
+            assert_eq!(window_size(text), size, "{text}");
+        }
+        for text in ["nan", "1e5", "-1", ".5", "1.", "1M", "1K", " 1m", "1_0"] {
+            assert_eq!(window_size(text), None, "{text}");
+        }
     }
 
     #[test]

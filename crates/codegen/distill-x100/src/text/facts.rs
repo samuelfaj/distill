@@ -252,7 +252,7 @@ fn number_matches(text: &str) -> Vec<(usize, usize)> {
 pub fn numbers_of(text: &str, words: bool) -> Vec<String> {
     static PERCENT: OnceLock<Regex> = OnceLock::new();
     let without_versions = version_regex().replace_all(text, " ");
-    let percent = regex(&PERCENT, r"(\d)\s*(?:percent|per\s+cent)\b");
+    let percent = regex(&PERCENT, r"(?i)(\d)\s*(?:percent|per\s+cent)\b");
     let without_versions = percent.replace_all(&without_versions, "$1%").into_owned();
     let mut found = Vec::new();
     for (start, end) in number_matches(&without_versions) {
@@ -2053,6 +2053,12 @@ mod tests {
         assert_eq!(numbers_of("2020,the", false), ["2020"]);
         assert_eq!(numbers_of("1,2.5em", false), ["12"]);
         assert!(numbers_of("1,234em", false).is_empty());
+    }
+
+    #[test]
+    fn percent_words_match_case_insensitively() {
+        assert_eq!(numbers_of("50 Percent", false), ["50%"]);
+        assert_eq!(numbers_of("50 per cent", false), ["50%"]);
     }
 
     #[test]

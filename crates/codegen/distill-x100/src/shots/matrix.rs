@@ -1288,6 +1288,8 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         Some(out) => resolve_path(&ctx.cwd, Path::new(out)),
         None => base.join(parsed.value("label").unwrap_or("run")),
     };
+    // Upstream resolves the target before it reads the viewports and steps.
+    let target_url = resolve_target(target, &ctx.cwd)?;
     let viewports = match parsed.value("viewports") {
         Some(list) => {
             let viewports = parse_viewports(list)?;
@@ -1312,7 +1314,7 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let wait_for = parsed.value("wait").map(str::to_owned);
     let options = Options {
         out_dir: out_dir.clone(),
-        target: resolve_target(target, &ctx.cwd)?,
+        target: target_url,
         matrix_name: matrix_name.clone(),
         viewports,
         steps,
@@ -1889,6 +1891,18 @@ mod tests {
             crate::cli::tests::run_in(temp.path(), temp.path(), &["shots", "nope.html"]);
         assert_eq!(code, 1);
         assert!(err.contains("no such file"));
+    }
+
+    #[test]
+    fn a_bad_target_is_reported_before_a_bad_matrix() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (code, _, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["shots", "nope.html", "--matrix", "nope"],
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("no such file"), "{err}");
     }
 
     #[test]

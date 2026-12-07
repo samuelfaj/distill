@@ -105,7 +105,16 @@ pub fn proof_gaps(root: &Path, global: &Path, changed: &[String]) -> Vec<String>
             if !seen.insert(id.to_owned()) {
                 continue;
             }
-            let state = verify::row_state(root, row);
+            let state = match verify::row_state(root, row) {
+                Ok(state) => state,
+                Err(error) => {
+                    gaps.push(format!(
+                        "rule `{id}` covering {file} cannot be checked: {}.",
+                        error.message
+                    ));
+                    continue;
+                }
+            };
             if !matches!(state, RowState::Holds | RowState::Waived) {
                 gaps.push(format!(
                     "rule `{id}` covering {file} is {}: {}.",
@@ -144,12 +153,12 @@ pub fn proof_summary(root: &Path, global: &Path, changed: &[String]) -> Option<S
                 continue;
             }
             match verify::row_state(root, row) {
-                RowState::Holds => {
+                Ok(RowState::Holds) => {
                     *levels
                         .entry(row.get("level").cloned().unwrap_or_default())
                         .or_default() += 1
                 }
-                RowState::Waived => waived += 1,
+                Ok(RowState::Waived) => waived += 1,
                 _ => open += 1,
             }
         }

@@ -653,10 +653,10 @@ fn string_content(text: &str) -> &str {
         return "";
     };
     let start = first.len_utf8();
-    let end = text.char_indices().last().map_or(
-        start,
-        |(at, last)| if last == first { at } else { text.len() },
-    );
+    let end = text
+        .char_indices()
+        .last()
+        .map_or(start, |(at, _)| at);
     text.get(start..end).unwrap_or("")
 }
 
@@ -1038,6 +1038,18 @@ mod tests {
             .into_iter()
             .map(|site| (site.op.to_owned(), site.from, site.to, site.line, site.col))
             .collect()
+    }
+
+    #[test]
+    fn an_unterminated_string_drops_its_last_character_like_upstream() {
+        let source = "const a = \"ca\nconst b = \"dog\";\n";
+        assert_eq!(
+            site_fields(source),
+            vec![
+                site("word", "\"ca", "\"dog\"", 1, 11),
+                site("word", "\"dog\"", "\"c\"", 2, 11),
+            ]
+        );
     }
 
     #[test]

@@ -140,8 +140,8 @@ fn hex4(chars: &[char], at: usize) -> Option<u32> {
 }
 
 fn number_flag(value: &str, name: &str, min: f64) -> Result<f64, Fail> {
-    match value.parse::<f64>() {
-        Ok(number) if number.is_finite() && number >= min => Ok(number),
+    match super::parse_number(value) {
+        Some(number) if number.is_finite() && number >= min => Ok(number),
         _ => Err(usage(format!(
             "--{name} must be a number of at least {}",
             js_number(min)
@@ -200,13 +200,7 @@ pub(crate) fn run_apply(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     if format == "prose" {
         return Err(usage(format!("apply works on {STRING_FILES}")));
     }
-    let raw = std::fs::read_to_string(&edits_path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            usage(format!("no such file: {edits_path}"))
-        } else {
-            Fail::from(error)
-        }
-    })?;
+    let raw = super::read_source(&edits_path)?;
     let edits: Value = serde_json::from_str(&repair_lone_surrogates(&raw))
         .map_err(|_| usage(format!("{edits_path} is not valid JSON")))?;
     let Value::Object(object) = &edits else {
@@ -275,6 +269,41 @@ pub(crate) fn run_apply(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edits_file_that_is_not_text_is_a_usage_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("en.json");
+        std::fs::write(&source, "{\"greeting\":\"Hello\"}\n").unwrap();
+        let edits = dir.path().join("edits.json");
+        std::fs::write(&edits, [0xff, 0xff, 0xff]).unwrap();
+        let (code, _, err) = crate::cli::tests::run_in(
+            dir.path(),
+            dir.path(),
+            &[
+                "text",
+                "apply",
+                source.to_str().unwrap(),
+                edits.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("is not valid UTF-8"), "{err}");
+        let folder = dir.path().join("edits");
+        std::fs::create_dir(&folder).unwrap();
+        let (code, _, err) = crate::cli::tests::run_in(
+            dir.path(),
+            dir.path(),
+            &[
+                "text",
+                "apply",
+                source.to_str().unwrap(),
+                folder.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("is a folder"), "{err}");
+    }
 
     #[test]
     fn utf16_round_trip_keeps_the_byte_order_mark() {

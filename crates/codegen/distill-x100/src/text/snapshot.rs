@@ -129,7 +129,7 @@ fn open_entry(
             "snapshot \"{name}\" is damaged: the saved copy of \"{file}\" is missing. Delete the .unslop/{name} folder and run \"100x text begin\" again"
         )));
     }
-    let original = std::fs::read_to_string(&saved)?;
+    let original = super::read_text(&saved.to_string_lossy())?.0;
     let digest = sha1_hex(original.as_bytes());
     let expected = entry
         .get("sha1")
@@ -406,13 +406,13 @@ pub(crate) fn finish(
             });
             continue;
         }
-        let after = match std::fs::read_to_string(&target) {
+        let after = match super::read_text(&target.to_string_lossy()).map(|(text, _)| text) {
             Ok(after) => after,
             Err(error) => {
                 results.push(FinishEntry {
                     path,
                     status: "FAIL",
-                    errors: vec![issue("invalid-text", &error.to_string())],
+                    errors: vec![issue("invalid-text", &error.message)],
                     warnings: Vec::new(),
                     stats: None,
                     profile: None,
@@ -735,6 +735,26 @@ pub(crate) fn format_finish(report: &FinishReport, max: usize, strict: bool) -> 
 #[cfg(test)]
 mod tests {
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn finish_and_restore_read_a_utf16_snapshot() {
+        let temp = tempfile::tempdir().expect("temp");
+        let text = "Hello there.\n";
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(temp.path().join("a.txt"), &bytes).expect("write");
+        let (code, out, err) = run_in(temp.path(), temp.path(), &["text", "begin", "a.txt"]);
+        assert_eq!(code, 0, "stdout: {out} stderr: {err}");
+        let (code, out, err) = run_in(temp.path(), temp.path(), &["text", "finish"]);
+        assert_eq!(code, 0, "stdout: {out} stderr: {err}");
+        assert!(out.contains("UNCHANGED"), "{out}");
+        std::fs::write(temp.path().join("a.txt"), "Hello there!\n").expect("edit");
+        let (code, out, err) = run_in(temp.path(), temp.path(), &["text", "restore", "all"]);
+        assert_eq!(code, 0, "stdout: {out} stderr: {err}");
+        assert_eq!(std::fs::read(temp.path().join("a.txt")).unwrap(), bytes);
+    }
 
     #[test]
     fn finish_uses_the_column_begin_saved() {

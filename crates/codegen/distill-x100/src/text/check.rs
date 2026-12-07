@@ -548,9 +548,12 @@ fn compare_text(
         .acronyms
         .iter()
         .filter(|acronym| {
-            !Regex::new(&format!(r"(?i)(?-u:\b){}(?-u:\b)", regex::escape(acronym)))
-                .unwrap()
-                .is_match(&after.cleaned)
+            !Regex::new(&format!(
+                r"(?:^|[^\p{{L}}\p{{N}}]){}(?:$|[^\p{{L}}\p{{N}}])",
+                regex::escape(acronym)
+            ))
+            .unwrap()
+            .is_match(&after.cleaned)
         })
         .cloned()
         .collect();
@@ -2101,6 +2104,37 @@ mod tests {
             .map(|issue| issue.code.as_str())
             .collect();
         assert_eq!(codes, vec!["negation-dropped", "modal-changed"]);
+    }
+
+    #[test]
+    fn acronyms_are_case_sensitive_and_end_at_non_words() {
+        let lost = run(
+            "The API is fast.\n",
+            "The api is fast.\n",
+            "check_acronym.md",
+        );
+        assert!(
+            lost.warnings
+                .iter()
+                .any(|issue| issue.code == "acronym-missing"),
+            "{:?}",
+            lost.warnings
+                .iter()
+                .map(|issue| issue.code.as_str())
+                .collect::<Vec<_>>()
+        );
+
+        let kept = run(
+            "Call the API_KEY once.\n",
+            "Call the API_KEY once.\n",
+            "check_acronym.md",
+        );
+        assert!(
+            !kept
+                .warnings
+                .iter()
+                .any(|issue| issue.code == "acronym-missing")
+        );
     }
 
     #[test]

@@ -161,6 +161,30 @@ fn js_string(value: &Value) -> String {
     }
 }
 
+/// A JSON number is a JavaScript number: a whole `3.0` is stored as `3`.
+fn js_numbers(value: Value) -> Value {
+    match value {
+        Value::Number(number) => match number.as_f64() {
+            Some(float)
+                if number.is_f64()
+                    && float.fract() == 0.0
+                    && float >= i64::MIN as f64
+                    && float <= i64::MAX as f64 =>
+            {
+                Value::from(float as i64)
+            }
+            _ => Value::Number(number),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(js_numbers).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (key, js_numbers(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// A value is JSON when it parses as JSON. A key that holds text keeps its text as typed.
 pub fn parse_value(dotted: &str, text: &str, push: bool) -> Value {
     let Ok(parsed) = serde_json::from_str::<Value>(text) else {
@@ -181,7 +205,7 @@ pub fn parse_value(dotted: &str, text: &str, push: bool) -> Value {
     if has(&TEXT_KEYS, current_key(first)) && !parsed.is_string() {
         return Value::String(text.to_owned());
     }
-    parsed
+    js_numbers(parsed)
 }
 
 fn keys_of(dotted: &str) -> Result<Vec<String>, Fail> {
@@ -672,6 +696,21 @@ mod tests {
             run.get("pitch").and_then(Value::as_str),
             Some("An idle game about a lighthouse.")
         );
+    }
+
+    #[test]
+    fn a_whole_number_written_with_a_decimal_point_is_stored_as_an_integer() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "polishPasses", "3.0"]).0,
+            0
+        );
+        let run = read_run_file(&project);
+        assert_eq!(run.get("polishPasses").and_then(Value::as_u64), Some(3));
+        let text = std::fs::read_to_string(project.join(".100x/run.json")).expect("run.json text");
+        assert!(text.contains("\"polishPasses\": 3"), "{text}");
     }
 
     #[test]

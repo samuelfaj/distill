@@ -505,4 +505,12 @@ mod tests {
         let report = report::build_report(temp.path(), &temp.path().join("global"), &run);
         assert!(report.contains("Work: 2.3 h"), "{report}");
     }
+    #[test]
+    fn a_broken_config_is_reported_instead_of_read_as_empty() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        fs::write(temp.path().join(".100x/config.json"), "{broken").expect("config");
+        let error = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())
+            .expect_err("broken config");
+        assert!(error.message.contains("Invalid JSON"), "{}", error.message);
+    }
 }

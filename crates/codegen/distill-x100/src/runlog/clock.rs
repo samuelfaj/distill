@@ -46,6 +46,13 @@ fn iso_millis(date: DateTime<Utc>) -> String {
     date.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// `Utc::now` carries sub-millisecond digits, but the record keeps milliseconds. Status math must use the same
+/// moment that was written, or a half-minute span reads as a minute less than it is.
+fn now_millis() -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
+        .expect("now is a valid timestamp")
+}
+
 fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -555,7 +562,7 @@ pub fn describe(status: &Value) -> String {
 pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let parsed = crate::args::parse(argv, &[("json", false), ("fill", false)], true)?;
     let root = project::require_root(&ctx.cwd, &ctx.global)?;
-    let now = Utc::now();
+    let now = now_millis();
     let (action, rest) = match parsed.positionals.split_first() {
         Some((action, rest)) => (action.as_str(), rest),
         None => ("status", &[][..]),
@@ -738,6 +745,21 @@ mod tests {
         let now = at(13, 0) + chrono::Duration::microseconds(500);
         let status = set_clock(root, "+1m", now, false).expect("+1m is a minute away");
         assert_eq!(status["state"], json!("running"));
+    }
+
+    #[test]
+    fn a_half_minute_span_is_not_rounded_down_a_minute_by_sub_millisecond_now() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        project(root);
+        let status = set_clock(root, "+2.5m", now_millis(), false).expect("+2.5m");
+        assert_eq!(status["leftMinutes"], json!(3));
+        assert_eq!(status["totalMinutes"], json!(3));
+        assert!(
+            describe(&status).contains("3 min left of 3 min"),
+            "{}",
+            describe(&status)
+        );
     }
 
     #[test]

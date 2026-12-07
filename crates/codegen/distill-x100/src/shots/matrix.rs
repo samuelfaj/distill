@@ -196,6 +196,30 @@ pub fn parse_viewports(list: &str) -> Result<Vec<Viewport>, Fail> {
     Ok(viewports)
 }
 
+/// Resolves `path` against `cwd` and collapses `.` and `..` lexically, as
+/// `path.resolve` does, without asking the filesystem.
+fn resolve_path(cwd: &Path, path: &Path) -> PathBuf {
+    use std::path::Component;
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    let mut out = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
+                out.push(component);
+            }
+        }
+    }
+    out
+}
+
 /// A URL stays a URL, `localhost` gets `http://`, and a file or folder becomes
 /// a `file:` URL.
 pub fn resolve_target(target: &str, cwd: &Path) -> Result<String, Fail> {
@@ -207,7 +231,7 @@ pub fn resolve_target(target: &str, cwd: &Path) -> Result<String, Fail> {
     if local.is_match(target) {
         return Ok(format!("http://{target}"));
     }
-    let mut file = cwd.join(target);
+    let mut file = resolve_path(cwd, Path::new(target));
     if file.exists() && file.is_dir() {
         file = file.join("index.html");
     }
@@ -1177,7 +1201,7 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         None => ctx.cwd.join("100x-shots"),
     };
     let out_dir = match parsed.value("out") {
-        Some(out) => ctx.cwd.join(out),
+        Some(out) => resolve_path(&ctx.cwd, Path::new(out)),
         None => base.join(parsed.value("label").unwrap_or("run")),
     };
     let viewports = match parsed.value("viewports") {
@@ -1517,6 +1541,23 @@ mod tests {
                 .ends_with("site/index.html")
         );
         assert!(resolve_target("nope.html", temp.path()).is_err());
+    }
+
+    #[test]
+    fn a_target_and_an_out_path_lose_their_dots_like_path_resolve() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(temp.path().join("index.html"), "<!doctype html>").expect("write");
+        let dotted = format!("{}/./index.html", temp.path().display());
+        let expected = file_url(&temp.path().join("index.html"));
+        assert_eq!(
+            resolve_target(&dotted, temp.path()).expect("dotted"),
+            expected
+        );
+        assert_eq!(resolve_target(".", temp.path()).expect("dot"), expected);
+        assert_eq!(
+            resolve_path(temp.path(), Path::new("a/./b/../c")),
+            temp.path().join("a/c")
+        );
     }
 
     #[test]

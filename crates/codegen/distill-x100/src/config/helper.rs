@@ -548,7 +548,8 @@ pub(crate) fn helper_target(config: &Value, role: &str, what: &str) -> Result<Op
     let only = config
         .get("helper")
         .and_then(|helper| helper.get("only"))
-        .and_then(Value::as_str);
+        .and_then(Value::as_str)
+        .filter(|only| !only.is_empty());
     let mut target = target_for(config, role);
     if target.is_null() && only.is_some() && role == "review" {
         target = json!({});

@@ -728,6 +728,19 @@ fn helper_only_is_a_string_or_null_so_a_number_cannot_drop_the_lock() {
 }
 
 #[test]
+fn an_empty_helper_only_keeps_an_unset_review_judge_null() {
+    let sandbox = Box::new();
+    sandbox.write(
+        &sandbox.global_file(),
+        &serde_json::json!({"helper": {"only": ""}}).to_string(),
+    );
+    assert_eq!(
+        sandbox.run(&["config", "target", "review"]).1.trim(),
+        "null"
+    );
+}
+
+#[test]
 fn non_whole_settings_print_the_way_node_prints_them() {
     let sandbox = Box::new();
     sandbox.run(&["config", "set", "polish.passes", "1.5", "--local"]);

@@ -1648,7 +1648,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             "100x verify {name} takes one property, and {after}. {extra}100x verify --help shows the options."
         )));
     }
-    let root = root_of(ctx, parsed.value("root"));
+    let root = root_of(ctx, parsed.value("root").filter(|text| !text.is_empty()));
     if sub == Some("mutate") {
         return mutate::run(ctx, &root, &mutate_argv(&parsed, &rest));
     }
@@ -2756,5 +2756,97 @@ mod tests {
             ],
         );
         assert!(!err.contains("Unknown option '--root'"), "{err}");
+    }
+
+    #[test]
+    fn an_empty_root_discovers_the_project_like_an_absent_one() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        fs::create_dir_all(root.join(".100x")).expect("project");
+        let value = row(&[
+            ("id", "pay-rule"),
+            ("kind", "state"),
+            ("property", "an amount is positive"),
+            ("covers", ""),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        write_ledger(root, &[value]).expect("ledger");
+        let sub = root.join("src/sub");
+        fs::create_dir_all(&sub).expect("sub");
+
+        let (_, out, err) =
+            crate::cli::tests::run_in(&sub, &global, &["verify", "status", "--root", ""]);
+        assert_eq!(err, "");
+        assert!(out.contains("pay-rule"), "{out}");
+        assert!(!sub.join("verify/ledger.tsv").exists());
+    }
+
+    #[test]
+    fn an_empty_id_on_run_and_history_means_every_row() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        let value = row(&[
+            ("id", "pay-rule"),
+            ("kind", "state"),
+            ("property", "an amount is positive"),
+            ("covers", ""),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        write_ledger(root, &[value]).expect("ledger");
+
+        let (code, out, err) = crate::cli::tests::run_in(root, &global, &["verify", "run", ""]);
+        assert_eq!(err, "");
+        assert!(out.contains("pass  pay-rule"), "{out}");
+        assert_eq!(code, 0);
+
+        let mut entry = Row::new();
+        entry.insert("id".to_owned(), "pay-rule".to_owned());
+        entry.insert("event".to_owned(), "run".to_owned());
+        entry.insert("note".to_owned(), "exit 0, 0 s".to_owned());
+        entry.insert("result".to_owned(), "holds".to_owned());
+        append_history(root, &entry, Utc::now()).expect("history");
+
+        let (_, out, err) = crate::cli::tests::run_in(root, &global, &["verify", "history", ""]);
+        assert_eq!(err, "");
+        assert!(out.contains("pay-rule"), "{out}");
+        assert!(!out.contains("(no history yet)"), "{out}");
+    }
+
+    #[test]
+    fn a_missing_id_is_not_a_row_named_undefined() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        let value = row(&[
+            ("id", "undefined"),
+            ("kind", "state"),
+            ("property", "an amount is positive"),
+            ("covers", ""),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        write_ledger(root, &[value]).expect("ledger");
+
+        let (_, _, err) = crate::cli::tests::run_in(root, &global, &["verify", "sync"]);
+        assert!(err.contains("no property called undefined."), "{err}");
+        let (_, _, err) =
+            crate::cli::tests::run_in(root, &global, &["verify", "amend", "--property", "other"]);
+        assert!(err.contains("no property called undefined."), "{err}");
+        let (_, _, err) = crate::cli::tests::run_in(root, &global, &["verify", "retire"]);
+        assert!(err.contains("--why must say why"), "{err}");
+        let (_, _, err) = crate::cli::tests::run_in(
+            root,
+            &global,
+            &["verify", "retire", "--why", "no longer applies"],
+        );
+        assert!(err.contains("no such property: undefined"), "{err}");
+        assert_eq!(read_ledger(root).len(), 1);
     }
 }

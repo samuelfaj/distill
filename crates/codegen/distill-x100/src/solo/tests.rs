@@ -704,3 +704,11 @@ fn a_judge_run_file_and_a_late_clock_are_refused() {
         "{late}"
     );
 }
+
+#[test]
+fn a_clip_counts_utf16_units_like_javascript() {
+    let text = format!("{}{}{}", "a".repeat(57), "😀😀", "b");
+    assert_eq!(clip(&text), format!("{}😀…", "a".repeat(57)));
+    let short = "😀".repeat(30);
+    assert_eq!(clip(&short), short);
+}

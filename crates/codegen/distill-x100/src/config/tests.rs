@@ -741,6 +741,29 @@ fn an_empty_helper_only_keeps_an_unset_review_judge_null() {
 }
 
 #[test]
+fn a_non_string_helper_only_is_refused_not_dropped() {
+    for only in [
+        serde_json::json!(["x"]),
+        serde_json::json!(5),
+        serde_json::json!(true),
+    ] {
+        let sandbox = Box::new();
+        sandbox.write(
+            &sandbox.global_file(),
+            &serde_json::json!({"helper": {"only": only.clone()}}).to_string(),
+        );
+        let (code, _, err) = sandbox.run(&["config", "target", "review"]);
+        assert_ne!(code, 0, "{only}");
+        assert!(
+            err.contains(&format!(
+                "helper.only must be a string like \"claude-opus-5-5 reasoning_effort=max context=300k\". It is {only}."
+            )),
+            "{only}: {err}"
+        );
+    }
+}
+
+#[test]
 fn non_whole_settings_print_the_way_node_prints_them() {
     let sandbox = Box::new();
     sandbox.run(&["config", "set", "polish.passes", "1.5", "--local"]);

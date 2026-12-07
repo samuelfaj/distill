@@ -672,6 +672,17 @@ fn take_chars(text: &str, count: usize) -> String {
     text.chars().take(count).collect()
 }
 
+/// The judge packs in `judge`, sorted. A folder that cannot be read stops the
+/// build, as upstream's `readdirSync` does.
+fn judge_packs(judge: &Path) -> Result<Vec<fs::DirEntry>, Fail> {
+    let mut packs = fs::read_dir(judge)
+        .map_err(|error| Fail::new(format!("Could not read {}: {error}", judge.display())))?
+        .map(|entry| entry.map_err(|error| Fail::new(error.to_string())))
+        .collect::<Result<Vec<_>, _>>()?;
+    packs.sort_by_key(|entry| entry.file_name());
+    Ok(packs)
+}
+
 fn walk_scan(
     folder: &Path,
     current: &Path,
@@ -1358,11 +1369,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
         let mut unscanned = Vec::new();
         let (mut scanned, mut binary) = (0usize, 0usize);
         let judge_root = work.join("judge");
-        let mut packs: Vec<_> = fs::read_dir(&judge_root)
-            .map(|entries| entries.flatten().collect())
-            .unwrap_or_default();
-        packs.sort_by_key(|entry| entry.file_name());
-        for pack in packs {
+        for pack in judge_packs(&judge_root)? {
             let name = pack.file_name().to_string_lossy().into_owned();
             let scan = scan_for_leaks(&pack.path(), &patterns, false)?;
             scanned += scan.scanned;
@@ -1739,6 +1746,19 @@ mod tests {
             error.message
         );
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[test]
+    fn a_judge_folder_that_cannot_be_read_stops_the_build() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let Err(error) = judge_packs(&temp.path().join("judge")) else {
+            panic!("a missing judge folder must stop the build");
+        };
+        assert!(
+            error.message.contains("Could not read"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

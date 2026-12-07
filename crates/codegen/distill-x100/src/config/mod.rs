@@ -481,11 +481,18 @@ fn normalize_numbers(value: Value) -> Value {
 pub(crate) fn json_error_reason(error: &serde_json::Error, text: &str) -> String {
     let message = error.to_string();
     let reason = message.split(" at line ").next().unwrap_or(&message);
-    let line = error.line().max(1);
-    let line_start = char_index(text, line, 1);
-    let column = char_column(text, line, error.column());
+    let mut line = error.line().max(1);
+    let raw_column = error.column();
     let eof = reason.starts_with("EOF");
-    let position = char_index(text, line, column) + usize::from(eof);
+    let position = if raw_column == 0 && line > 1 {
+        // serde_json points just past a bad control character, at the start of the next line.
+        line -= 1;
+        char_index(text, line + 1, 1).saturating_sub(1)
+    } else {
+        let column = char_column(text, line, raw_column);
+        char_index(text, line, column) + usize::from(eof)
+    };
+    let line_start = char_index(text, line, 1);
     let at = format!(
         "at position {position} (line {line} column {})",
         position.saturating_sub(line_start) + 1

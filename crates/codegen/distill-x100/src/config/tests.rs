@@ -343,6 +343,10 @@ fn a_json_typo_is_worded_the_way_node_words_it() {
             "Expected ',' or '}' after property value in JSON at position 15 (line 1 column 16)",
         ),
         (
+            "{\"a\":\"b\n\"}",
+            "Bad control character in string literal in JSON at position 7 (line 1 column 8)",
+        ),
+        (
             "{",
             "Expected property name or '}' in JSON at position 1 (line 1 column 2)",
         ),

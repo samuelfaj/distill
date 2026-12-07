@@ -655,6 +655,8 @@ pub fn measure(
             let _ = fs::remove_dir_all(&base);
         }
     });
+    // Upstream's mutate handler exits 130 on SIGINT and SIGTERM.
+    let _interrupt_exit = crate::signals::interrupt_exits_with(130);
     let mut cleanup = Cleanup {
         path: Some(base.clone()),
         keep: options.keep,

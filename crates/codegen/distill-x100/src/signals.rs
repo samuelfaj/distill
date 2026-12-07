@@ -33,6 +33,9 @@ thread_local! {
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static INSTALL: Once = Once::new();
+/// The exit code a running command asked for on SIGINT or SIGTERM, or 0 for
+/// the shell convention (128 plus the signal number).
+static INTERRUPT_EXIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 fn register(id: u64, cleanup: Cleanup) {
     #[cfg(not(test))]
@@ -82,6 +85,30 @@ pub fn on_interrupt(cleanup: impl Fn() + Send + 'static) -> Guard {
     Guard(id)
 }
 
+/// Makes a SIGINT or SIGTERM end the process with `code` instead of 128 plus
+/// the signal number, as upstream's mutate handler exits 130 for both. The
+/// guard restores the shell convention when dropped.
+#[must_use = "the exit code is cleared as soon as the guard is dropped"]
+pub struct ExitGuard;
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        INTERRUPT_EXIT.store(0, Ordering::Relaxed);
+    }
+}
+
+pub fn interrupt_exits_with(code: i32) -> ExitGuard {
+    INTERRUPT_EXIT.store(code, Ordering::Relaxed);
+    ExitGuard
+}
+
+fn interrupt_code() -> Option<i32> {
+    match INTERRUPT_EXIT.load(Ordering::Relaxed) {
+        0 => None,
+        code => Some(code),
+    }
+}
+
 /// Runs every registered cleanup once, newest first, so a command's children
 /// die before the folders they work in are removed. In the binary a cleanup
 /// that is still running in another thread (the lock is held) is skipped
@@ -117,8 +144,11 @@ fn install() {
                 std::thread::spawn(move || {
                     if let Some(signal) = signals.forever().next() {
                         run_all();
-                        // The shell convention: 128 plus the signal number.
-                        std::process::exit(128 + signal);
+                        let code = match signal {
+                            SIGINT | SIGTERM => interrupt_code().unwrap_or(128 + signal),
+                            _ => 128 + signal,
+                        };
+                        std::process::exit(code);
                     }
                 });
             }
@@ -143,6 +173,16 @@ mod tests {
 
     fn handlers_installed() -> bool {
         INSTALL.is_completed()
+    }
+
+    #[test]
+    fn a_command_can_choose_the_exit_code_an_interrupt_uses() {
+        let _serial = serial();
+        assert_eq!(interrupt_code(), None);
+        let guard = interrupt_exits_with(130);
+        assert_eq!(interrupt_code(), Some(130));
+        drop(guard);
+        assert_eq!(interrupt_code(), None);
     }
 
     #[test]

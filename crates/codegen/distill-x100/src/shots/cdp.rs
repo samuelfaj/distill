@@ -55,6 +55,14 @@ fn sleep_within(duration: Duration, deadline: Option<Instant>) -> Result<(), Fai
     Ok(())
 }
 
+/// A failed HTTP response, with the URL cut as upstream does.
+fn http_problem(status: u64, url: &str) -> PageProblem {
+    PageProblem {
+        kind: "http",
+        text: format!("{status} {}", truncate_url(url)),
+    }
+}
+
 /// Cuts a URL to the 160 UTF-16 units upstream's `slice(0, 160)` keeps,
 /// without splitting a surrogate pair.
 fn truncate_url(url: &str) -> String {
@@ -973,10 +981,7 @@ impl<'a> Page<'a> {
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if status >= 400 && !is_favicon(url) {
-                        problems.push(PageProblem {
-                            kind: "http",
-                            text: format!("{status} {url}"),
-                        });
+                        problems.push(http_problem(status, url));
                     }
                 }
                 _ => {}
@@ -1636,6 +1641,13 @@ mod tests {
         let split = format!("{}😀", "a".repeat(159));
         assert_eq!(truncate_url(&split), "a".repeat(159));
         assert!(truncate_url(&split).encode_utf16().count() <= 160);
+    }
+
+    #[test]
+    fn an_http_problem_cuts_its_url_to_160_units() {
+        let problem = http_problem(404, &"a".repeat(200));
+        assert_eq!(problem.kind, "http");
+        assert_eq!(problem.text, format!("404 {}", "a".repeat(160)));
     }
 
     #[test]

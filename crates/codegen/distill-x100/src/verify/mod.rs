@@ -14,8 +14,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -708,76 +708,166 @@ pub fn verdict_of(
     Verdict { ok, note }
 }
 
+/// What one command run found, from `run_row` or a mutant's check (upstream
+/// `spawnSync` in `runRow` and `runCommand` in `lib/mutate.mjs`).
+pub(crate) struct Ran {
+    pub(crate) status: Option<i32>,
+    pub(crate) timed_out: bool,
+    pub(crate) output: String,
+    pub(crate) seconds: f64,
+}
+
+const OUTPUT_CAP: usize = 8_000_000;
+const OUTPUT_KEEP: usize = 4_000_000;
+
+fn take_output(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
+    if let Ok(mut bytes) = shared.lock() {
+        bytes.extend_from_slice(chunk);
+        if bytes.len() > OUTPUT_CAP {
+            let cut = bytes.len() - OUTPUT_KEEP;
+            bytes.drain(..cut);
+        }
+    }
+}
+
+fn read_pipe(mut stream: impl Read, shared: Arc<Mutex<Vec<u8>>>) {
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => take_output(&shared, &buffer[..count]),
+        }
+    }
+}
+
 #[allow(
     clippy::disallowed_methods,
-    reason = "the child is waited on, or killed on timeout, before the function returns"
+    reason = "the child and its process group are waited on, or killed on timeout, before the function returns"
 )]
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Runs `command` with the shell in `cwd`, in its own process group. The
+/// deadline covers the pipes too: a background process that keeps stdout open
+/// is killed with the group, and the run counts as a timeout (upstream
+/// `runCommand`).
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child and its process group are waited on, or killed on timeout, before the function returns"
+)]
+pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Result<Ran, Fail> {
+    let started = Instant::now();
+    let mut process = if cfg!(windows) {
+        let mut process = Command::new("cmd");
+        process.arg("/d").arg("/s").arg("/c").arg(command);
+        process
+    } else {
+        let mut process = Command::new("sh");
+        process.arg("-c").arg(command);
+        process
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        process.process_group(0);
+    }
+    let mut child = process
+        .current_dir(cwd)
+        .env_remove("NODE_TEST_CONTEXT")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pid = child.id();
+    let guard = crate::signals::on_interrupt(move || kill_group(pid));
+    let shared = Arc::new(Mutex::new(Vec::new()));
+    let out_reader = child.stdout.take().map(|stream| {
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || read_pipe(stream, shared))
+    });
+    let err_reader = child.stderr.take().map(|stream| {
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || read_pipe(stream, shared))
+    });
+    let pipes_done = || {
+        out_reader
+            .as_ref()
+            .map_or(true, |reader| reader.is_finished())
+            && err_reader
+                .as_ref()
+                .map_or(true, |reader| reader.is_finished())
+    };
+    let mut timed_out = false;
+    let status = loop {
+        let exited = child.try_wait()?;
+        if exited.is_some() && pipes_done() {
+            break exited;
+        }
+        if started.elapsed() >= timeout {
+            kill_group(pid);
+            let _ = child.kill();
+            let status = child.wait().ok();
+            timed_out = true;
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    for reader in [out_reader, err_reader].into_iter().flatten() {
+        let _ = reader.join();
+    }
+    drop(guard);
+    let bytes = shared
+        .lock()
+        .map(|bytes| bytes.clone())
+        .unwrap_or_default();
+    Ok(Ran {
+        status: status.and_then(|status| status.code()),
+        timed_out,
+        output: String::from_utf8_lossy(&bytes).into_owned(),
+        seconds: started.elapsed().as_secs_f64(),
+    })
+}
+
 pub fn run_row(
     root: &Path,
     row: &mut Row,
     timeout: Duration,
     now: DateTime<Utc>,
 ) -> Result<RunResult, Fail> {
-    let started = std::time::Instant::now();
     let command = cell(row, "command").to_owned();
-    let mut process = if cfg!(windows) {
-        let mut process = Command::new("cmd");
-        process.arg("/C").arg(&command);
-        process
-    } else {
-        let mut process = Command::new("sh");
-        process.arg("-c").arg(&command);
-        process
-    };
-    let mut child = process
-        .current_dir(root)
-        .env_remove("NODE_TEST_CONTEXT")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stdout {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stderr {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) => break Some(status),
-            None => {
-                if started.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    timed_out = true;
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    };
-    let mut output = String::from_utf8_lossy(&out_reader.join().unwrap_or_default()).into_owned();
-    output.push_str(&String::from_utf8_lossy(
-        &err_reader.join().unwrap_or_default(),
-    ));
+    if command.trim().is_empty() {
+        let id = cell(row, "id").to_owned();
+        return Err(Fail::new(format!(
+            "the command for {id} is blank, so there is nothing to run. Set one with 100x verify amend {id} --command \"<cmd>\""
+        )));
+    }
+    let ran = run_command(root, &command, timeout)?;
     let verdict = verdict_of(
         row,
-        status.and_then(|status| status.code()),
-        timed_out,
+        ran.status,
+        ran.timed_out,
         timeout.as_secs_f64(),
-        &output,
+        &ran.output,
     );
-    let elapsed = (started.elapsed().as_millis() as f64 / 100.0).round() / 10.0;
+    let elapsed = (ran.seconds * 10.0).round() / 10.0;
     row.insert(
         "status".to_owned(),
         if verdict.ok { "holds" } else { "broken" }.to_owned(),
@@ -803,7 +893,7 @@ pub fn run_row(
     Ok(RunResult {
         ok: verdict.ok,
         note: verdict.note,
-        output,
+        output: ran.output,
     })
 }
 
@@ -2043,5 +2133,56 @@ mod tests {
         let (code, out, _) = crate::cli::tests::run_in(root, &global, &["verify", "history"]);
         assert_eq!(code, 0);
         assert!(out.contains("waive"));
+    }
+
+    #[test]
+    fn a_command_that_reads_stdin_gets_an_empty_one() {
+        let ran = run_command(&std::env::temp_dir(), "cat", Duration::from_secs(5)).expect("runs");
+        assert!(!ran.timed_out);
+        assert_eq!(ran.status, Some(0));
+        assert_eq!(ran.output, "");
+        assert!(ran.seconds < 3.0, "cat ran for {} s", ran.seconds);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_process_that_holds_stdout_is_killed_at_the_deadline() {
+        let ran = run_command(
+            &std::env::temp_dir(),
+            "sleep 30 & echo $!",
+            Duration::from_millis(300),
+        )
+        .expect("runs");
+        assert!(ran.timed_out);
+        assert!(ran.seconds < 5.0, "the run took {} s", ran.seconds);
+        let pid: u32 = ran.output.trim().parse().expect("a pid");
+        let mut gone = false;
+        for _ in 0..100 {
+            let status = Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("kill -0");
+            if !status.success() {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone, "sleep {pid} still runs after the deadline");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdout_and_stderr_arrive_in_one_buffer_in_arrival_order() {
+        let ran = run_command(
+            &std::env::temp_dir(),
+            "printf a; sleep 0.1; printf b >&2; sleep 0.1; printf c",
+            Duration::from_secs(5),
+        )
+        .expect("runs");
+        assert_eq!(ran.output, "abc");
     }
 }

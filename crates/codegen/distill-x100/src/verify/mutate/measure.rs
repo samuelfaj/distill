@@ -4,7 +4,6 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +16,7 @@ use serde_json::{Map, Value};
 use super::plan::{self, BIGGEST_FILE, TIMEOUT_MOST};
 use super::tokenizer::{Site, apply, sample, say};
 use crate::tsv::Row;
+use crate::verify::run_command;
 use crate::{Ctx, Fail};
 
 const OUTPUT_KEPT: usize = 20 * 1024;
@@ -204,115 +204,6 @@ pub struct MeasureOptions {
     pub edits_file: Option<String>,
     pub keep: bool,
     pub quiet: bool,
-}
-
-#[derive(Debug)]
-struct Ran {
-    status: Option<i32>,
-    timed_out: bool,
-    output: String,
-    seconds: f64,
-}
-
-fn cap_output(output: &mut String) {
-    if output.len() > 8_000_000 {
-        let mut cut = output.len() - 4_000_000;
-        while cut < output.len() && !output.is_char_boundary(cut) {
-            cut += 1;
-        }
-        *output = output[cut..].to_owned();
-    }
-}
-
-#[allow(
-    clippy::disallowed_methods,
-    reason = "each mutant child is waited on or killed on timeout before the function returns"
-)]
-fn run_command(cwd: &Path, command: &str, timeout_ms: u64) -> Result<Ran, Fail> {
-    let started = Instant::now();
-    let mut process = if cfg!(windows) {
-        let mut process = Command::new("cmd");
-        process.arg("/C").arg(command);
-        process
-    } else {
-        let mut process = Command::new("sh");
-        process.arg("-c").arg(command);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            process.process_group(0);
-        }
-        process
-    };
-    let mut child = process
-        .current_dir(cwd)
-        .env_remove("NODE_TEST_CONTEXT")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stdout {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stderr {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) => break Some(status),
-            None => {
-                if started.elapsed() >= Duration::from_millis(timeout_ms) {
-                    let pid = child.id();
-                    #[cfg(unix)]
-                    {
-                        let _ = Command::new("kill")
-                            .args(["-KILL", &format!("-{pid}")])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
-                    #[cfg(windows)]
-                    {
-                        let _ = Command::new("taskkill")
-                            .args(["/pid", &pid.to_string(), "/T", "/F"])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    timed_out = true;
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    };
-    let mut output = String::from_utf8_lossy(&out_reader.join().unwrap_or_default()).into_owned();
-    cap_output(&mut output);
-    output.push_str(&String::from_utf8_lossy(
-        &err_reader.join().unwrap_or_default(),
-    ));
-    cap_output(&mut output);
-    Ok(Ran {
-        status: status.and_then(|status| status.code()),
-        timed_out,
-        output,
-        seconds: started.elapsed().as_millis() as f64 / 1000.0,
-    })
 }
 
 fn syntax_problem(file: &Path) -> Option<String> {
@@ -742,7 +633,11 @@ pub fn measure(
         ctx.say(format!("$ {command}"));
     }
     let baseline_timeout = options.timeout_sec.unwrap_or(TIMEOUT_MOST);
-    let first = run_command(&copies[0], &command, u64::from(baseline_timeout) * 1000)?;
+    let first = run_command(
+        &copies[0],
+        &command,
+        Duration::from_secs(u64::from(baseline_timeout)),
+    )?;
     let verdict = crate::verify::verdict_of(
         row,
         first.status,
@@ -936,7 +831,7 @@ fn run_one(
             item.how = problem;
             return Ok(());
         }
-        let ran = run_command(copy, command, u64::from(limit_sec) * 1000)?;
+        let ran = run_command(copy, command, Duration::from_secs(u64::from(limit_sec)))?;
         let verdict = crate::verify::verdict_of(
             row,
             ran.status,

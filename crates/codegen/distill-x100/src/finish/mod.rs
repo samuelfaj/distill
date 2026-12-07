@@ -3,6 +3,7 @@
 
 use crate::{CmdResult, Ctx};
 
+pub mod checks;
 pub mod facts;
 pub mod html;
 pub mod report;

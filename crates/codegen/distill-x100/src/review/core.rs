@@ -27,17 +27,19 @@ static BRACKET_SEVERITY: LazyLock<Regex> = LazyLock::new(|| {
 });
 static LEADING_SEVERITY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^[\s:.|*{DASHES}-]*({})\b\s*(?:[:.|{DASHES}-]|$)",
+        r"(?i)^[\s:.|*{DASHES}-]*({})(?-u:\b)\s*(?:[:.|{DASHES}-]|$)",
         SEVERITIES.join("|")
     ))
     .expect("leading severity")
 });
 static FINDING_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:#{1,4}\s+|\s*[-*]\s+)\**(F\d+)\b\**([^\r\n]*)$").expect("finding line")
+    Regex::new(r"^(?:#{1,4}\s+|\s*[-*]\s+)\**(F[0-9]+)(?-u:\b)\**([^\r\n]*)$")
+        .expect("finding line")
 });
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,4})\s").expect("heading"));
 static OTHER_SECTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^#{1,4}\s+(?:earlier findings|what is good|verdict)\b").expect("other section")
+    Regex::new(r"(?i)^#{1,4}\s+(?:earlier findings|what is good|verdict)(?-u:\b)")
+        .expect("other section")
 });
 static DETAIL_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:[-*]\s+)?\**(Where|Evidence)\**\s*:([^\r\n]*)$").expect("detail line")
@@ -46,15 +48,15 @@ static FIX_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(?:[-*]\s+)?\**Fix\**\s*:").expect("fix line"));
 static TRIAGE_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^\s*(?:[-*]\s*)?\**(F\d+)\**\s*[:.{DASHES}-]?\s*\**(accept|accepted|reject|rejected|defer|deferred)\**\b[\s.:{DASHES}-]*([^\r\n]*)$"
+        r"(?i)^\s*(?:[-*]\s*)?\**(F[0-9]+)\**\s*[:.{DASHES}-]?\s*\**(accept|accepted|reject|rejected|defer|deferred)\**(?-u:\b)[\s.:{DASHES}-]*([^\r\n]*)$"
     ))
     .expect("triage line")
 });
 static NO_FINDINGS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?im)^\W*no findings\b").expect("no findings"));
+    LazyLock::new(|| Regex::new(r"(?im)^[^0-9A-Za-z_]*no findings(?-u:\b)").expect("no findings"));
 static CHECKABLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)`[^`]+`|\b[0-9a-f]{7,40}\b|[\w@.-]+/[\w@./-]+|\b[\w-]+\.[a-z][a-z0-9]{0,5}\b|\d",
+        r"(?i)`[^`]+`|(?-u:\b)[0-9a-f]{7,40}(?-u:\b)|(?-u:[\w@.-]+)/(?-u:[\w@./-]+)|(?-u:\b[\w-]+\.[a-z][a-z0-9]{0,5}\b)|[0-9]",
     )
     .expect("checkable")
 });
@@ -874,6 +876,30 @@ mod tests {
         };
         let value = loop_json(&info);
         assert_eq!(value["ask"].as_str(), Some(path.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn a_checkable_reason_is_ascii_the_way_javascript_reads_it() {
+        assert!(!points_at_something(
+            "кнопка скрыта намеренно и/или не нужна"
+        ));
+        assert!(!points_at_something("seen on page ３ of the menu"));
+        assert!(points_at_something("fixed in abc1234"));
+        assert!(points_at_something("see src/app.rs"));
+        assert!(points_at_something("takes 3 clicks"));
+    }
+
+    #[test]
+    fn a_finding_id_ends_at_a_non_ascii_letter() {
+        let parsed = parse_findings("## F1é broken layout\n");
+        assert_eq!(
+            parsed
+                .findings
+                .iter()
+                .map(|f| (f.id.as_str(), f.title.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("F1", "é broken layout")]
+        );
     }
 
     #[test]

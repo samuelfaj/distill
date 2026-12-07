@@ -851,14 +851,8 @@ impl<'a> Page<'a> {
         for event in events {
             match event.method.as_str() {
                 "Runtime.consoleAPICalled" => {
-                    if event.params.get("type").and_then(Value::as_str) == Some("error") {
-                        let text = console_text(&event.params);
-                        if !text.starts_with("Failed to load resource") {
-                            problems.push(PageProblem {
-                                kind: "console",
-                                text,
-                            });
-                        }
+                    if let Some(problem) = runtime_console_problem(&event.params) {
+                        problems.push(problem);
                     }
                 }
                 "Log.entryAdded" => {
@@ -902,7 +896,7 @@ impl<'a> Page<'a> {
                         .and_then(|response| response.get("url"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    if status >= 400 && !url.contains("favicon.ico") {
+                    if status >= 400 && !is_favicon(url) {
                         problems.push(PageProblem {
                             kind: "http",
                             text: format!("{status} {url}"),
@@ -1220,6 +1214,21 @@ fn remote_text(value: &Value) -> Option<String> {
     value.get("value").map(Value::to_string)
 }
 
+fn is_favicon(url: &str) -> bool {
+    url.contains("favicon.ico")
+}
+
+fn runtime_console_problem(params: &Value) -> Option<PageProblem> {
+    if params.get("type").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    let text = console_text(params);
+    (!text.starts_with("Failed to load resource")).then_some(PageProblem {
+        kind: "console",
+        text,
+    })
+}
+
 fn log_problem(params: &Value) -> Option<PageProblem> {
     let entry = params.get("entry")?;
     if entry.get("level").and_then(Value::as_str) != Some("error") {
@@ -1468,6 +1477,13 @@ mod tests {
         assert_eq!(log_problem(&resource), None);
         let warning = json!({"entry": {"level": "warning", "text": "careful"}});
         assert_eq!(log_problem(&warning), None);
+        let console = json!({"type": "error", "args": [{"value": "Failed to load resource: net::ERR_FILE_NOT_FOUND"}]});
+        assert_eq!(runtime_console_problem(&console), None);
+        let console =
+            json!({"type": "error", "args": [{"value": "it said Failed to load resource"}]});
+        assert!(runtime_console_problem(&console).is_some());
+        assert!(is_favicon("https://example.test/favicon.ico?v=2"));
+        assert!(!is_favicon("https://example.test/favicon.svg"));
     }
 
     #[test]

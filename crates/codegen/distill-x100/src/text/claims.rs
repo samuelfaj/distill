@@ -442,14 +442,23 @@ pub(crate) fn compare_sentences(
 
 fn is_instruction(sentence: &str) -> bool {
     instruction_regex().find(sentence).is_some_and(|hit| {
-        let rest = &sentence[hit.end()..];
-        !rest.starts_with("'s") && !rest.starts_with("’s")
+        let mut rest = sentence[hit.end()..].chars();
+        let possessive = matches!(rest.next(), Some('\'' | '’'))
+            && rest.next().is_some_and(|c| c.eq_ignore_ascii_case(&'s'));
+        !possessive
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{claim_tags, prose_sentences};
+    use super::{claim_tags, is_instruction, prose_sentences};
+
+    #[test]
+    fn possessive_instruction_check_ignores_case() {
+        assert!(!is_instruction("USE'S value"));
+        assert!(!is_instruction("SET’S value"));
+        assert!(is_instruction("Use it."));
+    }
 
     #[test]
     fn a_sentence_after_an_empty_cleaned_line_keeps_the_paragraph_line() {

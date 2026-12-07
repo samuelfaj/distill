@@ -378,6 +378,7 @@ pub fn self_command() -> Vec<String> {
 
 /// The process entry point: real stdout, stderr, cwd and global folder.
 pub fn main(argv: &[String]) -> i32 {
+    crate::signals::install_handlers();
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
     let mut out = stdout.lock();

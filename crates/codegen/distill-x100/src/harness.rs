@@ -314,7 +314,7 @@ pub fn record_helper(root: &Path, entry: &HelperRecord<'_>) -> std::io::Result<(
         "model": entry.model,
         "requested": entry.requested,
         "builder": entry.builder,
-        "task": entry.task.chars().take(200).collect::<String>(),
+        "task": entry.task,
         "status": entry.status,
         "seconds": entry.seconds,
         "source": "distill",
@@ -398,13 +398,19 @@ pub fn install_shim(global: &Path, exe: &Path) -> std::io::Result<PathBuf> {
     let path = dir.join(name);
     if fs::read_to_string(&path).ok().as_deref() != Some(script.as_str()) {
         let temp = dir.join(format!(".{name}.{}", std::process::id()));
-        fs::write(&temp, &script)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))?;
+        let result = (|| -> std::io::Result<()> {
+            fs::write(&temp, &script)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))?;
+            }
+            fs::rename(&temp, &path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
         }
-        fs::rename(&temp, &path)?;
+        result?;
     }
     Ok(dir)
 }
@@ -594,6 +600,42 @@ mod tests {
         assert_eq!(value["model"], "chatgpt/gpt-6.1-sol");
         assert_eq!(value["source"], "distill");
         assert_eq!(value["type"], "x100-judge");
+    }
+
+    #[test]
+    fn helpers_record_the_whole_task_text() {
+        let temp = project();
+        fs::create_dir_all(temp.path().join(".100x")).expect("dir");
+        let task = format!(
+            "Project folder. {} Question: is the judge on the model asked for?",
+            "x".repeat(300)
+        );
+        let entry = HelperRecord {
+            agent_id: "a1",
+            subagent_type: "x100-judge",
+            builder: "b",
+            model: "m",
+            requested: None,
+            task: &task,
+            status: "finished",
+            seconds: 1,
+        };
+        record_helper(temp.path(), &entry).expect("record");
+        let text = fs::read_to_string(temp.path().join(".100x/helpers.jsonl")).expect("read");
+        let value: Value = serde_json::from_str(text.trim()).expect("json");
+        assert_eq!(value["task"], task);
+    }
+
+    #[test]
+    fn a_shim_that_cannot_be_moved_leaves_no_temporary_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("bin");
+        let name = if cfg!(windows) { "100x.cmd" } else { "100x" };
+        fs::create_dir_all(dir.join(name)).expect("blocking folder");
+        fs::write(dir.join(name).join("keep"), "x").expect("keep");
+        assert!(install_shim(temp.path(), Path::new("/opt/distill")).is_err());
+        let temp_file = dir.join(format!(".{name}.{}", std::process::id()));
+        assert!(!temp_file.exists(), "{} left behind", temp_file.display());
     }
 
     #[test]

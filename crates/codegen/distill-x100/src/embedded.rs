@@ -159,10 +159,6 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
     fs::create_dir_all(global)?;
     let staging = global.join(format!("skills.{}.tmp", std::process::id()));
     remove_path(&staging);
-    let _interrupted = crate::signals::on_interrupt({
-        let staging = staging.clone();
-        move || remove_path(&staging)
-    });
     let _staging = Staging(staging.clone());
     let mut written = 0usize;
     for (skill, prefix) in skill_sources() {
@@ -196,12 +192,40 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
     if dest.exists() && !dest.join(VERSION_FILE).is_file() {
         return Err(foreign_skills(&dest));
     }
-    remove_path(&dest);
-    match fs::rename(&staging, &dest) {
-        Ok(()) => Ok(dest),
+    // Rename the old folder aside and the new one in, then remove the old one,
+    // so a crash never leaves a skills folder with entries but no marker, which
+    // the next start would refuse as a folder 100x did not write.
+    let old = global.join(format!("skills.{}.old", std::process::id()));
+    remove_path(&old);
+    let had_dest = dest.exists();
+    if had_dest {
+        fs::rename(&dest, &old)?;
+    }
+    let renamed = if injected_replace_failure() {
+        Err(std::io::Error::other("injected replace failure"))
+    } else {
+        fs::rename(&staging, &dest)
+    };
+    match renamed {
+        Ok(()) => {
+            if had_dest {
+                remove_path(&old);
+            }
+            Ok(dest)
+        }
         // Another process extracted the same content first.
-        Err(_) if marker_is(&dest, &hash) => Ok(dest),
-        Err(error) => Err(error),
+        Err(_) if marker_is(&dest, &hash) => {
+            if had_dest {
+                remove_path(&old);
+            }
+            Ok(dest)
+        }
+        Err(error) => {
+            if had_dest {
+                let _ = fs::rename(&old, &dest);
+            }
+            Err(error)
+        }
     }
 }
 
@@ -243,6 +267,7 @@ impl Drop for Staging {
 #[cfg(test)]
 thread_local! {
     static FAIL_AFTER_WRITES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static FAIL_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Test-only: fails the extraction once `written` files are on disk.
@@ -254,6 +279,18 @@ fn injected_failure(written: usize) -> bool {
     #[cfg(not(test))]
     {
         let _ = written;
+        false
+    }
+}
+
+/// Test-only: fails the rename that puts the new skills folder in place.
+fn injected_replace_failure() -> bool {
+    #[cfg(test)]
+    {
+        FAIL_REPLACE.with(|flag| flag.get())
+    }
+    #[cfg(not(test))]
+    {
         false
     }
 }
@@ -318,11 +355,43 @@ mod tests {
         let extracted = extract_skills(temp.path()).expect("extract");
         assert!(extracted.join("100x/SKILL.md").is_file());
         assert!(!dest.join("old").exists());
+        assert!(
+            !temp
+                .path()
+                .join(format!("skills.{}.old", std::process::id()))
+                .exists()
+        );
         assert_eq!(
             fs::read_to_string(dest.join(VERSION_FILE))
                 .expect("marker")
                 .trim(),
             content_hash()
+        );
+    }
+
+    #[test]
+    fn a_replace_that_cannot_finish_puts_the_old_skills_back() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dest = temp.path().join("skills");
+        fs::create_dir_all(dest.join("old")).expect("old");
+        fs::write(dest.join(VERSION_FILE), "stale\n").expect("marker");
+        FAIL_REPLACE.with(|flag| flag.set(true));
+        let result = extract_skills(temp.path());
+        FAIL_REPLACE.with(|flag| flag.set(false));
+        assert!(result.is_err(), "the failed replace reports the error");
+        assert!(
+            dest.join("old").is_dir(),
+            "the old skills folder is back in place"
+        );
+        assert_eq!(
+            fs::read_to_string(dest.join(VERSION_FILE)).expect("marker"),
+            "stale\n"
+        );
+        assert!(
+            !temp
+                .path()
+                .join(format!("skills.{}.old", std::process::id()))
+                .exists()
         );
     }
 

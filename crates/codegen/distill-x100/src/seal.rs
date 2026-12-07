@@ -30,9 +30,10 @@ pub fn signing_key(global: &Path, create: bool) -> Result<Option<String>, Fail> 
         return Ok(None);
     }
     let key = random_hex();
-    let temp = global.join(format!("audit.key.{}", std::process::id()));
-    // A copy left by a crash would block the write below, as it does upstream.
-    let _ = fs::remove_file(&temp);
+    // A name of its own per thread: two subagents that finish together must
+    // never link each other's temporary file into place.
+    let nonce: u32 = rand::random();
+    let temp = global.join(format!("audit.key.{}.{nonce:08x}", std::process::id()));
     let result = (|| -> std::io::Result<()> {
         fs::create_dir_all(global)?;
         write_private(&temp, &format!("{key}\n"))?;
@@ -40,7 +41,9 @@ pub fn signing_key(global: &Path, create: bool) -> Result<Option<String>, Fail> 
     })();
     let _ = fs::remove_file(&temp);
     match result {
-        Ok(()) => Ok(Some(key)),
+        // The link succeeded, so this process's key is in the file; read it
+        // back for the caller, as upstream returns what is now saved.
+        Ok(()) => Ok(Some(read_key(global).unwrap_or(key))),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             // Another process wrote the key first; use that one when it is readable.
             read_key(global)
@@ -61,9 +64,33 @@ fn read_key(global: &Path) -> Option<String> {
 /// The upstream message for a key that cannot be saved.
 fn key_failure(global: &Path, error: &std::io::Error) -> Fail {
     Fail::new(format!(
-        "100x could not save its signing key in {} ({error}). It signs what its tools measure, and finish refuses a run that is not signed. Make that folder writable, or set X100_HOME to one that is.",
-        global.display()
+        "100x could not save its signing key in {} ({}). It signs what its tools measure, and finish refuses a run that is not signed. Make that folder writable, or set X100_HOME to one that is.",
+        global.display(),
+        error_code(error)
     ))
+}
+
+/// The OS error code Node reports as `error.code`, such as `EACCES`; the
+/// message itself when the error carries no code.
+fn error_code(error: &std::io::Error) -> String {
+    #[cfg(unix)]
+    if let Some(code) = error.raw_os_error() {
+        // errno values for the errors a key write can hit, the same numbers on
+        // Linux and macOS.
+        let name = match code {
+            1 => "EPERM",
+            2 => "ENOENT",
+            13 => "EACCES",
+            17 => "EEXIST",
+            20 => "ENOTDIR",
+            21 => "EISDIR",
+            28 => "ENOSPC",
+            30 => "EROFS",
+            _ => return error.to_string(),
+        };
+        return name.to_owned();
+    }
+    error.to_string()
 }
 
 #[cfg(unix)]
@@ -209,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_temporary_key_file_is_removed_before_a_new_key_is_written() {
+    fn a_stale_temporary_key_file_does_not_block_a_new_key() {
         let temp = tempfile::tempdir().expect("tempdir");
         let global = temp.path().join("global");
         fs::create_dir_all(&global).expect("global");
@@ -219,7 +246,6 @@ mod tests {
             .expect("key")
             .expect("a key was made");
         assert_eq!(key.len(), 64);
-        assert!(!stale.exists());
         assert_eq!(
             fs::read_to_string(key_file(&global)).expect("read").trim(),
             key
@@ -237,6 +263,37 @@ mod tests {
             "{}",
             error.message
         );
+        assert!(
+            error.message.contains("(EEXIST)"),
+            "the OS error code, as upstream prints it: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn concurrent_key_creation_returns_the_key_that_is_saved() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let keys: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..16)
+                .map(|_| {
+                    scope.spawn(|| {
+                        signing_key(&global, true)
+                            .expect("key")
+                            .expect("a key was made")
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("thread"))
+                .collect()
+        });
+        let saved = read_key(&global).expect("saved key");
+        assert_eq!(saved.len(), 64);
+        for key in keys {
+            assert_eq!(key, saved);
+        }
     }
 
     #[test]

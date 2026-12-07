@@ -480,7 +480,13 @@ impl Controller {
                 }
                 None => {}
             }
-            children.insert(id.to_owned(), Slot::Starting { url: url_text, port });
+            children.insert(
+                id.to_owned(),
+                Slot::Starting {
+                    url: url_text,
+                    port,
+                },
+            );
         }
         let spawned = spawn_shell(
             &command,
@@ -1614,11 +1620,7 @@ mod tests {
             "runCmd": "echo $$ >> spawned.txt; sleep 30",
             "review": { "status": "reviewed" }
         });
-        fs::write(
-            temp.path().join("runs.jsonl"),
-            format!("{row}\n"),
-        )
-        .expect("registry");
+        fs::write(temp.path().join("runs.jsonl"), format!("{row}\n")).expect("registry");
         let controller = Arc::new(Controller::new());
         let barrier = Arc::new(Barrier::new(2));
         let handles: Vec<_> = (0..2)

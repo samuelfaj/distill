@@ -412,7 +412,10 @@ mod tests {
     fn finished_at_accepts_the_date_forms_date_parse_reads() {
         assert!(parse_ms("2026-11-15").is_some(), "date alone");
         assert!(parse_ms("2026-11-15T03:00").is_some(), "time, no zone");
-        assert!(parse_ms("2026-11-15T03:00:00").is_some(), "seconds, no zone");
+        assert!(
+            parse_ms("2026-11-15T03:00:00").is_some(),
+            "seconds, no zone"
+        );
         assert!(parse_ms("2026-11-15T03:00:00.000Z").is_some(), "UTC");
         assert!(parse_ms("2026-11-15T03:00:00+01:00").is_some(), "offset");
         assert!(parse_ms("not a date").is_none());

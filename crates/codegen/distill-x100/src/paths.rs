@@ -39,7 +39,7 @@ pub fn find_project_root(from: &Path, global: &Path) -> Option<PathBuf> {
     let mut dir = Some(from);
     while let Some(current) = dir {
         let candidate = current.join(PROJECT_DIR);
-        if candidate.is_dir()
+        if candidate.exists()
             && !same_folder(&candidate, global)
             && !candidate.join("install.json").exists()
         {
@@ -74,6 +74,20 @@ mod tests {
         let folder = global_from(Some("rel/x100".into()));
         assert!(folder.is_absolute(), "{}", folder.display());
         assert!(folder.ends_with("rel/x100"), "{}", folder.display());
+    }
+
+    #[test]
+    fn a_regular_file_named_100x_still_marks_its_folder() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("home/.100x");
+        std::fs::create_dir_all(&global).expect("global");
+        let project = temp.path().join("work/app");
+        std::fs::create_dir_all(project.join("src")).expect("src");
+        std::fs::write(project.join(".100x"), "not a folder").expect("file");
+        assert_eq!(
+            find_project_root(&project.join("src"), &global),
+            Some(project.clone())
+        );
     }
 
     #[test]

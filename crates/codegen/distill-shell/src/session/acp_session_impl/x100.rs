@@ -188,17 +188,7 @@ impl SessionActor {
     pub(super) fn x100_judge_model(&self, session_model: &str) -> Option<String> {
         let config = crate::config::load_effective_config().ok()?;
         let pins = config.get("subagents")?.get("models")?;
-        let available = self.models_manager.models();
-        ["x100-judge", "code-reviewer"]
-            .iter()
-            .filter_map(|name| pins.get(*name)?.as_str())
-            .map(str::trim)
-            .filter(|model| !model.is_empty() && *model != session_model)
-            .find(|model| {
-                crate::agent::config::find_model_by_id(&available, model)
-                    .is_some_and(|entry| entry.info.user_selectable)
-            })
-            .map(str::to_owned)
+        judge_model_from_pins(pins, session_model, &self.models_manager.models())
     }
 
     /// The lines after the verification status of a 100x turn: how the
@@ -242,20 +232,46 @@ fn relative_changed_files(ledger: &std::path::Path, changed: &[std::path::PathBu
         .collect()
 }
 
+fn canonical_model_id(
+    available: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
+    model: &str,
+) -> String {
+    crate::agent::config::find_model_by_id(available, model)
+        .map(|entry| entry.info.model.clone())
+        .unwrap_or_else(|| model.to_owned())
+}
+
+/// The first configured judge pin this session can start that resolves to a
+/// model other than the session's. A pin naming the session model by its
+/// other id is skipped, so the next pin is tried.
+fn judge_model_from_pins(
+    pins: &toml::Value,
+    session_model: &str,
+    available: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
+) -> Option<String> {
+    let session = canonical_model_id(available, session_model);
+    ["x100-judge", "code-reviewer"]
+        .iter()
+        .filter_map(|name| pins.get(*name)?.as_str())
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .find(|model| {
+            crate::agent::config::find_model_by_id(available, model)
+                .filter(|entry| entry.info.user_selectable)
+                .is_some_and(|entry| entry.info.model != session)
+        })
+        .map(str::to_owned)
+}
+
 fn judge_line_with_models(
     session_model: &str,
     reviewers: &[String],
     available: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
 ) -> String {
-    let canonical = |model: &str| {
-        crate::agent::config::find_model_by_id(available, model)
-            .map(|entry| entry.info.model.clone())
-            .unwrap_or_else(|| model.to_owned())
-    };
-    let session = canonical(session_model);
+    let session = canonical_model_id(available, session_model);
     let mut models: Vec<String> = Vec::new();
     for reviewer in reviewers {
-        let model = canonical(reviewer);
+        let model = canonical_model_id(available, reviewer);
         if !models.contains(&model) {
             models.push(model);
         }
@@ -272,6 +288,20 @@ fn judge_line_with_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn model_entry(model: &str) -> crate::agent::config::ModelEntry {
+        crate::agent::config::ModelEntry {
+            info: crate::agent::config::ModelInfo {
+                model: model.to_owned(),
+                ..Default::default()
+            },
+            mtls_cert_dir: None,
+            api_key: None,
+            env_key: None,
+            auth_provider: None,
+            api_base_url: None,
+        }
+    }
 
     #[test]
     fn the_root_directive_states_the_skill_and_a_subagent_gets_its_task_only() {
@@ -315,25 +345,35 @@ mod tests {
     /// catalog key and its slug naming one model compare equal.
     #[test]
     fn the_judge_line_names_the_reviewer_model_by_canonical_id() {
-        let entry = |model: &str| crate::agent::config::ModelEntry {
-            info: crate::agent::config::ModelInfo {
-                model: model.to_owned(),
-                ..Default::default()
-            },
-            mtls_cert_dir: None,
-            api_key: None,
-            env_key: None,
-            auth_provider: None,
-            api_base_url: None,
-        };
         let models = indexmap::IndexMap::from([
-            ("judge-key".to_owned(), entry("judge/slug")),
-            ("session-key".to_owned(), entry("session/slug")),
+            ("judge-key".to_owned(), model_entry("judge/slug")),
+            ("session-key".to_owned(), model_entry("session/slug")),
         ]);
         let line = judge_line_with_models("session-key", &["judge-key".to_owned()], &models);
         assert_eq!(line, "Judge: judge/slug.");
         let line = judge_line_with_models("session-key", &["session/slug".to_owned()], &models);
         assert!(line.contains("self-review"), "{line}");
+    }
+
+    /// A pin naming the session model by its other id must be skipped so an
+    /// independent judge behind it is still tried.
+    #[test]
+    fn a_judge_pin_that_resolves_to_the_session_model_is_skipped() {
+        let models = indexmap::IndexMap::from([
+            ("judge-key".to_owned(), model_entry("judge/slug")),
+            ("session-key".to_owned(), model_entry("session/slug")),
+        ]);
+        let pins: toml::Value =
+            toml::from_str("x100-judge = \"session/slug\"\ncode-reviewer = \"judge-key\"\n")
+                .unwrap();
+        assert_eq!(
+            judge_model_from_pins(&pins, "session-key", &models),
+            Some("judge-key".to_owned())
+        );
+        let pins: toml::Value =
+            toml::from_str("x100-judge = \"session-key\"\ncode-reviewer = \"session/slug\"\n")
+                .unwrap();
+        assert_eq!(judge_model_from_pins(&pins, "session-key", &models), None);
     }
 
     /// A background child is not in `live_ids`; the driver must still stop

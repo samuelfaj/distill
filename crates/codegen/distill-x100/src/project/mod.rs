@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::runlog::decisions::{self, COLUMNS};
 use crate::{Fail, jsonfile, paths, seal, tsv};
 
+pub mod must_not_break;
 pub mod prompt;
 pub mod triggers;
 

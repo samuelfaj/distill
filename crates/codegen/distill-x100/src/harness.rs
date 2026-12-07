@@ -12,6 +12,34 @@ use serde_json::{Value, json};
 
 use crate::verify::{self, RowState};
 
+/// The folder whose `verify/ledger.tsv` covers work in `cwd`, found the way
+/// `100x verify` finds it: the 100x project, else the git top level, else `cwd`.
+pub fn ledger_root(cwd: &Path, global: &Path) -> PathBuf {
+    if let Some(found) = crate::paths::find_project_root(cwd, global) {
+        return found;
+    }
+    match crate::git::git(cwd, &["rev-parse", "--show-toplevel"]) {
+        Some(top) => PathBuf::from(top),
+        None => cwd.to_path_buf(),
+    }
+}
+
+/// `path` relative to `root` with `/`, or `None` when it is outside `root`.
+pub fn relative_to(root: &Path, path: &Path) -> Option<String> {
+    let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let path = match (
+        path.parent()
+            .and_then(|parent| dunce::canonicalize(parent).ok()),
+        path.file_name(),
+    ) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    };
+    path.strip_prefix(&root)
+        .ok()
+        .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+}
+
 /// Whether property checks are on for `root` (`verify.enabled`, true unless
 /// the owner turned it off). A settings file that does not parse counts as on.
 pub fn verify_enabled(root: &Path, global: &Path) -> bool {
@@ -256,8 +284,10 @@ pub fn record_helper(root: &Path, entry: &HelperRecord<'_>) -> std::io::Result<(
     let line = json!({
         "at": crate::tsv::timestamp(chrono::Utc::now()),
         "agentId": entry.agent_id,
+        "type": entry.subagent_type,
         "model": entry.model,
         "requested": entry.requested,
+        "builder": entry.builder,
         "task": entry.task.chars().take(200).collect::<String>(),
         "status": entry.status,
         "seconds": entry.seconds,
@@ -270,9 +300,50 @@ pub fn record_helper(root: &Path, entry: &HelperRecord<'_>) -> std::io::Result<(
     writeln!(file, "{line}")
 }
 
+/// Writes `<global>/bin/100x` (and `100x.cmd` on Windows), which runs
+/// `<exe> x100`, and returns the folder to put first on a shell's PATH.
+pub fn install_shim(global: &Path, exe: &Path) -> std::io::Result<PathBuf> {
+    let dir = global.join("bin");
+    fs::create_dir_all(&dir)?;
+    let exe = exe.to_string_lossy();
+    #[cfg(windows)]
+    let (name, script) = ("100x.cmd", format!("@echo off\r\n\"{exe}\" x100 %*\r\n"));
+    #[cfg(not(windows))]
+    let (name, script) = (
+        "100x",
+        format!(
+            "#!/bin/sh\nexec '{}' x100 \"$@\"\n",
+            exe.replace('\'', "'\\''")
+        ),
+    );
+    let path = dir.join(name);
+    if fs::read_to_string(&path).ok().as_deref() != Some(script.as_str()) {
+        let temp = dir.join(format!(".{name}.{}", std::process::id()));
+        fs::write(&temp, &script)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))?;
+        }
+        fs::rename(&temp, &path)?;
+    }
+    Ok(dir)
+}
+
+/// The shim folder for a shell's PATH, when the shim exists.
+pub fn shim_dir() -> Option<PathBuf> {
+    let dir = crate::paths::global_dir().join("bin");
+    let name = if cfg!(windows) { "100x.cmd" } else { "100x" };
+    dir.join(name).is_file().then_some(dir)
+}
+
 /// One finished subagent, as the harness saw it.
 pub struct HelperRecord<'a> {
     pub agent_id: &'a str,
+    /// The subagent type, such as `x100-judge`.
+    pub subagent_type: &'a str,
+    /// The session's own model, so a judge on the same model reads as a self-review.
+    pub builder: &'a str,
     /// The model that ran.
     pub model: &'a str,
     /// The model the spawn asked for, when it named one.
@@ -355,6 +426,24 @@ mod tests {
     }
 
     #[test]
+    fn paths_outside_the_ledger_root_have_no_relative_form() {
+        let temp = project();
+        let inside = temp.path().join("src/a.mjs");
+        assert_eq!(
+            relative_to(temp.path(), &inside).as_deref(),
+            Some("src/a.mjs")
+        );
+        assert_eq!(
+            relative_to(&temp.path().join("src"), &temp.path().join("README.md")),
+            None
+        );
+        assert_eq!(
+            ledger_root(&temp.path().join("src"), &temp.path().join("g")),
+            temp.path().join("src")
+        );
+    }
+
+    #[test]
     fn verification_off_has_no_gaps() {
         let temp = project();
         let global = temp.path().join("global");
@@ -394,6 +483,8 @@ mod tests {
         let temp = project();
         let entry = HelperRecord {
             agent_id: "a1",
+            subagent_type: "x100-judge",
+            builder: "subq-savant-1.4",
             model: "chatgpt/gpt-6.1-sol",
             requested: Some("chatgpt/gpt-6.1-sol"),
             task: "judge round 1",
@@ -408,5 +499,27 @@ mod tests {
         let value: Value = serde_json::from_str(text.trim()).expect("json");
         assert_eq!(value["model"], "chatgpt/gpt-6.1-sol");
         assert_eq!(value["source"], "distill");
+        assert_eq!(value["type"], "x100-judge");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shim_runs_the_x100_subcommand_of_the_executable() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = install_shim(temp.path(), Path::new("/opt/it's/distill")).expect("shim");
+        let script = fs::read_to_string(dir.join("100x")).expect("read");
+        assert_eq!(
+            script,
+            "#!/bin/sh\nexec '/opt/it'\\''s/distill' x100 \"$@\"\n"
+        );
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(dir.join("100x"))
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
     }
 }

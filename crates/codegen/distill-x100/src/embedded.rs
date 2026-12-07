@@ -17,6 +17,7 @@ const REFERENCES: &str = "skills/100x/references/";
 const ADDENDUM: &str = "distill/ADDENDUM.md";
 const ADDENDUM_UNSLOP: &str = "distill/ADDENDUM-unslop.md";
 const APPS: &str = "distill/apps.md";
+const AGENTS: &str = "distill/agents/";
 const VERSION_FILE: &str = ".distill-x100-version";
 
 /// The bytes of an embedded file by its path, such as `skills/100x/SKILL.md`.
@@ -102,6 +103,43 @@ pub fn skill_markdown(skill: &str, upstream: &str) -> String {
         upstream.trim_end(),
         text(addendum).unwrap_or_default()
     )
+}
+
+/// The body of an embedded skill as a session states it: the Distill
+/// `SKILL.md` without its frontmatter.
+pub fn skill_body(skill: &str) -> Option<String> {
+    let (_, prefix) = skill_sources()
+        .into_iter()
+        .find(|(name, _)| name == skill)?;
+    let markdown = skill_markdown(skill, text(&format!("{prefix}SKILL.md"))?);
+    let body = markdown
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .map_or(markdown.as_str(), |(_, body)| body);
+    Some(body.trim_start().to_owned())
+}
+
+/// The agent definitions Distill ships with 100x, by file name.
+pub fn agents() -> Vec<(&'static str, &'static [u8])> {
+    FILES
+        .iter()
+        .filter_map(|(name, bytes)| Some((name.strip_prefix(AGENTS)?, *bytes)))
+        .collect()
+}
+
+/// Extracts the skills and the agents. Returns the skills folder and the
+/// agents folder, which skill and agent discovery scan.
+pub fn extract(global: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
+    let skills = extract_skills(global)?;
+    let agents = global.join("agents");
+    fs::create_dir_all(&agents)?;
+    for (name, bytes) in self::agents() {
+        let target = agents.join(name);
+        if fs::read(&target).ok().as_deref() != Some(bytes) {
+            fs::write(&target, bytes)?;
+        }
+    }
+    Ok((skills, agents))
 }
 
 /// Extracts every skill to `<global>/skills/<name>/` and returns that folder.
@@ -199,6 +237,14 @@ mod tests {
         assert!(unslop.contains("`100x text`"));
         assert!(dir.join("100x/references/core.md").is_file());
         assert!(dir.join("prove-it/SKILL.md").is_file());
+        let body = skill_body("100x").expect("body");
+        assert!(
+            body.starts_with("# 100x"),
+            "frontmatter stripped: {}",
+            &body[..40]
+        );
+        let (_, agents) = extract(temp.path()).expect("extract all");
+        assert!(agents.join("x100-judge.md").is_file());
         fs::write(dir.join("100x/extra.txt"), "x").expect("write");
         extract_skills(temp.path()).expect("again");
         assert!(

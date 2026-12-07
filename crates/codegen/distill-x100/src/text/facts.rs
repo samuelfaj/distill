@@ -505,24 +505,29 @@ fn percent_numbered_end(text: &str, start: usize) -> Option<usize> {
     if !(1..=2).contains(&digits) {
         return None;
     }
-    let mut at = digits;
-    if rest[at..].starts_with('!') {
-        let close = rest[at + 1..].find('!')?;
-        let body = &rest[at + 1..at + 1 + close];
-        if body.chars().any(|c| c.is_whitespace()) {
-            return None;
-        }
-        at += 1 + close + 1;
-    }
-    let end = start + 1 + at;
-    if text[end..]
-        .chars()
-        .next()
-        .is_some_and(|c| is_word(c) || c == '%' || c == '$')
+    let at = digits;
+    let mut with_bang = None;
+    if rest[at..].starts_with('!')
+        && let Some(close) = rest[at + 1..].find('!')
     {
-        return None;
+        let body = &rest[at + 1..at + 1 + close];
+        if !body.chars().any(|c| c.is_whitespace()) {
+            with_bang = Some(at + 1 + close + 1);
+        }
     }
-    Some(end)
+    // The trailing lookahead prefers the longest match, then the bare `%N`
+    // form, as the upstream regex backtracks.
+    for at in [with_bang, Some(digits)].into_iter().flatten() {
+        let end = start + 1 + at;
+        if !text[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| is_word(c) || c == '%' || c == '$')
+        {
+            return Some(end);
+        }
+    }
+    None
 }
 
 fn dollar_named_end(text: &str, start: usize) -> Option<usize> {
@@ -2006,5 +2011,14 @@ mod tests {
     fn each_other_is_not_a_universal() {
         assert_eq!(tone_of("They help each other every day.").absolutes, 1);
         assert_eq!(tone_of("They help each other.").absolutes, 0);
+    }
+
+    #[test]
+    fn percent_numbered_placeholder_without_a_name_suffix_still_counts() {
+        assert_eq!(placeholders_of("Hello %1!", true), ["%1"]);
+        assert_eq!(placeholders_of("a %1!a!b! b", true), ["%1"]);
+        assert_eq!(placeholders_of("a %1!x y! b", true), ["%1"]);
+        assert_eq!(placeholders_of("a %1!x! b", true), ["%1!x!"]);
+        assert_eq!(placeholders_of("a %12!abc! b", true), ["%12!abc!"]);
     }
 }

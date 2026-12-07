@@ -243,7 +243,11 @@ A scheduled task outlives this command, so `prompt` and `record` refuse unless t
 pub fn run_watchdog(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let parsed = args::parse(argv, &[("minutes", true)], true)?;
     let sub = parsed.positionals.first().map(String::as_str);
-    let arg = parsed.positionals.get(1).map(String::as_str);
+    let arg = parsed
+        .positionals
+        .get(1)
+        .map(String::as_str)
+        .filter(|arg| !arg.is_empty());
     let root = project::require_root(&ctx.cwd, &ctx.global)?;
     let effective = config::load(&ctx.cwd, &ctx.global)?.effective;
     let number = |name: &str, fallback: f64| -> Result<f64, Fail> {
@@ -409,6 +413,17 @@ mod tests {
         assert!(out.contains("`subagent_type: \"general-purpose\"`"));
         assert!(out.contains("`background: true`"));
         assert!(out.contains("Then run `100x night record tiny-budget-tracker <taskId>`."));
+    }
+
+    #[test]
+    fn watchdog_record_refuses_an_empty_task_id_before_looking_for_an_end() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        let global = temp.path().join("global");
+        std::fs::create_dir_all(root.join(".100x")).expect("project");
+        let (code, _, err) = crate::cli::tests::run_in(&root, &global, &["watchdog", "record", ""]);
+        assert_ne!(code, 0);
+        assert!(err.contains("record needs the id"), "{err}");
     }
 
     #[test]

@@ -302,6 +302,46 @@ pub fn record_helper(root: &Path, entry: &HelperRecord<'_>) -> std::io::Result<(
     writeln!(file, "{line}")
 }
 
+/// Writes a receipt for a finished subagent at `<global>/receipts/<agentId>.json`,
+/// in the upstream receipt format and sealed with this machine's key, so
+/// `100x eval bakeoff mark --receipt` reads the model that really ran.
+pub fn write_receipt(
+    global: &Path,
+    entry: &HelperRecord<'_>,
+    tokens: Option<u64>,
+) -> Result<PathBuf, crate::Fail> {
+    let safe: String = entry
+        .agent_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let file = global.join("receipts").join(format!("{safe}.json"));
+    let requested = entry.requested.unwrap_or(entry.model);
+    let body = json!({
+        "version": 1,
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "status": entry.status,
+        "requested": { "id": requested, "params": [] },
+        "ran": { "id": entry.model, "params": [] },
+        "modelCheck": if requested == entry.model { "ok" } else { "mismatch" },
+        "differences": [],
+        "seconds": entry.seconds,
+        "tokens": tokens,
+        "agentId": entry.agent_id,
+        "runId": entry.agent_id,
+        "sdkVersion": "distill",
+    });
+    crate::jsonfile::write(&file, &body)?;
+    crate::seal::seal_file(global, &file)?;
+    Ok(file)
+}
+
 /// Writes `<global>/bin/100x` (and `100x.cmd` on Windows), which runs
 /// `<exe> x100`, and returns the folder to put first on a shell's PATH.
 pub fn install_shim(global: &Path, exe: &Path) -> std::io::Result<PathBuf> {
@@ -513,6 +553,31 @@ mod tests {
         assert_eq!(value["model"], "chatgpt/gpt-6.1-sol");
         assert_eq!(value["source"], "distill");
         assert_eq!(value["type"], "x100-judge");
+    }
+
+    #[test]
+    fn a_receipt_is_sealed_and_names_the_model_that_ran() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let entry = HelperRecord {
+            agent_id: "agent/1",
+            subagent_type: "general-purpose",
+            builder: "b",
+            model: "m-ran",
+            requested: Some("m-asked"),
+            task: "t",
+            status: "finished",
+            seconds: 3,
+        };
+        let file = write_receipt(temp.path(), &entry, Some(10)).expect("receipt");
+        assert!(file.ends_with("receipts/agent_1.json"));
+        let value: Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("read")).expect("json");
+        assert_eq!(value["ran"]["id"], "m-ran");
+        assert_eq!(value["modelCheck"], "mismatch");
+        assert_eq!(
+            crate::seal::seal_state(temp.path(), &file),
+            crate::seal::SealState::Ok
+        );
     }
 
     #[cfg(unix)]

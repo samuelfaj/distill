@@ -11,7 +11,7 @@ What is copied, unmodified:
 - `skills/`: the thirteen skills, their references and their assets.
 - `standalone/prove-it/`: the standalone proof skill.
 - `vendor/unslop-text/SKILL.md` and `vendor/unslop-text/references/`: the writing companion skill.
-- `briefs.json`: the upstream evaluation briefs (`evals/briefs.json`).
+- `evals/`: `briefs.json`, `triggers.json` and `PROTOCOL.md` from the upstream `evals/` folder, for `100x eval`.
 
 What is not copied: the Node command line tool (`bin/`, `lib/`, `scripts/`) and the unslop-text scripts.
 Distill implements the `100x` command in Rust in `../src`, and the text commands in `../src/text`.

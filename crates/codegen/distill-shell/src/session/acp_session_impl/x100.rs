@@ -51,10 +51,14 @@ impl SessionActor {
         if !self.x100_proof_enforced() {
             return None;
         }
+        let written = written_paths(output);
+        if written.is_empty() {
+            return None;
+        }
         let cwd = self.tool_context.cwd.as_path();
         let global = distill_x100::paths::global_dir();
         let root = distill_x100::harness::ledger_root(cwd, &global);
-        let notices: Vec<String> = written_paths(output)
+        let notices: Vec<String> = written
             .iter()
             .map(|path| {
                 if path.is_absolute() {
@@ -321,6 +325,65 @@ mod tests {
     fn a_result_that_wrote_nothing_has_no_paths() {
         use distill_tools::types::output::{TextOutput, ToolOutput};
         assert!(written_paths(&ToolOutput::Text(TextOutput::from("ok".to_owned()))).is_empty());
+    }
+
+    /// Every tool result calls the write notice, so a result that wrote no
+    /// files must not shell out to `git rev-parse` for the ledger root.
+    #[cfg(unix)]
+    #[serial_test::serial]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_tool_result_that_wrote_nothing_runs_no_git() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let real_git = String::from_utf8(
+            std::process::Command::new("sh")
+                .args(["-c", "command -v git"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let real_git = real_git.trim();
+        let shim_dir = tempfile::tempdir().unwrap();
+        let log = shim_dir.path().join("git.log");
+        let shim = shim_dir.path().join("git");
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                log.display(),
+                real_git
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let _path = distill_test_support::EnvGuard::set(
+            "PATH",
+            format!("{}:{}", shim_dir.path().display(), path.to_string_lossy()),
+        );
+        let home = tempfile::tempdir().unwrap();
+        let _home = distill_test_support::EnvGuard::set("X100_HOME", home.path());
+        let project = tempfile::tempdir().unwrap();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut actor = super::support::plain_actor().await;
+                actor
+                    .execution_mode
+                    .store(distill_tool_types::ExecutionMode::X100);
+                actor.tool_context.cwd =
+                    distill_paths::AbsPathBuf::new(project.path().to_path_buf()).unwrap();
+                let output = distill_tools::types::output::ToolOutput::Text(
+                    distill_tools::types::output::TextOutput::from("ok".to_owned()),
+                );
+                assert!(actor.x100_write_notice(&output).is_none());
+            })
+            .await;
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !calls.contains(project.path().to_str().unwrap()),
+            "a result that wrote no files still ran git: {calls}"
+        );
     }
 
     /// The patch's files are relative to the git top level, which can sit

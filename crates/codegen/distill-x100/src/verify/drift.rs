@@ -116,12 +116,12 @@ pub fn drift(root: &Path, rows: &[Row]) -> Drift {
                 continue;
             }
             let entry = seen.entry(file.clone()).or_insert_with(|| {
-                let path = root.join(&file);
+                let path = super::inside(root, &file);
                 let version = fs::metadata(&path)
                     .ok()
                     .filter(|meta| meta.len() <= BIGGEST)
-                    .and_then(|_| fs::read_to_string(&path).ok())
-                    .and_then(|text| engine_version(&text));
+                    .and_then(|_| fs::read(&path).ok())
+                    .and_then(|bytes| engine_version(&String::from_utf8_lossy(&bytes)));
                 Seen {
                     version,
                     rows: Vec::new(),
@@ -338,6 +338,50 @@ mod tests {
         let seven = drift_note(&drift).expect("note");
         assert!(seven.contains("  and 1 more"));
         assert!(!seven.contains("verify/f6.mjs"));
+    }
+
+    #[test]
+    fn a_covered_check_file_with_a_leading_slash_is_read_inside_the_project() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("verify")).expect("verify");
+        fs::write(root.join("verify/old.check.mjs"), "// ---- ENGINE.\n").expect("old");
+        let rows = vec![row(&[
+            ("id", "old-rule"),
+            ("kind", "invariant"),
+            ("covers", "/verify/old.check.mjs"),
+            ("command", ""),
+        ])];
+        let found = drift(root, &rows);
+        assert_eq!(
+            found
+                .older
+                .iter()
+                .map(|item| item.file.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/verify/old.check.mjs"]
+        );
+    }
+
+    #[test]
+    fn a_check_file_that_is_not_utf8_is_still_read() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("verify")).expect("verify");
+        fs::write(
+            root.join("verify/old.check.mjs"),
+            b"// ---- ENGINE.\n\xFF\n",
+        )
+        .expect("old");
+        let rows = vec![row(&[
+            ("id", "old-rule"),
+            ("kind", "invariant"),
+            ("covers", "verify/old.check.mjs"),
+            ("command", ""),
+        ])];
+        let found = drift(root, &rows);
+        assert_eq!(found.older.len(), 1, "{found:?}");
+        assert_eq!(found.older[0].version, 1);
     }
 
     #[test]

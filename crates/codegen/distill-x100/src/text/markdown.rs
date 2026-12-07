@@ -565,7 +565,7 @@ fn fence_opener(line: &str, list_indent: Option<usize>) -> Option<Fence> {
     }
     let loose = list_indent.is_some() && !quoted;
     let limit = if loose {
-        list_indent.unwrap_or(0) + 3
+        list_indent.unwrap_or(0).saturating_add(3)
     } else {
         3
     };
@@ -646,7 +646,7 @@ pub(crate) fn table_row_flags(lines: &[String]) -> Vec<bool> {
             }
             continue;
         }
-        if let Some(open) = fence_opener(line, None) {
+        if let Some(open) = fence_opener(line, Some(usize::MAX)) {
             fence = Some(open);
             in_table = false;
             continue;
@@ -1217,7 +1217,7 @@ fn finish_block(block: Current, bold_count_re: &Regex) -> Block {
 
 #[cfg(test)]
 mod tests {
-    use super::mask_placeholders;
+    use super::{mask_placeholders, table_row_flags};
 
     #[test]
     fn mask_placeholders_masks_string_tokens_and_strips_markup() {
@@ -1225,5 +1225,14 @@ mod tests {
         assert_eq!(mask_placeholders("Hi [[x]]"), "Hi X");
         assert_eq!(mask_placeholders("Hi §a"), "Hi");
         assert_eq!(mask_placeholders("Hi |cFFFFFFFF"), "Hi");
+    }
+
+    #[test]
+    fn an_indented_fence_hides_pipe_rows_from_tables() {
+        let lines: Vec<String> = ["    ```", "    | a | b |", "    ```"]
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect();
+        assert_eq!(table_row_flags(&lines), [false, false, false]);
     }
 }

@@ -349,11 +349,11 @@ pub fn solo_proof(text: &str) -> bool {
 }
 
 static LIST_ITEM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(?:[-*]|\d+[.)])\s+(\S.*)$").expect("list item"));
+    LazyLock::new(|| Regex::new(r"^\s*(?:[-*]|\d+[.)])\s+(\S[^\r\n]*)$").expect("list item"));
 static HEADING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(#{1,4})\s+(.*)$").expect("heading"));
+    LazyLock::new(|| Regex::new(r"^(#{1,4})\s+([^\r\n]*)$").expect("heading"));
 static SEAT_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\**Seat:\**\s*(.*)$").expect("seat"));
+    LazyLock::new(|| Regex::new(r"(?i)^\**Seat:\**\s*([^\r\n]*)$").expect("seat"));
 static FINDING_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:#{1,4}\s+)?(?:(?:[-*]|\d+[.)])\s+)?\**(?:F\d+\s+)?\[?(blocker|major|minor|nit)\b")
         .expect("finding line")

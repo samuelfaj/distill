@@ -78,6 +78,17 @@ fn solo_project(temp: &tempfile::TempDir) {
 }
 
 #[test]
+fn a_crlf_challenge_reads_no_headings_seats_or_items_like_upstream() {
+    let text = complete().replace('\n', "\r\n");
+    let read = read_challenge(&text);
+    assert_eq!(read.seat, None);
+    assert_eq!(read.recheck_seat, None);
+    assert!(read.suspicions.is_empty());
+    assert!(read.fixes.is_empty());
+    assert_eq!(read.verdict.as_deref(), Some("holds"));
+}
+
+#[test]
 fn an_empty_template_is_not_a_passing_complete() {
     for name in CHALLENGE_NAMES {
         let spec = challenge(name).expect("known");

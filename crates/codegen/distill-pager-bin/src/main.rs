@@ -2008,7 +2008,32 @@ fn install_x100_resources() {
     }
 }
 
+/// The absolute form of a relative `X100_HOME`; `None` when the value is
+/// unset, empty or already absolute.
+fn x100_home_absolute(value: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    let value = value.filter(|value| !value.is_empty())?;
+    let path = std::path::PathBuf::from(value);
+    if path.is_absolute() {
+        return None;
+    }
+    Some(std::path::absolute(&path).unwrap_or(path))
+}
+
+/// Resolves a relative `X100_HOME` once, before anything can change the
+/// process folder, and writes the absolute form back. The 100x harness puts
+/// `<X100_HOME>/bin` on PATH and names files there, so a relative value would
+/// follow a later `--cwd` or `SetWorkingDir`.
+fn keep_x100_home_absolute() {
+    let Some(absolute) = x100_home_absolute(std::env::var_os("X100_HOME")) else {
+        return;
+    };
+    // SAFETY: this runs first in `main`, before any other thread exists, so no
+    // other thread can read or write the process environment concurrently.
+    unsafe { std::env::set_var("X100_HOME", absolute) };
+}
+
 fn main() {
+    keep_x100_home_absolute();
     distill_version::set_full_version(env!("VERSION_WITH_COMMIT"));
     // `args_os` never panics on a non-UTF-8 argument; only the 100x
     // subcommand converts its arguments, and only after matching it.
@@ -2921,6 +2946,17 @@ async fn signal_leaders_to_relaunch(installed_version: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relative_x100_home_value_is_made_absolute_once() {
+        let absolute = x100_home_absolute(Some("rel/x100".into())).expect("absolute");
+        assert!(absolute.is_absolute(), "{}", absolute.display());
+        assert!(absolute.ends_with("rel/x100"), "{}", absolute.display());
+        assert_eq!(x100_home_absolute(Some("/tmp/x100".into())), None);
+        assert_eq!(x100_home_absolute(Some("".into())), None);
+        assert_eq!(x100_home_absolute(None), None);
+    }
+
     #[test]
     fn embedded_agent_commands_heal_managed_policy_before_sandboxing() {
         for args in [

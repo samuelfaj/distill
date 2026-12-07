@@ -1102,8 +1102,14 @@ fn render_sheet_png(browser: &mut Browser, out_dir: &Path) -> Result<(), Fail> {
 
 /// Relaunches whenever the browser is gone, before every viewport, as
 /// upstream's `if (!browser.isConnected()) browser = await launch()`.
+/// After an interrupt killed the browser, a relaunch would orphan a browser
+/// that the already-finished cleanup will never reach.
+fn relaunch_needed(connected: bool) -> bool {
+    !super::cdp::interrupted() && !connected
+}
+
 fn ensure_browser(browser: &mut Browser, path: &Path, launch: &LaunchOptions) -> Result<(), Fail> {
-    if !browser.is_connected() {
+    if relaunch_needed(browser.is_connected()) {
         *browser = Browser::launch(path, launch)?;
     }
     Ok(())
@@ -1486,6 +1492,15 @@ mod tests {
             ensure_browser(&mut browser, &path, &launch).expect("relaunch");
             assert!(browser.is_connected(), "the replacement is connected");
         }
+    }
+
+    #[test]
+    fn an_interrupted_run_does_not_relaunch_the_browser() {
+        assert!(relaunch_needed(false), "a dead browser is replaced");
+        assert!(!relaunch_needed(true));
+        crate::shots::cdp::mark_interrupted();
+        assert!(!relaunch_needed(false), "no relaunch after an interrupt");
+        crate::shots::cdp::clear_interrupted();
     }
 
     #[test]

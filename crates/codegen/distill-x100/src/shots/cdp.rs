@@ -10,6 +10,8 @@ use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+#[cfg(not(test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -104,6 +106,51 @@ pub struct LaunchOptions {
     pub sound: bool,
 }
 
+// An interrupt kills the browser in the signal thread while the main thread
+// may still be waking from a dead socket. Without this flag the main thread
+// relaunches a browser that no cleanup covers, and the process exit leaves it
+// and its temp profile behind.
+#[cfg(not(test))]
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static INTERRUPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True once an interrupt cleanup has killed the browser, so a relaunch would
+/// start a browser the finished cleanup can no longer reach.
+pub fn interrupted() -> bool {
+    #[cfg(not(test))]
+    return INTERRUPTED.load(Ordering::SeqCst);
+    #[cfg(test)]
+    INTERRUPTED.with(std::cell::Cell::get)
+}
+
+pub(crate) fn mark_interrupted() {
+    #[cfg(not(test))]
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    #[cfg(test)]
+    INTERRUPTED.with(|flag| flag.set(true));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_interrupted() {
+    INTERRUPTED.with(|flag| flag.set(false));
+}
+
+/// Marks the run interrupted before the child dies, so `ensure_browser` stops
+/// relaunching as soon as the socket closes.
+fn interrupt_cleanup(child: Arc<Mutex<Child>>, profile: PathBuf) -> impl Fn() + Send + 'static {
+    move || {
+        mark_interrupted();
+        if let Ok(mut child) = child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+}
+
 /// One browser process and its DevTools connection.
 pub struct Browser {
     child: Arc<Mutex<Child>>,
@@ -184,15 +231,7 @@ impl Browser {
         };
         // An interrupt during startup must kill the browser too, not only one
         // that arrives after the DevTools handshake.
-        let cleanup_child = Arc::clone(&child);
-        let cleanup_profile = profile.clone();
-        let cleanup = signals::on_interrupt(move || {
-            if let Ok(mut child) = cleanup_child.lock() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            let _ = std::fs::remove_dir_all(&cleanup_profile);
-        });
+        let cleanup = signals::on_interrupt(interrupt_cleanup(Arc::clone(&child), profile.clone()));
         match connect(&child, &profile) {
             Ok(socket) => Ok(Self {
                 child,
@@ -1774,6 +1813,26 @@ mod tests {
         let problem = http_problem(404, &"a".repeat(200));
         assert_eq!(problem.kind, "http");
         assert_eq!(problem.text, format!("404 {}", "a".repeat(160)));
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test spawns a stand-in child and the cleanup kills and waits on it"
+    )]
+    fn an_interrupt_cleanup_marks_the_run_before_it_kills_the_browser() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        std::fs::write(folder.path().join("marker"), "x").expect("write");
+        let child = Arc::new(Mutex::new(
+            Command::new("sleep").arg("30").spawn().expect("spawn"),
+        ));
+        let cleanup = interrupt_cleanup(Arc::clone(&child), folder.path().to_path_buf());
+        assert!(!interrupted());
+        cleanup();
+        assert!(interrupted(), "the flag is set before the child dies");
+        assert!(!folder.path().exists(), "the profile is removed");
+        let status = child.lock().expect("child").try_wait().expect("try_wait");
+        assert!(status.is_some(), "the child was killed and waited on");
     }
 
     #[test]

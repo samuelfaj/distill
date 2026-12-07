@@ -2,7 +2,7 @@
 //! The judge as a detached shell command (upstream `lib/review-run.mjs`).
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -251,10 +251,7 @@ pub fn start_review(
     fs::create_dir_all(review::rounds::review_dir(root))?;
     let _ = fs::remove_file(file(root, "run.exit"));
     let log_path = file(root, "run.log");
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
+    let log = proc::open_log(&log_path)?;
     let script = format!(
         "{command}\nstatus=$?\nprintf '%s' \"$status\" > \"$X100_EXIT_FILE\"\nexit $status"
     );

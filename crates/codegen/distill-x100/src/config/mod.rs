@@ -478,7 +478,7 @@ fn normalize_numbers(value: Value) -> Value {
 }
 
 // serde_json and V8 word a syntax error differently; this says it the way Node's JSON.parse does.
-fn json_error_reason(error: &serde_json::Error, text: &str) -> String {
+pub(crate) fn json_error_reason(error: &serde_json::Error, text: &str) -> String {
     let message = error.to_string();
     let reason = message.split(" at line ").next().unwrap_or(&message);
     let line = error.line().max(1);

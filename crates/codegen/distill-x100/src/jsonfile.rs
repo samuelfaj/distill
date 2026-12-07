@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::Fail;
 
@@ -39,33 +39,22 @@ pub fn bad_json(path: &Path, reason: &str, afterwards: &str) -> Fail {
     ))
 }
 
-/// Reads a JSON object. A missing file is `Ok(None)`; a file that does not
-/// parse, or holds anything but an object, is a failure naming the file.
-pub fn read_object(path: &Path, afterwards: &str) -> Result<Option<Map<String, Value>>, Fail> {
+/// Reads a JSON file as any value, as `JSON.parse` sees it. A missing file is
+/// `Ok(None)`; a file that does not parse is a failure naming the file, worded
+/// the way Node words a syntax error.
+pub fn read_value(path: &Path, afterwards: &str) -> Result<Option<Value>, Fail> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(map)) => Ok(Some(map)),
-        Ok(other) => {
-            let kind = match other {
-                Value::Null => "null".to_owned(),
-                Value::Array(_) => "an array".to_owned(),
-                Value::String(_) => "a string".to_owned(),
-                Value::Number(_) => "a number".to_owned(),
-                Value::Bool(_) => "a boolean".to_owned(),
-                Value::Object(_) => "an object".to_owned(),
-            };
-            Err(bad_json(
-                path,
-                &format!("The file holds {kind}, and this file is a JSON object"),
-                afterwards,
-            ))
-        }
-        Err(error) => Err(bad_json(path, &error.to_string(), afterwards)),
-    }
+    serde_json::from_str(&text).map(Some).map_err(|error| {
+        bad_json(
+            path,
+            &crate::config::json_error_reason(&error, &text),
+            afterwards,
+        )
+    })
 }
 
 #[cfg(test)]
@@ -96,14 +85,25 @@ mod tests {
             text.find("\"b\"") < text.find("\"a\""),
             "keeps insertion order"
         );
-        let map = read_object(&path, "try again").expect("ok").expect("some");
+        let map = read_value(&path, "try again").expect("ok").expect("some");
         assert_eq!(map.get("a"), Some(&Value::from(2)));
         assert!(
-            read_object(&temp.path().join("none.json"), "x")
+            read_value(&temp.path().join("none.json"), "x")
                 .expect("ok")
                 .is_none()
         );
         fs::write(&path, "[1]").expect("write");
-        assert!(read_object(&path, "x").is_err());
+        assert_eq!(
+            read_value(&path, "x").expect("ok"),
+            Some(Value::Array(vec![Value::from(1)]))
+        );
+        fs::write(&path, "[1,]").expect("write");
+        let shown = path.display();
+        assert_eq!(
+            read_value(&path, "x").expect_err("broken").message,
+            format!(
+                "Invalid JSON in {shown}. Unexpected token ']', \"[1,]\" is not valid JSON. Fix the typo, or move the file aside with `mv {shown} {shown}.bad` and x."
+            )
+        );
     }
 }

@@ -563,11 +563,13 @@ fn unquote(value: &str) -> String {
 /// The solo flag is one way for the life of a run.
 fn refuse_mode_change(run: &Value, key: &str, value: Option<&str>) -> Result<(), Fail> {
     let solo = run.get("mode").and_then(Value::as_str) == Some("solo");
-    let is_mode = key == "mode" || key.starts_with("mode.");
+    // `keys_of` drops empty segments, so `.mode` and `mode.` reach the flag as `mode`.
+    let keys: Vec<&str> = key.split('.').filter(|part| !part.is_empty()).collect();
+    let is_mode = keys.first() == Some(&"mode");
     if !is_mode || !solo {
         return Ok(());
     }
-    if key == "mode" && value.is_some_and(|value| unquote(value) == "solo") {
+    if keys.as_slice() == ["mode"] && value.is_some_and(|value| unquote(value) == "solo") {
         return Ok(());
     }
     Err(Fail::new(
@@ -827,6 +829,43 @@ mod tests {
         assert_eq!(
             read_run_file(&project).get("mode").and_then(Value::as_str),
             Some("solo")
+        );
+    }
+
+    #[test]
+    fn a_leading_dot_cannot_take_the_solo_flag_off() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "mode", "solo"]).0,
+            0
+        );
+        for args in [
+            vec!["run", "set", ".mode", "mockup"],
+            vec!["run", "unset", ".mode"],
+        ] {
+            let (code, _, err) = run_in(&project, &global, &args);
+            assert_eq!(code, 1, "{args:?}");
+            assert!(err.contains("the solo flag stays"), "{err}");
+        }
+        assert_eq!(
+            read_run_file(&project).get("mode").and_then(Value::as_str),
+            Some("solo")
+        );
+    }
+
+    #[test]
+    fn a_leading_dot_still_spells_the_key_itself_on_a_normal_run() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        let (code, out, _) = run_in(&project, &global, &["run", "set", ".mode", "mockup"]);
+        assert_eq!(code, 0);
+        assert!(out.contains("set .mode"), "{out}");
+        assert_eq!(
+            read_run_file(&project).get("mode").and_then(Value::as_str),
+            Some("mockup")
         );
     }
 

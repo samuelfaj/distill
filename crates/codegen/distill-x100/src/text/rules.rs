@@ -333,26 +333,31 @@ pub fn quote_for(block: &Block, hit: &Hit) -> (String, String) {
     (quote, shown)
 }
 
+fn code_mark() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\bCODE\b").expect("code mark"))
+}
+
 fn with_code<'a>(block: &Block, start: usize, text: &'a str) -> std::borrow::Cow<'a, str> {
     if block.raw.is_empty() || !block.has_code {
         return std::borrow::Cow::Borrowed(text);
     }
     let spans = super::markdown::code_span_texts(&block.raw);
-    let marks = block.text.matches("CODE").count();
+    let marks = code_mark().find_iter(&block.text).count();
     if spans.len() != marks {
         return std::borrow::Cow::Borrowed(text);
     }
-    let before = block.text[..start.min(block.text.len())]
-        .matches("CODE")
+    let before = code_mark()
+        .find_iter(&block.text[..start.min(block.text.len())])
         .count();
     let mut used = before;
     let mut out = String::new();
     let mut rest = text;
-    while let Some(index) = rest.find("CODE") {
-        out.push_str(&rest[..index]);
+    while let Some(hit) = code_mark().find(rest) {
+        out.push_str(&rest[..hit.start()]);
         out.push_str(spans.get(used).map_or("CODE", String::as_str));
         used += 1;
-        rest = &rest[index + 4..];
+        rest = &rest[hit.end()..];
     }
     out.push_str(rest);
     std::borrow::Cow::Owned(out)
@@ -2002,5 +2007,33 @@ mod clip_tests {
             "took {:?}",
             start.elapsed()
         );
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+    use crate::text::model::{BlockType, Locate, Span};
+
+    #[test]
+    fn a_word_that_only_contains_code_is_not_a_code_mark() {
+        let block = Block {
+            kind: BlockType::Paragraph,
+            line: 1,
+            level: 0,
+            bold_label: false,
+            raw: "`x` CODEBASE".to_owned(),
+            text: "CODE CODEBASE".to_owned(),
+            bold_count: 0,
+            spans: vec![Span {
+                start: 0,
+                end: 11,
+                text: "CODE CODEBASE".to_owned(),
+            }],
+            locate: Locate::Fixed(1),
+            key: None,
+            has_code: true,
+        };
+        assert_eq!(with_code(&block, 0, "CODE CODEBASE"), "`x` CODEBASE");
     }
 }

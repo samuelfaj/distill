@@ -314,8 +314,6 @@ Verdict: open
     )
 }
 
-static PROOF_BACKTICK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"`([^`]*)`").expect("backticks"));
 static PROOF_HEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b[0-9a-f]{7,40}\b").expect("hex"));
 static PROOF_PATH: LazyLock<Regex> = LazyLock::new(|| {
@@ -327,10 +325,15 @@ static PROOF_FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b[a-z0-9_-]{2,}\.[a-z][a-z0-9]{1,5}\b").expect("file"));
 
 pub fn solo_proof(text: &str) -> bool {
-    for hit in PROOF_BACKTICK.captures_iter(text) {
-        let said = &hit[1];
+    // Upstream tries every backtick as an opener, so an odd count still pairs the later ones.
+    for (start, _) in text.match_indices('`') {
+        let rest = &text[start + 1..];
+        let Some(end) = rest.find('`') else {
+            continue;
+        };
+        let said = &rest[..end];
         let letter = said.chars().any(|c| c.is_ascii_alphabetic());
-        let points = said.len() >= 3
+        let points = said.encode_utf16().count() >= 3
             || said
                 .chars()
                 .any(|c| c.is_whitespace() || c == '/' || c == '.');
@@ -778,7 +781,9 @@ fn loop_findings_file(root: &Path, name: &str) -> PathBuf {
 }
 
 fn read(file: &Path) -> Option<String> {
-    fs::read_to_string(file).ok()
+    fs::read(file)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn needed_challenges(root: &Path, run: &Value) -> Vec<&'static str> {

@@ -350,12 +350,11 @@ pub fn readable_facts(run: &Value) -> Vec<String> {
             .encode_utf16()
             .count();
         if length > SUMMARY_MAX {
-            let kind = check
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("the check");
+            let kind = check.get("kind").and_then(Value::as_str);
+            let check_name = kind.unwrap_or("the check");
+            let kind_path = kind.unwrap_or("<kind>");
             errors.push(format!(
-                "the must-not-break summary for {kind} is {length} characters, {SUMMARY_MAX} at most. Keep the numbers and the red run, and leave the story to .100x/must-not-break/{kind}.txt. Write it again with `100x run set mustNotBreak '<json>'`"
+                "the must-not-break summary for {check_name} is {length} characters, {SUMMARY_MAX} at most. Keep the numbers and the red run, and leave the story to .100x/must-not-break/{kind_path}.txt. Write it again with `100x run set mustNotBreak '<json>'`"
             ));
         }
     }
@@ -928,7 +927,9 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Result<Va
                         )
                     });
                 } else {
-                    let judged = fs::read_to_string(&files[1]).unwrap_or_default();
+                    let judged = fs::read(&files[1])
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_default();
                     if judge_file_problem(&judged) {
                         errors.push(format!(
                             "loop {name} judge.md does not show how it judged. It must start with a \"Judged by:\" line (looking, running, numbers or words) and end with the Drifting and Better lines. A judge that only read the builder's notes does not count."

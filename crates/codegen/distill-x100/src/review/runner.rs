@@ -60,20 +60,10 @@ pub fn review_env(
         .as_ref()
         .and_then(|target| target.get("options"))
         .and_then(Value::as_object);
-    let option_text = |id: &str| {
+    let non_null = |key: &str| {
         options
-            .and_then(|options| {
-                options
-                    .get(id)
-                    .or_else(|| options.get(&id.to_lowercase()))
-                    .or_else(|| options.get(&id.to_uppercase()))
-            })
-            .and_then(|value| match value {
-                Value::String(text) => Some(text.clone()),
-                Value::Null => None,
-                other => Some(other.to_string()),
-            })
-            .unwrap_or_default()
+            .and_then(|options| options.get(key))
+            .filter(|value| !value.is_null())
     };
     let mut env = BTreeMap::new();
     env.insert(
@@ -94,14 +84,13 @@ pub fn review_env(
             .unwrap_or("")
             .to_owned(),
     );
-    let effort = {
-        let effort = option_text("effort");
-        if effort.is_empty() {
-            option_text("reasoning_effort")
-        } else {
-            effort
-        }
-    };
+    let effort = non_null("effort")
+        .or_else(|| non_null("reasoning_effort"))
+        .map(|value| match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_default();
     env.insert("X100_EFFORT".to_owned(), effort);
     if let Some(options) = options {
         for (id, value) in options {
@@ -386,6 +375,23 @@ mod tests {
         assert_eq!(env["X100_MODEL"], "m");
         assert_eq!(env["X100_EFFORT"], "max");
         assert_eq!(env["X100_OPT_CONTEXTWINDOW"], "300k");
+    }
+
+    #[test]
+    fn effort_is_what_upstream_would_stringify() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cases = [
+            (json!({"effort": "", "reasoning_effort": "max"}), ""),
+            (json!({"reasoning_effort": "max"}), "max"),
+            (json!({"effort": null, "reasoning_effort": "max"}), "max"),
+            (json!({"EFFORT": "max"}), ""),
+            (json!({"effort": "high"}), "high"),
+        ];
+        for (options, wanted) in cases {
+            let config = json!({"review": {"model": "m", "options": options}});
+            let env = review_env(temp.path(), &config, false, None).expect("env");
+            assert_eq!(env["X100_EFFORT"], wanted, "options {config}");
+        }
     }
 
     #[test]

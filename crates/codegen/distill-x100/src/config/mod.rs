@@ -2,7 +2,9 @@
 //! Settings: defaults, the global file and the project file (upstream `lib/config.mjs`).
 
 mod command;
-mod helper;
+pub(crate) mod helper;
+
+pub(crate) use helper::helper_target;
 
 use std::fs;
 use std::path::{Path, PathBuf};

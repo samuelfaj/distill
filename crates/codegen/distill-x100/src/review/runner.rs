@@ -1,0 +1,423 @@
+// Modified for Distill by Samuel Fajreldines, 2026.
+//! The judge as a detached shell command (upstream `lib/review-run.mjs`).
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+
+use crate::{Fail, jsonfile, review, solo};
+
+fn file(root: &Path, name: &str) -> PathBuf {
+    review::rounds::review_dir(root).join(name)
+}
+
+fn option_name(id: &str) -> String {
+    let id: String = id
+        .to_uppercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("X100_OPT_{id}")
+}
+
+fn task_plan(root: &Path, config: &Value) -> review::TaskPlan {
+    let total = review::rounds::planned_rounds(root, config.get("review").unwrap_or(&Value::Null));
+    let status = review::rounds::round_status(root, total);
+    review::TaskPlan {
+        slot: status.slot.unwrap_or(total),
+        total,
+        lens: status.lens.unwrap_or("ship"),
+    }
+}
+
+/// The environment a judge command reads its settings from.
+pub fn review_env(
+    root: &Path,
+    config: &Value,
+    fallback: bool,
+    loop_name: Option<&str>,
+) -> Result<BTreeMap<String, String>, Fail> {
+    let target = review::delegate::helper_target(
+        config,
+        if fallback { "fallback" } else { "review" },
+        if fallback { "fallback judge" } else { "judge" },
+    )?;
+    if fallback && target.is_none() {
+        return Err(Fail::new(
+            "No backup judge is set. Set one with `100x config role fallback --model <id> --global`.",
+        ));
+    }
+    let info = match loop_name {
+        Some(name) => Some(review::check_loop_name(root, name)?),
+        None => None,
+    };
+    let options = target
+        .as_ref()
+        .and_then(|target| target.get("options"))
+        .and_then(Value::as_object);
+    let option_text = |id: &str| {
+        options
+            .and_then(|options| {
+                options
+                    .get(id)
+                    .or_else(|| options.get(&id.to_lowercase()))
+                    .or_else(|| options.get(&id.to_uppercase()))
+            })
+            .and_then(|value| match value {
+                Value::String(text) => Some(text.clone()),
+                Value::Null => None,
+                other => Some(other.to_string()),
+            })
+            .unwrap_or_default()
+    };
+    let mut env = BTreeMap::new();
+    env.insert(
+        "X100_MODEL".to_owned(),
+        target
+            .as_ref()
+            .and_then(|target| target.get("model"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    );
+    env.insert(
+        "X100_PROVIDER".to_owned(),
+        target
+            .as_ref()
+            .and_then(|target| target.get("providerInstanceId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    );
+    let effort = {
+        let effort = option_text("effort");
+        if effort.is_empty() {
+            option_text("reasoning_effort")
+        } else {
+            effort
+        }
+    };
+    env.insert("X100_EFFORT".to_owned(), effort);
+    if let Some(options) = options {
+        for (id, value) in options {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            env.insert(option_name(id), text);
+        }
+    }
+    let (task, brief, findings) = match &info {
+        Some(info) => (
+            review::loop_task(root, &info.name),
+            info.ask.clone(),
+            info.findings.clone(),
+        ),
+        None => (
+            review::review_task(root, task_plan(root, config)),
+            review::rounds::brief_file(root),
+            review::rounds::findings_file(root),
+        ),
+    };
+    env.insert("X100_TASK".to_owned(), task);
+    env.insert("X100_BRIEF".to_owned(), brief.display().to_string());
+    env.insert("X100_FINDINGS".to_owned(), findings.display().to_string());
+    env.insert("X100_ROOT".to_owned(), root.display().to_string());
+    env.insert(
+        "X100_EXIT_FILE".to_owned(),
+        file(root, "run.exit").display().to_string(),
+    );
+    Ok(env)
+}
+
+/// When a process started, as `ps` prints it, so a reused pid is not mistaken for the judge.
+pub fn process_start(pid: u32) -> Option<String> {
+    let output = Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    command.process_group(0);
+}
+
+#[cfg(not(unix))]
+fn detach(_command: &mut Command) {}
+
+fn alive(record: &Value) -> bool {
+    let Some(pid) = record.get("pid").and_then(Value::as_u64) else {
+        return false;
+    };
+    let ok = Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !ok {
+        return false;
+    }
+    record
+        .get("procStart")
+        .and_then(Value::as_str)
+        .is_none_or(|start| process_start(pid as u32).as_deref() == Some(start))
+}
+
+fn read_record(root: &Path) -> Option<Value> {
+    let text = fs::read_to_string(file(root, "run.json")).ok()?;
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .filter(Value::is_object)
+}
+
+fn parse_at(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+pub fn review_status(root: &Path, now: DateTime<Utc>) -> Value {
+    let Some(record) = read_record(root) else {
+        return json!({ "state": "none" });
+    };
+    let started = record
+        .get("startedAt")
+        .and_then(Value::as_str)
+        .and_then(parse_at);
+    let minutes = started.map_or(0, |started| {
+        ((now - started).num_milliseconds() as f64 / 60_000.0).round() as i64
+    });
+    let findings = review::rounds::findings_file(root);
+    let findings_bytes = fs::metadata(&findings).map_or(0, |meta| meta.len());
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "pid".to_owned(),
+        record.get("pid").cloned().unwrap_or(Value::Null),
+    );
+    out.insert(
+        "model".to_owned(),
+        record.get("model").cloned().unwrap_or(Value::Null),
+    );
+    out.insert(
+        "startedAt".to_owned(),
+        record.get("startedAt").cloned().unwrap_or(Value::Null),
+    );
+    out.insert("minutes".to_owned(), json!(minutes));
+    out.insert("findingsBytes".to_owned(), json!(findings_bytes));
+    if record.get("stopped") == Some(&Value::Bool(true)) {
+        out.insert("state".to_owned(), json!("stopped"));
+        return Value::Object(out);
+    }
+    let exit = file(root, "run.exit");
+    if let Ok(code) = fs::read_to_string(&exit) {
+        out.insert("state".to_owned(), json!("exited"));
+        out.insert(
+            "code".to_owned(),
+            json!(code.trim().parse::<i64>().unwrap_or(0)),
+        );
+        return Value::Object(out);
+    }
+    if alive(&record) {
+        out.insert("state".to_owned(), json!("running"));
+        return Value::Object(out);
+    }
+    out.insert("state".to_owned(), json!("died"));
+    out.insert(
+        "note".to_owned(),
+        json!("the process is gone and left no exit code"),
+    );
+    Value::Object(out)
+}
+
+/// Starts the configured command in the background and writes the pid record and log.
+pub fn start_review(
+    root: &Path,
+    config: &Value,
+    fallback: bool,
+    loop_name: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Value, Fail> {
+    solo::refuse_when_solo(root, "a judge command")?;
+    let command = config
+        .get("review")
+        .and_then(|review| review.get("command"))
+        .and_then(Value::as_str)
+        .filter(|command| !command.is_empty())
+        .ok_or_else(|| {
+            Fail::new(
+                "No judge command is set. Set one in the global config, `100x config set review.command \"<command>\" --global`, or use your agent app's own subagent tool. The 100x-setup skill shows the commands.",
+            )
+        })?;
+    if review_status(root, now)
+        .get("state")
+        .and_then(Value::as_str)
+        == Some("running")
+    {
+        return Err(Fail::new(
+            "A judge is already running. Check it with `100x review-run --status`, or end it with `100x review-run --stop`.",
+        ));
+    }
+    let env = review_env(root, config, fallback, loop_name)?;
+    review::delegate::check_command(
+        command,
+        config
+            .get("review")
+            .and_then(|review| review.get("provider"))
+            .filter(|provider| !provider.is_null()),
+        if fallback { "fallback judge" } else { "judge" },
+        config
+            .get("helper")
+            .and_then(|helper| helper.get("only"))
+            .and_then(Value::as_str),
+    )?;
+    fs::create_dir_all(review::rounds::review_dir(root))?;
+    let _ = fs::remove_file(file(root, "run.exit"));
+    let log_path = file(root, "run.log");
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+    let script = format!(
+        "{command}\nstatus=$?\nprintf '%s' \"$status\" > \"$X100_EXIT_FILE\"\nexit $status"
+    );
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the judge runs detached on purpose; review-run --status and --stop manage it by pid"
+    )]
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(&script)
+        .current_dir(root)
+        .envs(&env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log));
+    detach(&mut command);
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the judge runs detached on purpose; review-run --status and --stop manage it by pid"
+    )]
+    let child = command.spawn()?;
+    let pid = child.id();
+    let process_start = process_start(pid);
+    let record = json!({
+        "pid": pid,
+        "procStart": process_start,
+        "startedAt": review::provenance::iso(now),
+        "model": env.get("X100_MODEL").cloned().unwrap_or_default(),
+        "role": if fallback { "fallback" } else { "review" },
+    });
+    jsonfile::write(&file(root, "run.json"), &record)?;
+    let mut out = record.as_object().cloned().unwrap_or_default();
+    out.insert("log".to_owned(), json!(log_path.display().to_string()));
+    out.insert(
+        "findings".to_owned(),
+        json!(env.get("X100_FINDINGS").cloned().unwrap_or_default()),
+    );
+    Ok(Value::Object(out))
+}
+
+/// Ends the judge this record names, and leaves a pid that was reused alone.
+pub fn stop_review(root: &Path, now: DateTime<Utc>) -> Result<Value, Fail> {
+    let Some(record) = read_record(root) else {
+        return Ok(json!({ "state": "none" }));
+    };
+    if record.get("stopped") != Some(&Value::Bool(true))
+        && !file(root, "run.exit").exists()
+        && alive(&record)
+        && let Some(pid) = record.get("pid").and_then(Value::as_u64)
+    {
+        let group = format!("-{pid}");
+        let killed = Command::new("kill")
+            .args(["-TERM", &group])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !killed {
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    let mut stopped = record;
+    if let Some(map) = stopped.as_object_mut() {
+        map.insert("stopped".to_owned(), Value::Bool(true));
+    }
+    jsonfile::write(&file(root, "run.json"), &stopped)?;
+    let mut status = review_status(root, now);
+    if let Some(map) = status.as_object_mut() {
+        map.insert("state".to_owned(), Value::String("stopped".to_owned()));
+    }
+    Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_record_means_no_judge() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            review_status(temp.path(), Utc::now()),
+            json!({"state": "none"})
+        );
+        assert_eq!(
+            stop_review(temp.path(), Utc::now()).expect("stop"),
+            json!({"state": "none"})
+        );
+    }
+
+    #[test]
+    fn an_exit_file_names_the_code_and_wins_over_a_dead_pid() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(review::rounds::review_dir(temp.path())).expect("review");
+        jsonfile::write(
+            &file(temp.path(), "run.json"),
+            &json!({"pid": 999_999, "startedAt": Utc::now().to_rfc3339(), "model": "m"}),
+        )
+        .expect("record");
+        assert_eq!(
+            review_status(temp.path(), Utc::now())["state"],
+            json!("died")
+        );
+        fs::write(file(temp.path(), "run.exit"), "3").expect("exit");
+        let status = review_status(temp.path(), Utc::now());
+        assert_eq!(status["state"], json!("exited"));
+        assert_eq!(status["code"], json!(3));
+    }
+
+    #[test]
+    fn the_environment_carries_the_model_window_and_every_option() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config = json!({"review": {"model": "m", "provider": "cursor", "options": {"reasoning_effort": "max", "contextWindow": "300k"}}});
+        let env = review_env(temp.path(), &config, false, None).expect("env");
+        assert_eq!(env["X100_MODEL"], "m");
+        assert_eq!(env["X100_EFFORT"], "max");
+        assert_eq!(env["X100_OPT_CONTEXTWINDOW"], "300k");
+    }
+}

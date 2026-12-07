@@ -544,7 +544,7 @@ fn check_target(
     Ok(Some(target.clone()))
 }
 
-pub(super) fn helper_target(config: &Value, role: &str, what: &str) -> Result<Option<Value>, Fail> {
+pub(crate) fn helper_target(config: &Value, role: &str, what: &str) -> Result<Option<Value>, Fail> {
     let only = config
         .get("helper")
         .and_then(|helper| helper.get("only"))

@@ -686,7 +686,7 @@ fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
             let text = fs::read_to_string(absolute(ctx, file))?;
             notes.push((arm.to_owned(), text));
         }
-        let arms = match parsed.value("arms") {
+        let arms = match parsed.value("arms").filter(|raw| !raw.is_empty()) {
             Some(raw) => raw.split(',').map(str::to_owned).collect::<Vec<_>>(),
             None => DEFAULT_ARMS.iter().map(|arm| (*arm).to_owned()).collect(),
         };
@@ -1172,6 +1172,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_empty_arms_value_uses_the_default_arms() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let dir = temp.path().join("run");
+        let (code, out, err) = run_eval(
+            temp.path(),
+            &global,
+            &[
+                "bakeoff",
+                "init",
+                dir.to_str().expect("dir"),
+                "--first",
+                "1",
+                "--arms",
+                "",
+            ],
+        );
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(
+            out.contains("arm-1 for skill-off and arm-2 for skill-on"),
+            "{out}"
+        );
+        assert!(dir.join("tasks/lighthouse-idle--skill-on.md").exists());
     }
 
     #[test]

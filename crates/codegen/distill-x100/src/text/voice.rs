@@ -21,6 +21,10 @@ fn regex(cell: &'static OnceLock<Regex>, source: &str) -> &'static Regex {
     })
 }
 
+fn regex_exact(cell: &'static OnceLock<Regex>, source: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(source).unwrap())
+}
+
 pub(crate) fn voice_of(text: &str) -> Voice {
     static CONTRACTION: OnceLock<Regex> = OnceLock::new();
     static FIRST: OnceLock<Regex> = OnceLock::new();
@@ -40,7 +44,7 @@ pub(crate) fn voice_of(text: &str) -> Voice {
         )
         .find_iter(text)
         .count();
-    let first_person = regex(
+    let first_person = regex_exact(
         &FIRST,
         r"(?-u:\b)(?:I|I['’](?:m|ve|ll|d)|[Mm]e|[Mm]y|[Mm]ine|[Mm]yself|[Ww]e|[Ww]e['’](?:re|ve|ll|d)|[Oo]ur|[Oo]urs|[Oo]urselves|[Uu]s)(?-u:\b)",
     )
@@ -221,6 +225,16 @@ pub(crate) fn compare_cut_voice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_person_is_case_sensitive() {
+        assert_eq!(voice_of("I wrote this.").first_person, 1);
+        assert_eq!(voice_of("We wrote this.").first_person, 1);
+        assert_eq!(
+            voice_of("It costs $5, i.e. cheap. US and ME.").first_person,
+            0
+        );
+    }
 
     #[test]
     fn counting_many_contractions_reuses_the_regex() {

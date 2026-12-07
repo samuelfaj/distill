@@ -922,20 +922,27 @@ fn clip(text: &str, size: usize) -> String {
     }
     let mut units = 0usize;
     let mut end = one.len();
+    let mut split = false;
     for (index, c) in one.char_indices() {
         let next = units + c.len_utf16();
         if next > size - 3 {
             end = index;
+            split = units < size - 3;
             break;
         }
         units = next;
     }
-    let cut = &one[..end];
-    let at_space = cut.rfind(' ').map_or(cut, |at| &cut[..at]);
+    let mut cut = one[..end].to_owned();
+    // Upstream cuts at a UTF-16 index, which can land inside a surrogate pair;
+    // the lone half it keeps is U+FFFD when written.
+    if split {
+        cut.push('\u{FFFD}');
+    }
+    let at_space = cut.rfind(' ').map_or(cut.as_str(), |at| &cut[..at]);
     let chosen = if at_space.encode_utf16().count() >= size / 2 {
         at_space
     } else {
-        cut
+        cut.as_str()
     };
     format!("{chosen}...")
 }
@@ -1016,6 +1023,11 @@ pub fn sample(sites: Vec<Site>, max: f64, seed: u32) -> Vec<Site> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clip_cut_inside_a_surrogate_pair_keeps_a_replacement_character() {
+        assert_eq!(clip("\u{1f600}abc", 4), "\u{FFFD}...");
+    }
 
     fn kinds(source: &str) -> Vec<String> {
         tokenize(source)

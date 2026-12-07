@@ -386,7 +386,14 @@ fn tail(text: &str, copy: &Path, root: &Path) -> String {
             units -= c.len_utf16();
             cut = index + c.len_utf8();
         }
-        kept[cut..].to_owned()
+        // Upstream cuts at a UTF-16 index, which can land inside a surrogate
+        // pair; the lone half it keeps is U+FFFD when written.
+        let rest = &kept[cut..];
+        if units < OUTPUT_KEPT {
+            format!("\u{FFFD}{rest}")
+        } else {
+            rest.to_owned()
+        }
     } else {
         kept
     }
@@ -1800,6 +1807,13 @@ mod tests {
         measured.max = Some(1.0);
         let text = summary(&measured).join("\n");
         assert!(text.contains("seed 5000000000"), "{text}");
+    }
+
+    #[test]
+    fn a_tail_cut_inside_a_surrogate_pair_keeps_a_replacement_character() {
+        let input = format!("\u{1f600}{}", "a".repeat(OUTPUT_KEPT - 1));
+        let text = tail(&input, Path::new("/copy"), Path::new("/root"));
+        assert!(text.starts_with('\u{FFFD}'), "{:?}", &text[..4]);
     }
 
     #[test]

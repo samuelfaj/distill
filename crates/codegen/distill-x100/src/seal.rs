@@ -75,17 +75,32 @@ fn key_failure(global: &Path, error: &std::io::Error) -> Fail {
 pub(crate) fn error_code(error: &std::io::Error) -> String {
     #[cfg(unix)]
     if let Some(code) = error.raw_os_error() {
-        // errno values for the errors a key write can hit, the same numbers on
-        // Linux and macOS.
+        // errno values for the errors a key write can hit. The first group is
+        // the same number on Linux and macOS; the rest differ by platform.
         let name = match code {
             1 => "EPERM",
             2 => "ENOENT",
+            5 => "EIO",
             13 => "EACCES",
             17 => "EEXIST",
             20 => "ENOTDIR",
             21 => "EISDIR",
+            24 => "EMFILE",
             28 => "ENOSPC",
             30 => "EROFS",
+            // These numbers differ between Linux and macOS.
+            #[cfg(target_os = "linux")]
+            36 => "ENAMETOOLONG",
+            #[cfg(target_os = "linux")]
+            40 => "ELOOP",
+            #[cfg(target_os = "linux")]
+            122 => "EDQUOT",
+            #[cfg(target_os = "macos")]
+            63 => "ENAMETOOLONG",
+            #[cfg(target_os = "macos")]
+            62 => "ELOOP",
+            #[cfg(target_os = "macos")]
+            69 => "EDQUOT",
             _ => return error.to_string(),
         };
         return name.to_owned();
@@ -201,6 +216,41 @@ pub fn seal_state(global: &Path, file: &Path) -> SealState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_write_failures_report_the_errno_name_not_the_raw_message() {
+        for (code, name) in [(5, "EIO"), (24, "EMFILE")] {
+            assert_eq!(
+                error_code(&std::io::Error::from_raw_os_error(code)),
+                name,
+                "{code}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_errno_names_that_differ_by_platform_match_macos() {
+        for (code, name) in [(63, "ENAMETOOLONG"), (62, "ELOOP"), (69, "EDQUOT")] {
+            assert_eq!(
+                error_code(&std::io::Error::from_raw_os_error(code)),
+                name,
+                "{code}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_errno_names_that_differ_by_platform_match_linux() {
+        for (code, name) in [(36, "ENAMETOOLONG"), (40, "ELOOP"), (122, "EDQUOT")] {
+            assert_eq!(
+                error_code(&std::io::Error::from_raw_os_error(code)),
+                name,
+                "{code}"
+            );
+        }
+    }
 
     #[test]
     fn a_sealed_file_is_ok_until_it_changes() {

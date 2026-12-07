@@ -189,30 +189,21 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
     });
     remove_path(&staging);
     let _staging = Staging(staging.clone());
-    let mut written = 0usize;
-    for (skill, prefix) in skill_sources() {
-        for (name, bytes) in FILES
-            .iter()
-            .filter(|(name, _)| name.starts_with(prefix.as_str()))
-        {
-            let relative = &name[prefix.len()..];
-            let target = staging.join(&skill).join(relative);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            if injected_failure(written) {
-                return Err(std::io::Error::other("injected write failure"));
-            }
-            if relative == "SKILL.md" {
-                let upstream = std::str::from_utf8(bytes).unwrap_or_default();
-                fs::write(&target, skill_markdown(&skill, upstream))?;
-            } else {
-                fs::write(&target, bytes)?;
-            }
-            written += 1;
+    write_staging(&staging, &hash)?;
+    // A process in another PID namespace can share this staging name, so a
+    // folder that looks alive may have been emptied or replaced. Verify every
+    // expected file before renaming it in, or rebuild it, so a partial folder
+    // never becomes a skills folder the next start refuses as not ours.
+    steal_staged_file(&staging);
+    if !staging_complete(&staging, &hash) {
+        remove_path(&staging);
+        write_staging(&staging, &hash)?;
+        if !staging_complete(&staging, &hash) {
+            return Err(std::io::Error::other(
+                "the 100x skills staging folder was changed by another process",
+            ));
         }
     }
-    fs::write(staging.join(VERSION_FILE), format!("{hash}\n"))?;
     // Another process may have finished the same content while this one staged it.
     if marker_is(&dest, &hash) {
         return Ok(dest);
@@ -256,6 +247,61 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
             Err(error)
         }
     }
+}
+
+/// Writes every embedded skill and the marker into a staging folder.
+fn write_staging(staging: &Path, hash: &str) -> std::io::Result<()> {
+    let mut written = 0usize;
+    for (skill, prefix) in skill_sources() {
+        for (name, bytes) in FILES
+            .iter()
+            .filter(|(name, _)| name.starts_with(prefix.as_str()))
+        {
+            let relative = &name[prefix.len()..];
+            let target = staging.join(&skill).join(relative);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if injected_failure(written) {
+                return Err(std::io::Error::other("injected write failure"));
+            }
+            if relative == "SKILL.md" {
+                let upstream = std::str::from_utf8(bytes).unwrap_or_default();
+                fs::write(&target, skill_markdown(&skill, upstream))?;
+            } else {
+                fs::write(&target, bytes)?;
+            }
+            written += 1;
+        }
+    }
+    fs::write(staging.join(VERSION_FILE), format!("{hash}\n"))
+}
+
+/// Whether a staging folder holds the marker and every expected embedded file.
+fn staging_complete(staging: &Path, hash: &str) -> bool {
+    marker_is(staging, hash)
+        && skill_sources().into_iter().all(|(skill, prefix)| {
+            FILES
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix.as_str()))
+                .all(|(name, _)| {
+                    let relative = &name[prefix.len()..];
+                    staging.join(&skill).join(relative).is_file()
+                })
+        })
+}
+
+/// Test-only: removes one staged file once, playing a process in another PID
+/// namespace that shares this staging folder.
+fn steal_staged_file(staging: &Path) {
+    #[cfg(test)]
+    STEAL.with(|flag| {
+        if flag.replace(false) {
+            let _ = fs::remove_file(staging.join("100x").join("SKILL.md"));
+        }
+    });
+    #[cfg(not(test))]
+    let _ = staging;
 }
 
 /// Whether the folder carries the marker of exactly this embedded content.
@@ -370,6 +416,7 @@ thread_local! {
     static FAIL_AFTER_WRITES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static FAIL_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RACE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static STEAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Test-only: fails the extraction once `written` files are on disk.
@@ -592,6 +639,15 @@ mod tests {
             .path()
             .join(format!("skills.{}.tmp", std::process::id()));
         assert!(!staging.exists(), "{} left behind", staging.display());
+    }
+
+    #[test]
+    fn a_staging_folder_that_lost_a_file_is_rebuilt_before_it_is_renamed_in() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        STEAL.with(|flag| flag.set(true));
+        let dir = extract_skills(temp.path()).expect("extract");
+        assert!(dir.join("100x/SKILL.md").is_file());
+        assert!(marker_is(&dir, &content_hash()));
     }
 
     #[test]

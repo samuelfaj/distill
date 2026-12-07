@@ -422,15 +422,24 @@ pub fn free_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
+/// A radix literal's digits as a number. `Number` reads a leading `+` or `-`
+/// as a sign only for decimal text, so `0x+3` and `0x-3` are NaN, not 3 and -3.
+fn radix_number(digits: &str, radix: u32) -> Option<f64> {
+    if digits.starts_with(['+', '-']) {
+        return None;
+    }
+    Some(u64::from_str_radix(digits, radix).ok()? as f64)
+}
+
 /// `Number(text)` as port.mjs reads it, then the whole-number range it checks.
 fn parse_count(text: &str) -> Option<usize> {
     let text = text.trim();
     let number = if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        u64::from_str_radix(digits, 16).ok()? as f64
+        radix_number(digits, 16)?
     } else if let Some(digits) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
-        u64::from_str_radix(digits, 8).ok()? as f64
+        radix_number(digits, 8)?
     } else if let Some(digits) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-        u64::from_str_radix(digits, 2).ok()? as f64
+        radix_number(digits, 2)?
     } else {
         text.parse::<f64>()
             .ok()
@@ -694,7 +703,9 @@ pub(crate) mod tests {
             assert_eq!(code, 0, "{text}: {err}");
             assert_eq!(out.lines().count(), wanted, "{text}");
         }
-        for text in ["3.5", "0", "51", "", "1_0", "Infinity", "0x"] {
+        for text in [
+            "3.5", "0", "51", "", "1_0", "Infinity", "0x", "0x+3", "0x-3", "0o+7", "0b+1",
+        ] {
             let (code, _, err) = run_in(temp.path(), temp.path(), &["port", "--count", text]);
             assert_eq!(code, 1, "{text}: {err}");
             assert!(

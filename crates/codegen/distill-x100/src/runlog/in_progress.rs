@@ -322,7 +322,10 @@ fn look(global: &Path, row: &Value, now_ms: i64) -> Option<ProgressRun> {
     if status.get("finished").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    let run = crate::project::read_run(&root).unwrap_or(Value::Null);
+    let run = match crate::project::read_run(&root) {
+        Ok(run) => run,
+        Err(_) => return None,
+    };
     let updated_at = status
         .get("updatedAt")
         .and_then(Value::as_str)
@@ -569,6 +572,15 @@ mod tests {
         assert!(
             in_progress_lines(&unfinished).contains(&"   asks   No asks written yet.".to_owned())
         );
+    }
+
+    #[test]
+    fn a_run_whose_run_json_is_broken_is_not_listed() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (project, global) = begun(&temp, "kana");
+        std::fs::write(project.join(".100x/run.json"), "{oops").expect("broken run");
+        let unfinished = in_progress(&global, Some(18.0), false, now_ms());
+        assert!(unfinished.runs.is_empty());
     }
 
     #[test]

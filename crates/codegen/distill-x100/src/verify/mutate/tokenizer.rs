@@ -3,6 +3,9 @@
 //! `tokenize`, `sitesOf`, `apply`, `say`, `sample` in `lib/mutate.mjs`).
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 /// One token and the bytes it spans. `head` is set on the `)` that closes an
 /// `if`, `while`, `for` or `with` head.
@@ -252,13 +255,10 @@ fn is_space(c: char) -> bool {
     c.is_whitespace()
 }
 
-fn ident_start(c: char) -> bool {
-    c.is_alphabetic() || matches!(c, '$' | '_' | '#')
-}
-
-fn ident_continue(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '$' | '_' | '\u{200c}' | '\u{200d}')
-}
+static IDENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\p{ID_Start}$_#][\p{ID_Continue}$\u{200c}\u{200d}]*")
+        .expect("identifier pattern")
+});
 
 fn number_end(source: &str, at: usize) -> Option<usize> {
     let rest = &source[at..];
@@ -423,16 +423,10 @@ pub fn tokenize(source: &str) -> Vec<Token> {
             i = end;
             continue;
         }
-        if ident_start(c) {
-            let mut j = i + c.len_utf8();
-            while let Some(next) = char_at(source, j) {
-                if !ident_continue(next) {
-                    break;
-                }
-                j += next.len_utf8();
-            }
-            push(&mut tokens, Kind::Ident, i, j);
-            i = j;
+        if let Some(found) = IDENT.find(&source[i..]) {
+            let end = i + found.end();
+            push(&mut tokens, Kind::Ident, i, end);
+            i = end;
             continue;
         }
         if c == '/' {
@@ -1046,6 +1040,23 @@ mod tests {
             .into_iter()
             .map(|site| (site.op.to_owned(), site.from, site.to, site.line, site.col))
             .collect()
+    }
+
+    #[test]
+    fn an_identifier_uses_unicode_id_start_and_id_continue_like_upstream() {
+        for source in [
+            "const y = x\u{301} + 1;\n",
+            "const y = \u{0E01}\u{0E49} + 1;\n",
+        ] {
+            assert_eq!(
+                site_fields(source),
+                vec![
+                    site("arithmetic", "+", "-", 1, 14),
+                    site("number", "1", "0", 1, 16),
+                ],
+                "{source:?}"
+            );
+        }
     }
 
     #[test]

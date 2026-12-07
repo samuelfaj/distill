@@ -16,7 +16,7 @@ use crate::tsv::Row;
 use crate::verify::{self, TEST_FILE};
 
 pub const DEFAULTS_MAX: usize = 300;
-pub const DEFAULTS_SEED: u32 = 1;
+pub const DEFAULTS_SEED: f64 = 1.0;
 pub const DEFAULTS_JOBS: usize = 1;
 pub const TIMEOUT_LEAST: u32 = 1;
 pub const TIMEOUT_MOST: u32 = 600;
@@ -42,7 +42,7 @@ pub struct Options {
     pub lines: Option<(usize, usize)>,
     pub min: Option<f64>,
     pub max: usize,
-    pub seed: u32,
+    pub seed: f64,
     pub jobs: usize,
     pub timeout_sec: Option<u32>,
 }
@@ -82,10 +82,10 @@ fn number(text: &str) -> f64 {
 fn whole(
     name: &str,
     text: Option<&str>,
-    fallback: usize,
+    fallback: f64,
     least: i64,
     most: Option<i64>,
-) -> Result<usize, Fail> {
+) -> Result<f64, Fail> {
     let Some(text) = text else {
         return Ok(fallback);
     };
@@ -103,7 +103,13 @@ fn whole(
             "--{name} must be a whole number {range}. Got \"{text}\"."
         )));
     }
-    Ok(value as usize)
+    Ok(value)
+}
+
+/// A seed as JavaScript's `seed >>> 0` reads it: the number truncated to an
+/// integer, then taken modulo 2^32.
+pub fn seed_bits(seed: f64) -> u32 {
+    seed.rem_euclid(4_294_967_296.0) as u32
 }
 
 /// `--lines`, `--min` and the plan flags, refused in a sentence.
@@ -142,7 +148,7 @@ pub fn read_options(values: &Parsed) -> Result<Options, Fail> {
         Some(text) => Some(whole(
             "timeout",
             Some(text),
-            0,
+            0.0,
             TIMEOUT_LEAST as i64,
             Some(TIMEOUT_MOST as i64),
         )? as u32),
@@ -150,15 +156,9 @@ pub fn read_options(values: &Parsed) -> Result<Options, Fail> {
     Ok(Options {
         lines,
         min,
-        max: whole("max", values.value("max"), DEFAULTS_MAX, 1, None)?,
-        seed: whole(
-            "seed",
-            values.value("seed"),
-            DEFAULTS_SEED as usize,
-            0,
-            None,
-        )? as u32,
-        jobs: whole("jobs", values.value("jobs"), DEFAULTS_JOBS, 1, None)?,
+        max: whole("max", values.value("max"), DEFAULTS_MAX as f64, 1, None)? as usize,
+        seed: whole("seed", values.value("seed"), DEFAULTS_SEED, 0, None)?,
+        jobs: whole("jobs", values.value("jobs"), DEFAULTS_JOBS as f64, 1, None)? as usize,
         timeout_sec,
     })
 }
@@ -270,12 +270,13 @@ pub fn read_edits(root: &Path, cwd: &Path, row: &Row, edits_file: &str) -> Edits
                     ));
                     continue;
                 }
-                let source = fs::read_to_string(root.join(&file)).unwrap_or_default();
+                let source = fs::read_to_string(verify::inside(root, &file)).unwrap_or_default();
                 let Some(first) = source.find(find) else {
                     errors.push(format!("{at}: the text to find is not in {file}"));
                     continue;
                 };
-                if source[first + find.len()..].contains(find) {
+                let after_first = find.chars().next().map_or(0, char::len_utf8);
+                if source[first + after_first..].contains(find) {
                     errors.push(format!(
                         "{at}: the text to find is in {file} more than once. Make it longer so that it names one place"
                     ));
@@ -403,6 +404,39 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_edit_that_overlaps_the_first_match_is_refused_as_more_than_once() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), "if (a === b) {}\n").expect("write");
+        fs::write(
+            root.join("edits.json"),
+            r#"[{"file":"src/a.js","find":"==","replace":"!="}]"#,
+        )
+        .expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        let edits = read_edits(root, root, &row, "edits.json");
+        assert!(edits.sites.is_empty(), "{:?}", edits.errors);
+        assert!(
+            edits
+                .errors
+                .iter()
+                .any(|error| error.contains("more than once")),
+            "{:?}",
+            edits.errors
+        );
+    }
+
+    #[test]
+    fn a_seed_larger_than_thirty_two_bits_is_kept_as_given_and_truncated_only_for_sampling() {
+        let plan = read_options(&parsed(&["--seed", "5000000000"])).expect("seed");
+        assert_eq!(plan.seed, 5_000_000_000.0);
+        assert_eq!(seed_bits(plan.seed), 705_032_704);
+    }
+
+    #[test]
     fn read_options_takes_the_least_and_refuses_below_it_with_the_option_name() {
         let plan = read_options(&parsed(&[])).expect("empty");
         assert_eq!(
@@ -411,7 +445,7 @@ mod tests {
                 lines: None,
                 min: None,
                 max: 300,
-                seed: 1,
+                seed: 1.0,
                 jobs: 1,
                 timeout_sec: None
             }

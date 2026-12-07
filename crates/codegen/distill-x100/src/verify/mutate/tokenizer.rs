@@ -3,6 +3,9 @@
 //! `tokenize`, `sitesOf`, `apply`, `say`, `sample` in `lib/mutate.mjs`).
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 /// One token and the bytes it spans. `head` is set on the `)` that closes an
 /// `if`, `while`, `for` or `with` head.
@@ -252,13 +255,10 @@ fn is_space(c: char) -> bool {
     c.is_whitespace()
 }
 
-fn ident_start(c: char) -> bool {
-    c.is_alphabetic() || matches!(c, '$' | '_' | '#')
-}
-
-fn ident_continue(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '$' | '_' | '\u{200c}' | '\u{200d}')
-}
+static IDENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\p{ID_Start}$_#][\p{ID_Continue}$\u{200c}\u{200d}]*")
+        .expect("identifier pattern")
+});
 
 fn number_end(source: &str, at: usize) -> Option<usize> {
     let rest = &source[at..];
@@ -423,16 +423,10 @@ pub fn tokenize(source: &str) -> Vec<Token> {
             i = end;
             continue;
         }
-        if ident_start(c) {
-            let mut j = i + c.len_utf8();
-            while let Some(next) = char_at(source, j) {
-                if !ident_continue(next) {
-                    break;
-                }
-                j += next.len_utf8();
-            }
-            push(&mut tokens, Kind::Ident, i, j);
-            i = j;
+        if let Some(found) = IDENT.find(&source[i..]) {
+            let end = i + found.end();
+            push(&mut tokens, Kind::Ident, i, end);
+            i = end;
             continue;
         }
         if c == '/' {
@@ -653,10 +647,7 @@ fn string_content(text: &str) -> &str {
         return "";
     };
     let start = first.len_utf8();
-    let end = text.char_indices().last().map_or(
-        start,
-        |(at, last)| if last == first { at } else { text.len() },
-    );
+    let end = text.char_indices().last().map_or(start, |(at, _)| at);
     text.get(start..end).unwrap_or("")
 }
 
@@ -949,22 +940,30 @@ pub fn say(site: &Site) -> String {
     format!("{}: {}", site.op, edit)
 }
 
-fn js_number(value: f64) -> String {
-    if !value.is_finite() {
+pub(super) fn js_number(value: f64) -> String {
+    if value.is_nan() {
         return "NaN".to_owned();
     }
-    if value.fract() == 0.0 && value.abs() < 1e21 {
-        return format!("{value:.0}");
-    }
-    let mut text = format!("{value}");
-    if let Some(index) = text.find('e') {
-        // JS writes 1e+21 with a plus sign; Rust writes 1e21.
-        let (head, tail) = text.split_at(index + 1);
-        if !tail.starts_with(['+', '-']) {
-            text = format!("{head}+{tail}");
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-Infinity"
+        } else {
+            "Infinity"
         }
+        .to_owned();
     }
-    text
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let abs = value.abs();
+    if !(1e-6..1e21).contains(&abs) {
+        let text = format!("{value:e}");
+        return match text.split_once('e') {
+            Some((head, tail)) if !tail.starts_with(['+', '-']) => format!("{head}e+{tail}"),
+            _ => text,
+        };
+    }
+    format!("{value}")
 }
 
 fn mulberry32(seed: u32) -> impl FnMut() -> f64 {
@@ -1038,6 +1037,49 @@ mod tests {
             .into_iter()
             .map(|site| (site.op.to_owned(), site.from, site.to, site.line, site.col))
             .collect()
+    }
+
+    #[test]
+    fn an_identifier_uses_unicode_id_start_and_id_continue_like_upstream() {
+        for source in [
+            "const y = x\u{301} + 1;\n",
+            "const y = \u{0E01}\u{0E49} + 1;\n",
+        ] {
+            assert_eq!(
+                site_fields(source),
+                vec![
+                    site("arithmetic", "+", "-", 1, 14),
+                    site("number", "1", "0", 1, 16),
+                ],
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_big_integer_literal_is_written_as_javascript_writes_it() {
+        assert_eq!(
+            site_fields("const n = 123456789012345678901;\n"),
+            vec![site(
+                "number",
+                "123456789012345678901",
+                "123456789012345680000",
+                1,
+                11
+            )]
+        );
+    }
+
+    #[test]
+    fn an_unterminated_string_drops_its_last_character_like_upstream() {
+        let source = "const a = \"ca\nconst b = \"dog\";\n";
+        assert_eq!(
+            site_fields(source),
+            vec![
+                site("word", "\"ca", "\"dog\"", 1, 11),
+                site("word", "\"dog\"", "\"c\"", 2, 11),
+            ]
+        );
     }
 
     #[test]
@@ -1484,5 +1526,7 @@ mod tests {
         assert_eq!(picked(many(20), 5, 1), vec![3, 6, 11, 13, 18]);
         assert_eq!(picked(many(20), 5, 2), vec![0, 2, 8, 12, 13]);
         assert_eq!(picked(many(20), 5, 0), vec![1, 3, 10, 11, 12]);
+        // 5000000000 >>> 0 === 705032704, upstream sample for 20 sites.
+        assert_eq!(picked(many(20), 5, 705_032_704), vec![4, 7, 8, 15, 16]);
     }
 }

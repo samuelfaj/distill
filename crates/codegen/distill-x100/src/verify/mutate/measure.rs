@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
 use super::plan::{self, BIGGEST_FILE, TIMEOUT_MOST};
-use super::tokenizer::{Site, apply, sample, say};
+use super::tokenizer::{Site, apply, js_number, sample, say};
 use crate::tsv::Row;
 use crate::verify::run_command;
 use crate::{Ctx, Fail};
@@ -102,7 +102,7 @@ pub struct Measured {
     pub command: String,
     pub files: Vec<String>,
     pub lines: Option<(usize, usize)>,
-    pub seed: u32,
+    pub seed: f64,
     pub max: Option<usize>,
     pub edits: bool,
     pub possible: usize,
@@ -149,7 +149,7 @@ impl Measured {
                 }
             },
         );
-        map.insert("seed".into(), Value::from(self.seed));
+        map.insert("seed".into(), number_value(self.seed));
         map.insert("max".into(), self.max.map_or(Value::Null, Value::from));
         map.insert("edits".into(), Value::from(self.edits));
         map.insert("possible".into(), Value::from(self.possible));
@@ -199,7 +199,7 @@ pub struct MeasureOptions {
     pub files: Vec<String>,
     pub lines: Option<(usize, usize)>,
     pub max: usize,
-    pub seed: u32,
+    pub seed: f64,
     pub jobs: usize,
     pub timeout_sec: Option<u32>,
     pub edits_file: Option<String>,
@@ -263,18 +263,11 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 fn file_url(folder: &Path) -> String {
-    let text = folder.to_string_lossy().replace('\\', "/");
-    let mut encoded = String::from("file://");
-    for byte in text.bytes() {
-        let keep =
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':');
-        if keep {
-            encoded.push(byte as char);
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
+    let url = crate::gallery::page::file_url(folder);
+    match url.strip_suffix('/') {
+        Some(trimmed) => trimmed.to_owned(),
+        None => url,
     }
-    encoded.trim_end_matches('/').to_owned()
 }
 
 fn machine_places(copy: &Path, root: &Path) -> Vec<(String, &'static str)> {
@@ -536,8 +529,8 @@ fn valid_parses(files: &[String], copy: &Path) -> HashMap<String, bool> {
     files
         .iter()
         .map(|file| {
-            let checked =
-                plan::is_syntax_checked(file) && syntax_problem(&copy.join(file)).is_none();
+            let checked = plan::is_syntax_checked(file)
+                && syntax_problem(&crate::verify::inside(copy, file)).is_none();
             (file.clone(), checked)
         })
         .collect()
@@ -588,7 +581,7 @@ pub fn measure(
         all = Vec::new();
         let (from, to) = options.lines.unwrap_or((1, usize::MAX));
         for file in &targets {
-            let full = root.join(file);
+            let full = crate::verify::inside(root, file);
             if fs::metadata(&full).map_or(true, |meta| meta.len() > BIGGEST_FILE) {
                 continue;
             }
@@ -615,12 +608,12 @@ pub fn measure(
     let planted = if options.edits_file.is_some() {
         all.iter().take(1000).cloned().collect::<Vec<_>>()
     } else {
-        sample(all.clone(), options.max, options.seed)
+        sample(all.clone(), options.max, plan::seed_bits(options.seed))
     };
     let sources: HashMap<String, String> = targets
         .iter()
         .map(|file| {
-            let source = read_source(&root.join(file)).unwrap_or_default();
+            let source = read_source(&crate::verify::inside(root, file)).unwrap_or_default();
             (file.clone(), source)
         })
         .collect();
@@ -828,7 +821,7 @@ fn run_one(
     index: usize,
     site: &Site,
 ) -> Result<Defect, Fail> {
-    let target = copy.join(&site.file);
+    let target = crate::verify::inside(copy, &site.file);
     let original = sources.get(&site.file).cloned().unwrap_or_default();
     let mut item = Defect::new(index, site);
     let outcome = (|| -> Result<(), Fail> {
@@ -916,7 +909,7 @@ pub fn summary(result: &Measured) -> Vec<String> {
             "planted {} of {} possible edits (sampled, seed {}, at most {})",
             result.planted,
             result.possible,
-            result.seed,
+            js_number(result.seed),
             match result.max {
                 Some(max) => max.to_string(),
                 None => "null".to_owned(),
@@ -1189,7 +1182,11 @@ pub fn record(
         result.invalid,
         result.planted,
         if result.possible > result.planted {
-            format!(" of {} possible, seed {}", result.possible, result.seed)
+            format!(
+                " of {} possible, seed {}",
+                result.possible,
+                js_number(result.seed)
+            )
         } else {
             String::new()
         },
@@ -1273,7 +1270,7 @@ mod tests {
             id: "order".to_owned(),
             command: "node check.mjs".to_owned(),
             files: vec!["lib/pay.mjs".to_owned()],
-            seed: 1,
+            seed: 1.0,
             max: Some(300),
             possible: results.len(),
             planted: results.len(),
@@ -1479,6 +1476,66 @@ mod tests {
             fs::read_to_string(root.join("verify/red/a-rule.txt"))
                 .expect("red")
                 .starts_with("# made by 100x verify mutate\n")
+        );
+    }
+
+    #[test]
+    fn a_file_url_keeps_the_characters_node_keeps() {
+        assert_eq!(
+            file_url(Path::new("/tmp/a@b+c(d)e,f=g")),
+            "file:///tmp/a@b+c(d)e,f=g"
+        );
+        assert_eq!(
+            file_url(Path::new("/tmp/a~b?c[d]")),
+            "file:///tmp/a%7Eb%3Fc%5Bd%5D"
+        );
+    }
+
+    #[test]
+    fn a_seed_larger_than_thirty_two_bits_is_printed_as_given() {
+        let mut measured = result(vec![defect("killed", 3, "compare: < becomes <=")]);
+        measured.seed = 5_000_000_000.0;
+        measured.possible = 2;
+        measured.planted = 1;
+        measured.max = Some(1);
+        let text = summary(&measured).join("\n");
+        assert!(text.contains("seed 5000000000"), "{text}");
+    }
+
+    #[test]
+    fn a_leading_slash_cover_is_read_inside_the_project_not_at_the_filesystem_root() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), "const a = 1;\n").expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("command".to_owned(), "exit 1".to_owned());
+        row.insert("covers".to_owned(), "/src/a.js".to_owned());
+        row.insert("level".to_owned(), "exhaustive".to_owned());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: root.to_path_buf(),
+            global: root.join("global"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let measured = measure(
+            &mut ctx,
+            root,
+            &row,
+            MeasureOptions {
+                max: 1,
+                ..MeasureOptions::default()
+            },
+        )
+        .expect("measure");
+        assert_eq!(
+            measured.reason.as_deref(),
+            Some("red"),
+            "the cover was not read inside the project: {:?}",
+            measured.errors
         );
     }
 }

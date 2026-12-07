@@ -96,10 +96,30 @@ pub fn startable_address(address: &str) -> bool {
 /// Node's `pathToFileURL(path).href` for the paths a run folder holds.
 pub(crate) fn file_url(path: &Path) -> String {
     let text = path.to_string_lossy();
+    #[cfg(windows)]
+    let text = text.replace('\\', "/");
     let mut out = String::from("file://");
     for byte in text.bytes() {
         let keep = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b'\'');
+            || matches!(
+                byte,
+                b'!' | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b'-'
+                    | b'.'
+                    | b'/'
+                    | b':'
+                    | b';'
+                    | b'='
+                    | b'@'
+                    | b'_'
+            );
         if keep {
             out.push(byte as char);
         } else {
@@ -1023,6 +1043,14 @@ mod tests {
             "file:///tmp/a%20b%23c%25.png"
         );
         assert_eq!(file_url(Path::new("/tmp/ü.png")), "file:///tmp/%C3%BC.png");
+        assert_eq!(
+            file_url(Path::new("/tmp/a@b+c(d)e,f=g!$&'*;:_")),
+            "file:///tmp/a@b+c(d)e,f=g!$&'*;:_"
+        );
+        assert_eq!(
+            file_url(Path::new("/tmp/a~b?c[d]")),
+            "file:///tmp/a%7Eb%3Fc%5Bd%5D"
+        );
     }
 
     #[test]

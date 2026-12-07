@@ -149,6 +149,7 @@ pub fn extract(global: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
 pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
     let dest = global.join("skills");
     let hash = content_hash();
+    remove_stale_siblings(global);
     if marker_is(&dest, &hash) {
         return Ok(dest);
     }
@@ -158,6 +159,17 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
     }
     fs::create_dir_all(global)?;
     let staging = global.join(format!("skills.{}.tmp", std::process::id()));
+    let old = global.join(format!("skills.{}.old", std::process::id()));
+    // The standalone `100x` command's SIGINT, SIGTERM and SIGHUP handler runs
+    // this cleanup, and so does its panic hook under `panic = "abort"`. A
+    // SIGKILL, or a panic under `panic = "abort"` in a process that installed
+    // no hook (the TUI, which extracts at startup), leaves the folders until
+    // the next extraction removes a dead pid's.
+    let cleanup = (staging.clone(), old.clone());
+    let _cleanup = crate::signals::on_interrupt(move || {
+        remove_path(&cleanup.0);
+        remove_path(&cleanup.1);
+    });
     remove_path(&staging);
     let _staging = Staging(staging.clone());
     let mut written = 0usize;
@@ -195,7 +207,6 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
     // Rename the old folder aside and the new one in, then remove the old one,
     // so a crash never leaves a skills folder with entries but no marker, which
     // the next start would refuse as a folder 100x did not write.
-    let old = global.join(format!("skills.{}.old", std::process::id()));
     remove_path(&old);
     let had_dest = dest.exists();
     if had_dest {
@@ -254,8 +265,38 @@ fn remove_path(path: &Path) {
     let _ = fs::remove_dir_all(path).or_else(|_| fs::remove_file(path));
 }
 
-/// Removes the staging folder when extraction stops early, through an error
-/// return, a panic or an interrupt.
+/// The pid in a `skills.<pid>.tmp` or `skills.<pid>.old` name.
+fn stale_sibling_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("skills.")?;
+    let pid = rest
+        .strip_suffix(".tmp")
+        .or_else(|| rest.strip_suffix(".old"))?;
+    if pid.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// Removes the staging and old folders a killed extraction left behind.
+/// A folder of a running process is kept, so two extractions can overlap.
+fn remove_stale_siblings(global: &Path) {
+    let Ok(entries) = fs::read_dir(global) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(stale_sibling_pid) else {
+            continue;
+        };
+        if pid != std::process::id() && !crate::proc::process_alive(pid) {
+            remove_path(&entry.path());
+        }
+    }
+}
+
+/// Removes the staging folder when extraction returns early. A signal or a
+/// panic under `panic = "abort"` does not return, so `on_interrupt` handles
+/// those.
 struct Staging(PathBuf);
 
 impl Drop for Staging {
@@ -367,6 +408,48 @@ mod tests {
                 .trim(),
             content_hash()
         );
+    }
+
+    #[test]
+    fn extraction_removes_leftovers_of_dead_processes_even_when_up_to_date() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        extract_skills(temp.path()).expect("extract");
+        // A pid no process can have, so the folders count as a killed run's.
+        let dead = u32::MAX;
+        assert!(!crate::proc::process_alive(dead));
+        let mut stale = Vec::new();
+        for suffix in ["tmp", "old"] {
+            let folder = temp.path().join(format!("skills.{dead}.{suffix}"));
+            fs::create_dir_all(folder.join("leftover")).expect("leftover");
+            fs::write(folder.join("leftover/file"), "x").expect("file");
+            stale.push(folder);
+        }
+        extract_skills(temp.path()).expect("extract again");
+        for folder in &stale {
+            assert!(!folder.exists(), "{} left behind", folder.display());
+        }
+    }
+
+    #[test]
+    fn leftover_cleanup_leaves_a_live_processes_folder_alone() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let live = temp
+            .path()
+            .join(format!("skills.{}.old", std::process::id()));
+        fs::create_dir_all(&live).expect("live");
+        remove_stale_siblings(temp.path());
+        assert!(live.exists(), "a running extraction keeps its folder");
+        remove_path(&live);
+    }
+
+    #[test]
+    fn only_tmp_and_old_folders_with_a_numeric_pid_are_leftovers() {
+        assert_eq!(stale_sibling_pid("skills.123.tmp"), Some(123));
+        assert_eq!(stale_sibling_pid("skills.123.old"), Some(123));
+        assert_eq!(stale_sibling_pid("skills"), None);
+        assert_eq!(stale_sibling_pid("skills.tmp"), None);
+        assert_eq!(stale_sibling_pid("skills.x.tmp"), None);
+        assert_eq!(stale_sibling_pid("skills.123.old.bak"), None);
     }
 
     #[test]

@@ -305,6 +305,23 @@ fn check_line(check: &Value) -> String {
 
 fn cell(text: &str) -> String {
     text.replace('|', "\\|")
+        .replace('\u{feff}', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One line of prose. A byte order mark counts as a space, as JS `\s` does.
+fn one_line(line: &str) -> String {
+    line.chars()
+        .map(|character| {
+            if character == '\u{feff}' || character.is_control() || character.is_whitespace() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -1064,20 +1081,6 @@ pub fn chat_summary(entry: &Value, global: &Path) -> String {
     }
 
     let blocks = [top_block, go_block, checks_block, tail_block];
-    let one_line = |line: &str| {
-        line.chars()
-            .map(|c| {
-                if c.is_control() || c.is_whitespace() {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
     blocks
         .iter()
         .filter(|block| !block.is_empty())
@@ -1099,6 +1102,12 @@ mod tests {
 
     fn work(minutes: i64) -> Value {
         json!({ "minutes": minutes, "totalMinutes": 0, "rounds": 1 })
+    }
+
+    #[test]
+    fn a_byte_order_mark_reads_as_a_space_in_a_cell_and_a_line() {
+        assert_eq!(cell("a\u{feff}b | c"), "a b \\| c");
+        assert_eq!(one_line("a\u{feff}b"), "a b");
     }
 
     #[test]

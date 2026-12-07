@@ -189,7 +189,9 @@ pub fn review_status(root: &Path, now: DateTime<Utc>) -> Value {
         out.insert("state".to_owned(), json!("exited"));
         out.insert(
             "code".to_owned(),
-            json!(code.trim().parse::<i64>().unwrap_or(0)),
+            code.trim()
+                .parse::<i64>()
+                .map_or(Value::Null, |number| json!(number)),
         );
         return Value::Object(out);
     }
@@ -412,6 +414,21 @@ mod tests {
             let error = review_env(temp.path(), &config, true, None).expect_err("no backup");
             assert!(error.message.contains("No backup judge is set"));
         }
+    }
+
+    #[test]
+    fn a_non_numeric_exit_code_is_null_not_zero() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(review::rounds::review_dir(temp.path())).expect("review");
+        jsonfile::write(
+            &file(temp.path(), "run.json"),
+            &json!({"pid": 999_999, "startedAt": Utc::now().to_rfc3339(), "model": "m"}),
+        )
+        .expect("record");
+        fs::write(file(temp.path(), "run.exit"), "not a number").expect("exit");
+        let status = review_status(temp.path(), Utc::now());
+        assert_eq!(status["state"], json!("exited"));
+        assert_eq!(status["code"], Value::Null);
     }
 
     #[test]

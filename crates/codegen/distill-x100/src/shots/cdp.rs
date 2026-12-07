@@ -616,6 +616,10 @@ impl<'a> Page<'a> {
         if let Some(error) = response.get("errorText").and_then(Value::as_str) {
             return Err(Fail::new(error.to_owned()));
         }
+        // A same-document navigation (a hash) has no loader and fires no load.
+        if response.get("loaderId").and_then(Value::as_str).is_none() {
+            return Ok(());
+        }
         self.browser
             .wait_event(
                 "Page.loadEventFired",
@@ -850,12 +854,17 @@ impl<'a> Page<'a> {
                 "Runtime.consoleAPICalled" => {
                     if event.params.get("type").and_then(Value::as_str) == Some("error") {
                         let text = console_text(&event.params);
-                        if !text.contains("Failed to load resource") {
+                        if !text.starts_with("Failed to load resource") {
                             problems.push(PageProblem {
                                 kind: "console",
                                 text,
                             });
                         }
+                    }
+                }
+                "Log.entryAdded" => {
+                    if let Some(problem) = log_problem(&event.params) {
+                        problems.push(problem);
                     }
                 }
                 "Runtime.exceptionThrown" => {
@@ -894,7 +903,7 @@ impl<'a> Page<'a> {
                         .and_then(|response| response.get("url"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    if status >= 400 && !url.ends_with("favicon.ico") {
+                    if status >= 400 && !url.contains("favicon.ico") {
                         problems.push(PageProblem {
                             kind: "http",
                             text: format!("{status} {url}"),
@@ -1122,18 +1131,11 @@ fn key_spec(key: &str) -> Option<KeySpec> {
                 return None;
             }
             let text = character.to_string();
-            let upper = character.to_ascii_uppercase();
-            let code = if character.is_ascii_alphabetic() {
-                format!("Key{upper}")
-            } else if character.is_ascii_digit() {
-                format!("Digit{character}")
-            } else {
-                String::new()
-            };
+            let (code, key_code) = character_key(character);
             return Some(KeySpec {
                 key: text.clone(),
                 code,
-                key_code: upper as u32,
+                key_code,
                 text: Some(text),
             });
         }
@@ -1144,6 +1146,47 @@ fn key_spec(key: &str) -> Option<KeySpec> {
         key_code,
         text: text.map(str::to_owned),
     })
+}
+
+/// The DOM code and the Windows virtual key code Chrome expects for one
+/// character. `character as u32` is wrong for punctuation: `%` is Digit5 (53),
+/// not 37 (ArrowLeft).
+fn character_key(character: char) -> (String, u32) {
+    if character.is_ascii_alphabetic() {
+        return (
+            format!("Key{}", character.to_ascii_uppercase()),
+            u32::from(character.to_ascii_uppercase()),
+        );
+    }
+    if character.is_ascii_digit() {
+        return (format!("Digit{character}"), u32::from(character));
+    }
+    let (code, key_code) = match character {
+        ' ' => ("Space", 32),
+        '`' | '~' => ("Backquote", 192),
+        '-' | '_' => ("Minus", 189),
+        '=' | '+' => ("Equal", 187),
+        '[' | '{' => ("BracketLeft", 219),
+        ']' | '}' => ("BracketRight", 221),
+        '\\' | '|' => ("Backslash", 220),
+        ';' | ':' => ("Semicolon", 186),
+        '\'' | '"' => ("Quote", 222),
+        ',' | '<' => ("Comma", 188),
+        '.' | '>' => ("Period", 190),
+        '/' | '?' => ("Slash", 191),
+        '!' => ("Digit1", 49),
+        '@' => ("Digit2", 50),
+        '#' => ("Digit3", 51),
+        '$' => ("Digit4", 52),
+        '%' => ("Digit5", 53),
+        '^' => ("Digit6", 54),
+        '&' => ("Digit7", 55),
+        '*' => ("Digit8", 56),
+        '(' => ("Digit9", 57),
+        ')' => ("Digit0", 48),
+        _ => ("", 0),
+    };
+    (code.to_owned(), key_code)
 }
 
 /// One problem the page showed while it was being driven.
@@ -1176,9 +1219,24 @@ fn remote_text(value: &Value) -> Option<String> {
     value.get("value").map(Value::to_string)
 }
 
+fn log_problem(params: &Value) -> Option<PageProblem> {
+    let entry = params.get("entry")?;
+    if entry.get("level").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    let text = entry.get("text").and_then(Value::as_str)?;
+    if text.starts_with("Failed to load resource") {
+        return None;
+    }
+    Some(PageProblem {
+        kind: "console",
+        text: text.to_owned(),
+    })
+}
+
 fn exception_text(params: &Value) -> String {
     let details = params.get("exceptionDetails");
-    details
+    let description = details
         .and_then(|details| details.pointer("/exception/description"))
         .and_then(Value::as_str)
         .or_else(|| {
@@ -1186,8 +1244,14 @@ fn exception_text(params: &Value) -> String {
                 .and_then(|details| details.get("text"))
                 .and_then(Value::as_str)
         })
-        .unwrap_or("the page threw an error")
-        .to_owned()
+        .unwrap_or("the page threw an error");
+    // Upstream reports `error.message`, which is the first line without the name.
+    let line = description.lines().next().unwrap_or(description);
+    let line = line.strip_prefix("Uncaught ").unwrap_or(line);
+    match line.split_once(": ") {
+        Some((name, message)) if name.ends_with("Error") => message.to_owned(),
+        _ => line.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -1365,5 +1429,66 @@ mod tests {
         assert!(!page.wait_for_selector("text=Nowhere", 100));
         let error = page.click("text=Nowhere").expect_err("missing element");
         assert!(error.message.contains("text=Nowhere"), "{error:?}");
+    }
+
+    #[test]
+    fn a_hash_goto_returns_without_waiting_for_a_load_event() {
+        let Some(path) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the hash test did not run");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("hash.html");
+        std::fs::write(&file, "<div id=shop>shop</div><p>page</p>").expect("write page");
+        let url = format!("file://{}", file.display());
+        let mut browser =
+            Browser::launch(&path, &LaunchOptions { sound: true }).expect("launch the browser");
+        let mut page = browser.new_page().expect("open a tab");
+        page.goto(&url, 10_000).expect("open the page");
+        page.goto(&format!("{url}#shop"), 1_000)
+            .expect("a hash change must not wait for load");
+        assert_eq!(
+            page.evaluate("location.hash").expect("read the hash"),
+            Value::from("#shop")
+        );
+    }
+
+    #[test]
+    fn browser_log_errors_are_console_problems_with_the_upstream_filters() {
+        let error = json!({"entry": {"level": "error", "text": "boom", "source": "network"}});
+        assert_eq!(
+            log_problem(&error),
+            Some(PageProblem {
+                kind: "console",
+                text: "boom".to_owned()
+            })
+        );
+        let resource = json!({"entry": {"level": "error", "text": "Failed to load resource: net::ERR_FILE_NOT_FOUND"}});
+        assert_eq!(log_problem(&resource), None);
+        let warning = json!({"entry": {"level": "warning", "text": "careful"}});
+        assert_eq!(log_problem(&warning), None);
+    }
+
+    #[test]
+    fn typed_punctuation_uses_the_key_code_chrome_expects() {
+        let spec = key_spec("%").expect("percent");
+        assert_eq!(spec.code, "Digit5");
+        assert_eq!(spec.key_code, 53);
+        assert_eq!(spec.text.as_deref(), Some("%"));
+        let spec = key_spec(";").expect("semicolon");
+        assert_eq!(spec.code, "Semicolon");
+        assert_eq!(spec.key_code, 186);
+        let spec = key_spec("?").expect("question mark");
+        assert_eq!(spec.code, "Slash");
+        assert_eq!(spec.key_code, 191);
+    }
+
+    #[test]
+    fn a_page_error_reports_the_message_not_the_stack() {
+        let params = json!({"exceptionDetails": {
+            "text": "Uncaught",
+            "exception": {"description": "Error: boom\n    at file:///page.html:1:1"}
+        }});
+        assert_eq!(exception_text(&params), "boom");
     }
 }

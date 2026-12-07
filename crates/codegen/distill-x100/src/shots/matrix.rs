@@ -19,6 +19,36 @@ use super::recipe;
 use super::sheet;
 use super::{Browser, LaunchOptions, Page, find_browser};
 
+const VIEWPORT_CAP_MS: u64 = 240_000;
+
+fn viewport_timeout_ms() -> u64 {
+    parse_viewport_timeout(std::env::var("X100_VIEWPORT_TIMEOUT_MS").ok().as_deref())
+}
+
+fn parse_viewport_timeout(value: Option<&str>) -> u64 {
+    value
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map_or(VIEWPORT_CAP_MS, |value| value as u64)
+}
+
+fn viewport_timeout_message(viewport: &Viewport, timeout_ms: u64) -> String {
+    let seconds = (timeout_ms as f64 / 1000.0).round() as u64;
+    format!(
+        "the {} size took longer than {seconds} s and was stopped, because the page stopped answering",
+        viewport.name
+    )
+}
+
+/// Upstream writes a whole number without the trailing `.0`.
+fn number(value: f64) -> Value {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() <= i64::MAX as f64 {
+        Value::from(value as i64)
+    } else {
+        Value::from(value)
+    }
+}
+
 /// The named screen sizes. `all` and `all-rotate` run every one of them.
 pub const VIEWPORTS: &[(&str, u32, u32, f64)] = &[
     ("phone-se", 320, 568, 2.0),
@@ -354,7 +384,7 @@ impl Runner {
             size = Some(json!({
                 "w": report.viewport.w,
                 "h": report.viewport.h,
-                "dpr": report.viewport.dpr,
+                "dpr": number(report.viewport.dpr),
             }));
         }
         let events: Vec<Finding> = page
@@ -420,7 +450,7 @@ impl Runner {
         record.insert("name".to_owned(), Value::String(self.viewport_name));
         record.insert("width".to_owned(), Value::from(self.width));
         record.insert("height".to_owned(), Value::from(self.height));
-        record.insert("dpr".to_owned(), Value::from(self.dpr));
+        record.insert("dpr".to_owned(), number(self.dpr));
         record.insert("touch".to_owned(), Value::Bool(self.touch));
         record.insert(
             "states".to_owned(),
@@ -624,9 +654,11 @@ fn run_viewport(
     viewport: &Viewport,
     options: &Options,
     texts: &mut Vec<String>,
+    deadline: Instant,
 ) -> Result<Value, Fail> {
     let touch = is_touch(viewport);
     let mut page = browser.new_page()?;
+    page.set_deadline(deadline);
     page.set_viewport(viewport.w, viewport.h, viewport.dpr, touch, touch)?;
     if let Some(script) = &options.init_script {
         page.add_init_script(script)?;
@@ -677,8 +709,14 @@ fn run_viewport(
         }
     }
     sleep(Duration::from_millis(options.settle_ms));
+    if page.deadline_passed() {
+        return Err(Fail::new(super::cdp::VIEWPORT_STOPPED));
+    }
     runner.snap(&mut page, options, texts, "initial", Vec::new(), true)?;
     for (index, step) in options.steps.iter().enumerate() {
+        if page.deadline_passed() {
+            return Err(Fail::new(super::cdp::VIEWPORT_STOPPED));
+        }
         match run_step(
             &mut page,
             step,
@@ -710,6 +748,9 @@ fn run_viewport(
                 )?;
                 break;
             }
+        }
+        if page.deadline_passed() {
+            return Err(Fail::new(super::cdp::VIEWPORT_STOPPED));
         }
     }
     if options.resize_test {
@@ -748,7 +789,7 @@ fn failed_viewport(viewport: &Viewport, error: &Fail) -> Value {
         "name": viewport.name,
         "width": viewport.w,
         "height": viewport.h,
-        "dpr": viewport.dpr,
+        "dpr": number(viewport.dpr),
         "touch": is_touch(viewport),
         "states": [{
             "name": "failed",
@@ -983,12 +1024,12 @@ pub fn run_matrix(
     };
     fs::create_dir_all(&options.out_dir)?;
     let started = Instant::now();
-    let mut browser = Browser::launch(
-        &path,
-        &LaunchOptions {
-            sound: options.sound,
-        },
-    )?;
+    let launch = LaunchOptions {
+        sound: options.sound,
+    };
+    let mut browser = Browser::launch(&path, &launch)?;
+    let mut relaunched = false;
+    let viewport_timeout = viewport_timeout_ms();
     let recipe = recipe::shots_recipe(
         &options.steps,
         options.init_script.as_deref(),
@@ -998,11 +1039,28 @@ pub fn run_matrix(
     let mut texts = Vec::new();
     let mut viewports = Vec::new();
     for viewport in &options.viewports {
-        let record = match run_viewport(&mut browser, viewport, options, &mut texts) {
+        if !browser.is_connected() && !relaunched {
+            browser = Browser::launch(&path, &launch)?;
+            relaunched = true;
+        }
+        let deadline = Instant::now() + Duration::from_millis(viewport_timeout);
+        let record = match run_viewport(&mut browser, viewport, options, &mut texts, deadline) {
             Ok(record) => record,
-            Err(error) => failed_viewport(viewport, &error),
+            Err(error) => {
+                let error = if error.message == super::cdp::VIEWPORT_STOPPED
+                    || Instant::now() >= deadline
+                {
+                    Fail::new(viewport_timeout_message(viewport, viewport_timeout))
+                } else {
+                    error
+                };
+                failed_viewport(viewport, &error)
+            }
         };
         viewports.push(record);
+    }
+    if !browser.is_connected() && !relaunched {
+        browser = Browser::launch(&path, &launch)?;
     }
     let sheet_source = json!({
         "target": options.target,
@@ -1230,6 +1288,26 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_numbers_are_written_without_a_trailing_decimal() {
+        assert_eq!(number(3.0).to_string(), "3");
+        assert_eq!(number(2.5).to_string(), "2.5");
+        assert_eq!(number(1.0), json!(1));
+    }
+
+    #[test]
+    fn the_viewport_cap_reads_the_environment_and_defaults_to_240_seconds() {
+        assert_eq!(parse_viewport_timeout(None), 240_000);
+        assert_eq!(parse_viewport_timeout(Some("1500")), 1500);
+        assert_eq!(parse_viewport_timeout(Some("0")), 240_000);
+        assert_eq!(parse_viewport_timeout(Some("nope")), 240_000);
+        let viewport = named("phone");
+        assert_eq!(
+            viewport_timeout_message(&viewport, 240_000),
+            "the phone size took longer than 240 s and was stopped, because the page stopped answering"
+        );
+    }
 
     #[test]
     fn the_sizes_the_skills_quote_for_each_matrix_are_the_sizes_the_code_runs() {

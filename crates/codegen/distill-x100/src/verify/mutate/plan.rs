@@ -271,7 +271,9 @@ pub fn read_edits(root: &Path, cwd: &Path, row: &Row, edits_file: &str) -> Edits
                     ));
                     continue;
                 }
-                let source = fs::read_to_string(verify::inside(root, &file)).unwrap_or_default();
+                let source = fs::read(verify::inside(root, &file))
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
                 let Some(first) = source.find(find) else {
                     errors.push(format!("{at}: the text to find is not in {file}"));
                     continue;
@@ -407,6 +409,26 @@ mod tests {
             true,
         )
         .expect("parses")
+    }
+
+    #[test]
+    fn a_hand_written_edit_reads_a_source_with_invalid_bytes_as_upstream_does() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), b"if (a === b) {}\xFF\n").expect("write");
+        fs::write(
+            root.join("edits.json"),
+            r#"[{"file":"src/a.js","find":"===","replace":"!=="}]"#,
+        )
+        .expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        let edits = read_edits(root, root, &row, "edits.json");
+        assert_eq!(edits.errors, Vec::<String>::new());
+        assert_eq!(edits.sites.len(), 1, "{:?}", edits.sites);
+        assert_eq!(edits.sites[0].line, 1);
     }
 
     #[test]

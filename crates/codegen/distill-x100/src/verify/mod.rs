@@ -1994,7 +1994,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn a_regular_file_where_the_verify_folder_belongs_reads_as_no_rows() {
         let temp = tempfile::tempdir().expect("temp");
         write(&temp.path().join("verify"), "not a folder");

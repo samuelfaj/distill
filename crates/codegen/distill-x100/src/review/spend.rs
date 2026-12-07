@@ -118,10 +118,7 @@ pub fn budget_of(root: &Path, global: &Path) -> Result<Option<i64>, Fail> {
     })
 }
 
-fn grouped(tokens: f64) -> String {
-    if tokens >= 1e6 {
-        return format!("{:.1}M", tokens / 1e6);
-    }
+fn digits(tokens: f64) -> String {
     let sign = if tokens.is_sign_negative() { "-" } else { "" };
     let text = format!("{:.3}", tokens.abs());
     let text = text.trim_end_matches('0').trim_end_matches('.');
@@ -138,6 +135,13 @@ fn grouped(tokens: f64) -> String {
     } else {
         format!("{sign}{digits}.{fraction}")
     }
+}
+
+fn grouped(tokens: f64) -> String {
+    if tokens >= 1e6 {
+        return format!("{:.1}M", tokens / 1e6);
+    }
+    digits(tokens)
 }
 
 fn time(seconds: f64) -> String {
@@ -192,8 +196,8 @@ pub fn refuse_when_spent(root: &Path, global: &Path) -> Result<(), Fail> {
     if total.tokens >= cap as f64 {
         return Err(Fail::new(format!(
             "The budget is spent: this run's helpers have used {} tokens and budget.tokens is {}. No helper starts. Raise it with `100x config set budget.tokens <number> --local`, or take the cap off with `100x config unset budget.tokens --local`.",
-            grouped(total.tokens),
-            grouped(cap as f64)
+            digits(total.tokens),
+            digits(cap as f64)
         )));
     }
     Ok(())
@@ -276,6 +280,29 @@ mod tests {
             "source": "distill"
         })]);
         assert_eq!(helper_runs_since(temp.path(), None), 1);
+    }
+
+    #[test]
+    fn a_spent_budget_names_both_counts_in_full_digits_not_millions() {
+        let temp = project(&[json!({
+            "at": "2026-11-21T10:00:00Z",
+            "model": "alpha",
+            "tokens": 2_100_000,
+            "seconds": 60
+        })]);
+        fs::write(
+            temp.path().join(".100x/config.json"),
+            r#"{"budget":{"tokens":2100000}}"#,
+        )
+        .expect("config");
+        let error = refuse_when_spent(temp.path(), temp.path()).expect_err("spent");
+        assert!(
+            error
+                .message
+                .contains("used 2,100,000 tokens and budget.tokens is 2,100,000"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

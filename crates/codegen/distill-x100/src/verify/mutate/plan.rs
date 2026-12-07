@@ -404,6 +404,32 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_edit_that_overlaps_the_first_match_is_refused_as_more_than_once() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), "if (a === b) {}\n").expect("write");
+        fs::write(
+            root.join("edits.json"),
+            r#"[{"file":"src/a.js","find":"==","replace":"!="}]"#,
+        )
+        .expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        let edits = read_edits(root, root, &row, "edits.json");
+        assert!(edits.sites.is_empty(), "{:?}", edits.errors);
+        assert!(
+            edits
+                .errors
+                .iter()
+                .any(|error| error.contains("more than once")),
+            "{:?}",
+            edits.errors
+        );
+    }
+
+    #[test]
     fn read_options_takes_the_least_and_refuses_below_it_with_the_option_name() {
         let plan = read_options(&parsed(&[])).expect("empty");
         assert_eq!(

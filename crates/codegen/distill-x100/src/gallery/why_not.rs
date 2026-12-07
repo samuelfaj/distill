@@ -78,14 +78,33 @@ fn clip(text: &str, max: usize) -> String {
         .expect("valid tail regex")
         .replace_all(&line, "");
     let line = line.trim();
-    if line.chars().count() <= max {
+    if line.encode_utf16().count() <= max {
         return line.to_owned();
     }
-    let cut: String = line.chars().take(max).collect();
+    let cut = take_utf16(line, max);
     let cut = regex::Regex::new(r"\s+\S*$")
         .expect("valid cut regex")
         .replace(&cut, "");
     format!("{cut}…")
+}
+
+/// The first `max` UTF-16 units, as JS `slice` counts a string. A cut through
+/// a surrogate pair leaves U+FFFD, since a Rust string cannot hold half of one.
+fn take_utf16(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut units = 0;
+    for character in text.chars() {
+        let width = character.len_utf16();
+        if units + width > max {
+            if units < max {
+                out.push('\u{FFFD}');
+            }
+            break;
+        }
+        units += width;
+        out.push(character);
+    }
+    out
 }
 
 fn last_round(review: &Path) -> Option<Value> {
@@ -452,6 +471,13 @@ mod tests {
         assert_eq!(shown.first.len(), 2);
         assert_eq!(shown.rest.len(), 2);
         assert_eq!(shown.more, 2);
+    }
+
+    #[test]
+    fn a_title_is_cut_by_utf16_units_as_js_slice_counts_them() {
+        assert_eq!(clip("😀abc", 4), "😀ab…");
+        assert_eq!(clip("😀😀", 3), "😀\u{FFFD}…");
+        assert_eq!(clip("plain", 5), "plain");
     }
 
     #[test]

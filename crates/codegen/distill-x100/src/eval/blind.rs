@@ -580,10 +580,10 @@ pub fn leak_patterns(arms: &[String], allow: &[String], labels: bool) -> Vec<Pat
     };
     let mut base = vec![
         plain("100x", r"(?i)100x"),
-        plain("SKILL.md", r"\bSKILL\.md\b"),
-        plain("STATE.md", r"\bSTATE\.md\b"),
-        plain("bakeoff", r"(?i)\bbake-?off\b"),
-        plain("an arm folder", r"(?i)\barm-[12]\b"),
+        plain("SKILL.md", r"(?-u:\b)SKILL\.md(?-u:\b)"),
+        plain("STATE.md", r"(?-u:\b)STATE\.md(?-u:\b)"),
+        plain("bakeoff", r"(?i)(?-u:\b)bake-?off(?-u:\b)"),
+        plain("an arm folder", r"(?i)(?-u:\b)arm-[12](?-u:\b)"),
     ];
     if labels {
         base.extend(label_patterns());
@@ -607,11 +607,11 @@ pub fn label_patterns() -> Vec<Pattern> {
     vec![
         Pattern {
             word: "unreviewed".to_owned(),
-            pattern: Regex::new(r"(?i)\bunreviewed\b").expect("label"),
+            pattern: Regex::new(r"(?i)(?-u:\b)unreviewed(?-u:\b)").expect("label"),
         },
         Pattern {
             word: "mockup".to_owned(),
-            pattern: Regex::new(r"(?i)\bmock-?ups?\b").expect("label"),
+            pattern: Regex::new(r"(?i)(?-u:\b)mock-?ups?(?-u:\b)").expect("label"),
         },
     ]
 }
@@ -1442,6 +1442,14 @@ mod tests {
             true,
         );
         assert!(!allowed.iter().any(|entry| entry.word == "mockup"));
+    }
+
+    #[test]
+    fn a_leak_word_beside_a_non_ascii_letter_is_still_a_whole_word() {
+        let patterns = leak_patterns(&["skill-off".to_owned()], &[], true);
+        assert!(patterns.iter().any(|entry| entry.matches("éSKILL.md")));
+        assert!(patterns.iter().any(|entry| entry.matches("这是mockup页面")));
+        assert!(patterns.iter().any(|entry| entry.matches("éunreviewed")));
     }
 
     #[test]

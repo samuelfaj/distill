@@ -1074,6 +1074,7 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
     static IDIOMS: OnceLock<Vec<Regex>> = OnceLock::new();
     static ABSOLUTES: OnceLock<Regex> = OnceLock::new();
     static UNIVERSALS: OnceLock<Regex> = OnceLock::new();
+    static EACH_OTHER: OnceLock<Regex> = OnceLock::new();
     static EXAMPLES: OnceLock<Regex> = OnceLock::new();
     static EXPLAINERS: OnceLock<Regex> = OnceLock::new();
     static HEDGES: OnceLock<Regex> = OnceLock::new();
@@ -1102,12 +1103,9 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
         text = idiom.replace_all(&text, " ").into_owned();
     }
     let universals = regex(&UNIVERSALS, r"(?i)\b(?:every|each)\b");
-    let each_other = regex(&UNIVERSALS, r"(?i)\beach\s+other\b");
-    let universal_count = universals.find_iter(&text).count()
-        - each_other
-            .find_iter(&text)
-            .filter(|m| m.as_str().split_whitespace().count() == 2)
-            .count();
+    let each_other = regex(&EACH_OTHER, r"(?i)\beach\s+other\b");
+    let universal_count =
+        universals.find_iter(&text).count() - each_other.find_iter(&text).count();
     let absolutes = count_re(
         &text,
         regex(
@@ -1999,3 +1997,14 @@ pub(crate) fn fact_text(prose: &str) -> String {
 }
 
 // A block's raw text with code spans blanked, as `facts.mjs` uses for inline code.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_other_is_not_a_universal() {
+        assert_eq!(tone_of("They help each other every day.").absolutes, 1);
+        assert_eq!(tone_of("They help each other.").absolutes, 0);
+    }
+}

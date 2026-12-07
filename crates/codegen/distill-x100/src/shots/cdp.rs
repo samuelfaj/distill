@@ -998,20 +998,8 @@ impl<'a> Page<'a> {
     }
 
     /// Scrolls to the top, the bottom or a pixel offset.
-    pub fn scroll(&mut self, to: &str) -> Result<(), Fail> {
-        let expression = match to {
-            "top" => "window.scrollTo(0, 0); true".to_owned(),
-            "bottom" => {
-                "window.scrollTo(0, document.documentElement.scrollHeight); true".to_owned()
-            }
-            other => {
-                let value: f64 = other.parse().map_err(|_| {
-                    Fail::new(format!("scroll takes top, bottom or a number, not {other}"))
-                })?;
-                format!("window.scrollTo(0, {value}); true")
-            }
-        };
-        self.evaluate(&expression)?;
+    pub fn scroll(&mut self, to: &Value) -> Result<(), Fail> {
+        self.evaluate(&scroll_expression(to))?;
         Ok(())
     }
 
@@ -1160,6 +1148,19 @@ impl Drop for Page<'_> {
             None,
             timeout,
         );
+    }
+}
+
+/// The expression upstream's scroll step evaluates: `top` and `bottom` are
+/// special, anything else goes through `Number`, so a non-number becomes NaN
+/// and `scrollTo` ignores it instead of the step failing.
+fn scroll_expression(to: &Value) -> String {
+    match to {
+        Value::String(text) if text == "top" => "window.scrollTo(0, 0); true".to_owned(),
+        Value::String(text) if text == "bottom" => {
+            "window.scrollTo(0, document.documentElement.scrollHeight); true".to_owned()
+        }
+        other => format!("window.scrollTo(0, Number({other})); true"),
     }
 }
 
@@ -1821,6 +1822,31 @@ mod tests {
         let split = format!("{}😀", "a".repeat(159));
         assert_eq!(truncate_url(&split), "a".repeat(159));
         assert!(truncate_url(&split).encode_utf16().count() <= 160);
+    }
+
+    #[test]
+    fn a_scroll_sends_the_value_as_a_number_like_upstream() {
+        assert_eq!(
+            scroll_expression(&json!("top")),
+            "window.scrollTo(0, 0); true"
+        );
+        assert_eq!(
+            scroll_expression(&json!("bottom")),
+            "window.scrollTo(0, document.documentElement.scrollHeight); true"
+        );
+        assert_eq!(
+            scroll_expression(&json!("middle")),
+            r#"window.scrollTo(0, Number("middle")); true"#,
+            "NaN is left to scrollTo, which ignores it"
+        );
+        assert_eq!(
+            scroll_expression(&json!("Infinity")),
+            r#"window.scrollTo(0, Number("Infinity")); true"#
+        );
+        assert_eq!(
+            scroll_expression(&json!(500)),
+            "window.scrollTo(0, Number(500)); true"
+        );
     }
 
     #[test]

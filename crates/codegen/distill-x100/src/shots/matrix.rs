@@ -709,7 +709,7 @@ fn run_step(
                 )));
             }
         }
-        "scroll" => page.scroll(&value_string(value))?,
+        "scroll" => page.scroll(value)?,
         "eval" => {
             page.evaluate(&value_string(value))?;
         }

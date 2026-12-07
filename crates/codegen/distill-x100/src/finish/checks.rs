@@ -424,11 +424,15 @@ fn is_here(root: &Path, file: &str) -> bool {
     file.contains(['$', '*', '`', ':', '~']) || root.join(file_part(file)).exists()
 }
 
-fn missing_file(root: &Path, file: &str, verb: &str) -> Option<String> {
+fn script_file() -> &'static Regex {
     static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\.(?:[cm]?js|jsx|tsx?|py|rb|php|sh|html?)$").expect("script file")
     });
-    if SCRIPT.is_match(file_part(file)) && !is_here(root, file) {
+    &SCRIPT
+}
+
+fn missing_file(root: &Path, file: &str, verb: &str) -> Option<String> {
+    if script_file().is_match(file_part(file)) && !is_here(root, file) {
         Some(format!(
             "{verb} {file}, and the project folder has no such file"
         ))
@@ -487,8 +491,8 @@ pub fn run_cmd_problem(root: &Path, command: &str) -> Option<String> {
             }
         };
         let script = script.filter(|script| !script.starts_with('-'))?;
-        if let Some(problem) = missing_file(root, script, "runs") {
-            return Some(problem);
+        if script_file().is_match(script) {
+            return missing_file(root, script, "runs");
         }
         let scripts = match scripts_of(root) {
             Ok(Some(scripts)) => scripts,

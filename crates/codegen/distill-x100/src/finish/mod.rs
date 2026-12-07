@@ -506,6 +506,18 @@ mod tests {
         assert!(report.contains("Work: 2.3 h"), "{report}");
     }
     #[test]
+    fn an_existing_script_file_returns_before_the_package_json_check() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        fs::write(temp.path().join("index.ts"), "").expect("script");
+        fs::write(temp.path().join("server.js"), "").expect("script");
+        assert_eq!(checks::run_cmd_problem(temp.path(), "bun run index.ts"), None);
+        assert_eq!(
+            checks::run_cmd_problem(temp.path(), "pnpm run server.js"),
+            None
+        );
+    }
+
+    #[test]
     fn a_broken_config_is_reported_instead_of_read_as_empty() {
         let temp = project(r#"{"title":"Glow"}"#);
         fs::write(temp.path().join(".100x/config.json"), "{broken").expect("config");

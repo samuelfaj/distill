@@ -159,7 +159,7 @@ impl SessionActor {
         if self
             .outstanding_reply_for_prompt(prompt_id)
             .await
-            .is_none_or(|reply| !reply.live_ids.is_empty())
+            .is_none_or(|reply| !reply.live_ids.is_empty() || reply.background_live)
             || self
                 .collect_todo_gate_input(prompt_id)
                 .await
@@ -334,5 +334,53 @@ mod tests {
         assert_eq!(line, "Judge: judge/slug.");
         let line = judge_line_with_models("session-key", &["session/slug".to_owned()], &models);
         assert!(line.contains("self-review"), "{line}");
+    }
+
+    /// A background child is not in `live_ids`; the driver must still stop
+    /// while it runs, or the turn continues under work it cannot see.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_run_driver_stops_while_a_background_child_is_live() {
+        use distill_tools::implementations::distill::task::types::{
+            SubagentEvent, SubagentOutstandingReply,
+        };
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let home = tempfile::tempdir().unwrap();
+                let _home = distill_test_support::EnvGuard::set("X100_HOME", home.path());
+                let project = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(project.path().join(".100x")).unwrap();
+                std::fs::write(
+                    project.path().join(".100x/STATE.md"),
+                    "Stage: build\nNext: test\n",
+                )
+                .unwrap();
+                let mut actor = super::support::plain_actor().await;
+                actor
+                    .execution_mode
+                    .store(distill_tool_types::ExecutionMode::X100);
+                actor.tool_context.cwd =
+                    distill_paths::AbsPathBuf::new(std::path::PathBuf::from(project.path()))
+                        .unwrap();
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                tokio::task::spawn_local(async move {
+                    while let Some(event) = rx.recv().await {
+                        if let SubagentEvent::Outstanding(request) = event {
+                            let _ = request.respond_to.send(SubagentOutstandingReply {
+                                live_ids: Vec::new(),
+                                background_live: true,
+                                subagent_usage_not_applied: false,
+                            });
+                        }
+                    }
+                });
+                actor.tool_context.subagent_event_tx = Some(tx);
+                actor.jev_ledger.borrow_mut().ultracode_review =
+                    crate::session::goal_classifier::turn_review::TurnReviewState::begin(
+                        "prompt-1",
+                        crate::session::goal_classifier::turn_snapshot::TurnSnapshot::NoRepository,
+                    );
+                assert!(actor.x100_run_driver("prompt-1").await.is_none());
+            })
+            .await;
     }
 }

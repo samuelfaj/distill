@@ -215,13 +215,14 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ("summary", false),
         ("full", false),
     ];
-    let parsed = args::parse(argv, OPTIONS, true)?;
+    let parsed = parse_command("lint", argv, OPTIONS)?;
     if parsed.positionals.is_empty() {
         return Err(Fail::code(
             2,
             "lint needs a file, a directory or \"-\" for stdin",
         ));
     }
+    check_stdin_twice("lint", &parsed.positionals)?;
     let profile = pick(
         parsed.value("profile"),
         &[
@@ -1072,6 +1073,41 @@ mod tests {
             &["text", "lint", file, "--json", "--fail-above", "1000"],
         );
         assert_eq!(code, 0, "stderr: {err}");
+    }
+
+    #[test]
+    fn an_unknown_option_is_a_usage_error_in_the_upstream_words() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (code, _, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", "a.md", "--bogus"],
+        );
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(
+            err.contains("lint does not take --bogus. Its options: --profile, --level, --format, --column, --all-strings, --json, --max, --fail-above, --summary, --full"),
+            "stderr: {err}"
+        );
+        let (code, out, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "strings", "a.json", "--json"],
+        );
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(
+            out.contains("\"error\": \"strings does not take --json. Its options: --format, --column, --all-strings, --offset, --limit, --out\""),
+            "{out}"
+        );
+        let (code, _, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", "-", "-"],
+        );
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(
+            err.contains("lint cannot read stdin twice"),
+            "stderr: {err}"
+        );
     }
 
     #[test]

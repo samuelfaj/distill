@@ -188,7 +188,8 @@ pub(crate) fn run_apply(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ("write", false),
         ("force", false),
     ];
-    let parsed = args::parse(argv, OPTIONS, true)?;
+    let parsed = super::parse_command("apply", argv, OPTIONS)?;
+    super::check_stdin_twice("apply", &parsed.positionals)?;
     if parsed.positionals.len() != 2 {
         return Err(usage("apply needs <file> <edits.json>"));
     }

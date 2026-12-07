@@ -613,11 +613,34 @@ pub fn target_is_ours(root: &Path, target: &str, run: Option<&Value>) -> bool {
         .any(|named| named == &url.hostname)
 }
 
+/// The scheme of `scheme:` without `//`, which `new URL` still parses.
+fn scheme_of(input: &str) -> Option<String> {
+    let scheme = input.split_once(':')?.0;
+    let mut chars = scheme.chars();
+    if !chars.next()?.is_ascii_alphabetic() {
+        return None;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        return None;
+    }
+    Some(scheme.to_ascii_lowercase())
+}
+
+/// `file` or `page`, as `new URL(address).protocol` sees it; `None` when it is not a URL.
+fn url_kind(address: &str) -> Option<&'static str> {
+    if let Some(url) = parse_url(address) {
+        return Some(if url.scheme == "file" { "file" } else { "page" });
+    }
+    if address.contains("://") {
+        return None;
+    }
+    let scheme = scheme_of(address)?;
+    Some(if scheme == "file" { "file" } else { "page" })
+}
+
 /// The screens have to be of what the owner opens: a file for a file, a served page for a page.
 pub fn target_matches_run(target: &str, run: Option<&Value>) -> bool {
-    let kind = |address: &str| {
-        parse_url(address).map(|url| if url.scheme == "file" { "file" } else { "page" })
-    };
+    let kind = url_kind;
     let claimed = run
         .and_then(|run| run.get("url"))
         .and_then(Value::as_str)

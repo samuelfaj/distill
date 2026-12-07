@@ -449,7 +449,8 @@ impl TurnReviewState {
         match verdict {
             TurnReviewVerdict::NotRefuted => self.finish_passed(check_blocker),
             TurnReviewVerdict::Unavailable { reason } => {
-                self.finish(TurnStatus::Unverified(reason), None)
+                let gaps = self.last_gaps.clone();
+                self.finish(TurnStatus::Unverified(reason), gaps)
             }
             TurnReviewVerdict::Blocked { gaps } => self.finish(
                 TurnStatus::Unverified("the review found gaps that need your decision".to_owned()),

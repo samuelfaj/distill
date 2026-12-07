@@ -293,6 +293,31 @@ fn a_proof_gate_finish_keeps_the_refutations_gaps_and_names_no_judge() {
     );
 }
 
+/// A review that cannot run after a refutation keeps the refutation's gaps,
+/// and the judged review that read the patch keeps the Judge line.
+#[test]
+fn an_unavailable_review_after_a_refutation_keeps_the_gaps() {
+    let mut s = state();
+    s.before_review();
+    assert!(matches!(
+        s.after_review(refuted("a"), None),
+        NextStep::Rework { .. }
+    ));
+    s.before_review();
+    assert_eq!(
+        s.after_review(
+            TurnReviewVerdict::Unavailable {
+                reason: "the review could not run: sampler_error".into(),
+            },
+            None,
+        ),
+        finish(
+            TurnStatus::Unverified("the review could not run: sampler_error".into()),
+            Some("- gap a")
+        )
+    );
+}
+
 /// The same gaps twice in a row go to one three-reviewer panel, whose verdict
 /// is final: a refutation ends UNVERIFIED, a pass ends REVIEWED.
 #[test]

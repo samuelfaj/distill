@@ -597,8 +597,10 @@ fn same_as_builder(config: &Value, review: &Value) -> bool {
 }
 
 fn judge_file_problem(text: &str) -> bool {
-    static JUDGED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?im)^Judged by:").expect("judged by"));
+    static JUDGED: LazyLock<Regex> = LazyLock::new(|| {
+        // JavaScript's `^` in multiline mode also follows a lone `\r`, U+2028 and U+2029.
+        Regex::new(r"(?i)(?:^|[\r\n\u{2028}\u{2029}])Judged by:").expect("judged by")
+    });
     static DRIFTING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?imR)^Drifting: (yes|no)$").expect("drifting"));
     static BETTER: LazyLock<Regex> =
@@ -1340,6 +1342,17 @@ pub fn refresh_checked(root: &Path, state_dir: &Path) -> Result<(), Fail> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn a_judged_by_line_after_a_lone_break_counts() {
+        for text in [
+            "x\rJudged by: looking\nDrifting: no\nBetter: yes",
+            "x\u{2028}Judged by: looking\nDrifting: no\nBetter: yes",
+            "x\u{2029}Judged by: looking\nDrifting: no\nBetter: yes",
+        ] {
+            assert!(!super::judge_file_problem(text), "{text:?}");
+        }
+    }
 
     #[test]
     fn text_is_cut_at_forty_eight_utf16_units() {

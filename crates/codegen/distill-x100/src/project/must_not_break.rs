@@ -12,14 +12,18 @@ use super::{matrices, state_file, target_is_ours, target_matches_run};
 pub const CHECK_STATUS: [&str; 3] = ["pass", "fail", "skipped"];
 pub const MAX_CHECKS: usize = 2;
 
+// JavaScript's `^` in multiline mode also follows a lone `\r`, U+2028 and U+2029.
 fn red_count() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?im)^\s*(?:ℹ|#)\s*fail\s+(\d+)\b").expect("valid regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[\r\n\u{2028}\u{2029}])\s*(?:ℹ|#)\s*fail\s+(\d+)\b")
+            .expect("valid regex")
+    })
 }
 
 fn red_line() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?m)^FAIL\s+\S").expect("valid regex"))
+    RE.get_or_init(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])FAIL\s+\S").expect("valid regex"))
 }
 
 fn present(value: Option<&Value>) -> bool {
@@ -258,13 +262,11 @@ pub fn check_must_not_break<'a>(
     }
     let mut seen = std::collections::HashSet::new();
     for check in &list {
-        let kind = check
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let kind = check.get("kind").and_then(Value::as_str);
         if !seen.insert(kind) {
             errors.push(format!(
-                "The must-not-break check \"{kind}\" is listed twice"
+                "The must-not-break check \"{}\" is listed twice",
+                kind.unwrap_or("undefined")
             ));
         }
         errors.extend(check_one(root, global, check, after, run));
@@ -429,6 +431,32 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_kind_and_an_empty_kind_are_different_checks() {
+        let temp = project();
+        let run = json!({ "mustNotBreak": [
+            { "status": "pass", "summary": "12 of 12 cases" },
+            { "kind": "", "status": "pass", "summary": "12 of 12 cases" }
+        ] });
+        let (errors, _) = check_must_not_break(temp.path(), temp.path(), Some(&run), 0);
+        assert!(
+            !errors.iter().any(|error| error.contains("is listed twice")),
+            "{errors:#?}"
+        );
+
+        let run = json!({ "mustNotBreak": [
+            { "status": "pass", "summary": "12 of 12 cases" },
+            { "status": "pass", "summary": "12 of 12 cases" }
+        ] });
+        let (errors, _) = check_must_not_break(temp.path(), temp.path(), Some(&run), 0);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error == "The must-not-break check \"undefined\" is listed twice"),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
     fn a_bad_kind_status_or_summary_is_named() {
         let temp = project();
         let run = json!({ "mustNotBreak": [{ "kind": {}, "status": 0, "summary": 12 }] });
@@ -546,6 +574,20 @@ mod tests {
             errors.iter().any(|error| error.contains("has a FAIL line")),
             "{errors:#?}"
         );
+    }
+
+    #[test]
+    fn a_fail_line_after_a_lone_break_is_found() {
+        for text in [
+            "ok\rFAIL  gaps",
+            "ok\u{2028}FAIL  gaps",
+            "ok\u{2029}FAIL  gaps",
+        ] {
+            assert!(red_line().is_match(text), "{text:?}");
+        }
+        for text in ["ok\rℹ fail 2", "ok\u{2028}ℹ fail 2", "ok\u{2029}ℹ fail 2"] {
+            assert!(red_count().captures(text).is_some(), "{text:?}");
+        }
     }
 
     #[test]

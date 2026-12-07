@@ -56,8 +56,10 @@ fn ends_sentence(line: &str, index: usize) -> bool {
     }
     let before = &line[..index];
     let word_start = before
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .map_or(0, |at| at + 1);
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+        .map_or(0, |(at, c)| at + c.len_utf8());
     let word = &before[word_start..];
     !(TITLES.contains(&word) || (word.len() == 1 && word.chars().all(|c| c.is_ascii_uppercase())))
 }
@@ -87,7 +89,8 @@ pub fn first_sentence(text: &str) -> String {
             return line;
         };
         end = next;
-        if end >= LEAD_IN || end >= line.len() {
+        // Upstream counts UTF-16 units, not bytes.
+        if line[..end].encode_utf16().count() >= LEAD_IN || end >= line.len() {
             return line[..end].to_owned();
         }
     }
@@ -188,6 +191,14 @@ mod tests {
         assert_eq!(
             first_sentence("This app gives you a real Plan B! It works well."),
             "This app gives you a real Plan B! It works well."
+        );
+    }
+
+    #[test]
+    fn a_lead_in_is_measured_in_characters_not_bytes() {
+        assert_eq!(
+            first_sentence("Café déjà vu été. Next one."),
+            "Café déjà vu été. Next one."
         );
     }
 

@@ -13,7 +13,7 @@ chrono = { workspace = true }
 distill-dirs = { workspace = true }
 dunce = { workspace = true }
 hmac = { workspace = true }
-image = { workspace = true, features = ["png"] }
+image = { workspace = true, features = ["png", "jpeg"] }
 rand = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }

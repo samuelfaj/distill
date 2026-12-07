@@ -657,6 +657,7 @@ fn run_check(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ("strict", false),
     ];
     let parsed = parse_command("check", argv, OPTIONS)?;
+    check_stdin_twice("check", &parsed.positionals)?;
     if parsed.positionals.len() != 2 {
         return Err(Fail::code(
             2,
@@ -736,6 +737,7 @@ fn run_begin(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ("force", false),
     ];
     let parsed = parse_command("begin", argv, OPTIONS)?;
+    check_stdin_twice("begin", &parsed.positionals)?;
     if parsed.positionals.is_empty() {
         return Err(Fail::code(2, "begin needs at least one file or directory"));
     }
@@ -781,6 +783,7 @@ fn run_finish(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ("allow-outside", false),
     ];
     let parsed = parse_command("finish", argv, OPTIONS)?;
+    check_stdin_twice("finish", &parsed.positionals)?;
     if let Some(first) = parsed.positionals.first() {
         return Err(Fail::code(
             2,
@@ -820,6 +823,7 @@ fn run_restore(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     }
     const OPTIONS: &[args::Opt] = &[("json", false), ("name", true), ("allow-outside", false)];
     let parsed = parse_command("restore", argv, OPTIONS)?;
+    check_stdin_twice("restore", &parsed.positionals)?;
     if parsed.positionals.len() != 1 {
         return Err(Fail::code(2, "restore needs one file, or \"all\""));
     }
@@ -1105,6 +1109,20 @@ mod tests {
             err.contains("lint cannot read stdin twice"),
             "stderr: {err}"
         );
+    }
+
+    #[test]
+    fn every_command_refuses_stdin_twice() {
+        let temp = tempfile::tempdir().expect("temp");
+        for command in ["check", "begin", "finish", "restore"] {
+            let (code, _, err) =
+                crate::cli::tests::run_in(temp.path(), temp.path(), &["text", command, "-", "-"]);
+            assert_eq!(code, 2, "{command}: stderr: {err}");
+            assert!(
+                err.contains(&format!("{command} cannot read stdin twice")),
+                "{command}: stderr: {err}"
+            );
+        }
     }
 
     #[test]

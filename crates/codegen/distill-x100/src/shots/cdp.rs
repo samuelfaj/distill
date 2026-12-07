@@ -10,19 +10,25 @@ use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
 use tungstenite::Message;
+use tungstenite::protocol::WebSocketConfig;
 
-use crate::Fail;
+use crate::{Fail, signals};
 
 const ACTION_TIMEOUT_MS: u64 = 10_000;
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 const STOPPED_ANSWERING: &str = "the browser stopped answering";
+/// The error a page returns once its viewport deadline passed, so the matrix
+/// can name the viewport and the limit the way upstream does.
+pub const VIEWPORT_STOPPED: &str = "the page stopped answering before the viewport deadline";
 
 /// How a launched browser should treat sound.
 #[derive(Debug, Clone, Copy, Default)]
@@ -32,12 +38,14 @@ pub struct LaunchOptions {
 
 /// One browser process and its DevTools connection.
 pub struct Browser {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     profile: PathBuf,
     socket: tungstenite::WebSocket<TcpStream>,
     next_id: u64,
     events: Vec<Event>,
     requests: HashMap<String, String>,
+    dead: bool,
+    _cleanup: signals::Guard,
 }
 
 /// A protocol event kept for the caller, with the session it belongs to.
@@ -86,6 +94,9 @@ impl Browser {
             "--autoplay-policy=user-gesture-required",
         ]);
         command.arg(format!("--user-data-dir={}", profile.display()));
+        if running_as_root() {
+            command.arg("--no-sandbox");
+        }
         if !options.sound {
             command.arg("--mute-audio");
         }
@@ -93,8 +104,8 @@ impl Browser {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = match command.spawn() {
-            Ok(child) => child,
+        let child = match command.spawn() {
+            Ok(child) => Arc::new(Mutex::new(child)),
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&profile);
                 return Err(Fail::new(format!(
@@ -103,18 +114,33 @@ impl Browser {
                 )));
             }
         };
-        match connect(&mut child, &profile) {
-            Ok(socket) => Ok(Self {
-                child,
-                profile,
-                socket,
-                next_id: 1,
-                events: Vec::new(),
-                requests: HashMap::new(),
-            }),
+        match connect(&child, &profile) {
+            Ok(socket) => {
+                let cleanup_child = Arc::clone(&child);
+                let cleanup_profile = profile.clone();
+                let cleanup = signals::on_interrupt(move || {
+                    if let Ok(mut child) = cleanup_child.lock() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    let _ = std::fs::remove_dir_all(&cleanup_profile);
+                });
+                Ok(Self {
+                    child,
+                    profile,
+                    socket,
+                    next_id: 1,
+                    events: Vec::new(),
+                    requests: HashMap::new(),
+                    dead: false,
+                    _cleanup: cleanup,
+                })
+            }
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                if let Ok(mut child) = child.lock() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
                 let _ = std::fs::remove_dir_all(&profile);
                 Err(error)
             }
@@ -128,10 +154,26 @@ impl Browser {
         params: Value,
         session_id: Option<&str>,
     ) -> Result<Value, Fail> {
+        self.call_with_timeout(method, params, session_id, CALL_TIMEOUT)
+    }
+
+    fn call_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Value, Fail> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(id, method, &params, session_id)?;
-        self.await_response(id, CALL_TIMEOUT)
+        self.await_response(id, timeout)
+    }
+
+    /// False once the connection failed; the matrix relaunches the browser
+    /// once, as upstream checks `isConnected`.
+    pub fn is_connected(&self) -> bool {
+        !self.dead
     }
 
     /// Waits for one event and removes it from the queue.
@@ -167,13 +209,48 @@ impl Browser {
         taken
     }
 
-    /// Opens a tab and enables the page, runtime and network domains.
+    /// Opens a tab in a fresh browser context and enables the page, runtime,
+    /// network and log domains. The context is disposed when the page drops.
     pub fn new_page(&mut self) -> Result<Page<'_>, Fail> {
-        let target = self.call("Target.createTarget", json!({"url": "about:blank"}), None)?;
+        let context = self.call("Target.createBrowserContext", Value::Null, None)?;
+        let context_id = context
+            .get("browserContextId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Fail::new("the browser did not create a context"))?
+            .to_owned();
+        match self.open_page(&context_id) {
+            Ok((target_id, session_id)) => Ok(Page {
+                browser: self,
+                session_id,
+                target_id,
+                context_id,
+                deadline: None,
+                dpr: 1.0,
+                mobile: false,
+                touch: false,
+            }),
+            Err(error) => {
+                let _ = self.call(
+                    "Target.disposeBrowserContext",
+                    json!({"browserContextId": context_id}),
+                    None,
+                );
+                Err(error)
+            }
+        }
+    }
+
+    fn open_page(&mut self, context_id: &str) -> Result<(String, String), Fail> {
+        let target = self.call(
+            "Target.createTarget",
+            json!({"url": "about:blank", "browserContextId": context_id}),
+            None,
+        )?;
         let target_id = target
             .get("targetId")
             .and_then(Value::as_str)
-            .ok_or_else(|| Fail::new("the browser did not create a tab"))?;
+            .ok_or_else(|| Fail::new("the browser did not create a tab"))?
+            .to_owned();
         let attached = self.call(
             "Target.attachToTarget",
             json!({"targetId": target_id, "flatten": true}),
@@ -187,18 +264,13 @@ impl Browser {
         self.call("Page.enable", Value::Null, Some(&session_id))?;
         self.call("Runtime.enable", Value::Null, Some(&session_id))?;
         self.call("Network.enable", Value::Null, Some(&session_id))?;
+        self.call("Log.enable", Value::Null, Some(&session_id))?;
         self.call(
             "Page.setLifecycleEventsEnabled",
             json!({"enabled": true}),
             Some(&session_id),
         )?;
-        Ok(Page {
-            browser: self,
-            session_id,
-            dpr: 1.0,
-            mobile: false,
-            touch: false,
-        })
+        Ok((target_id, session_id))
     }
 
     fn send(
@@ -218,9 +290,13 @@ impl Browser {
             message.insert("sessionId".to_owned(), Value::from(session));
         }
         let text = Value::Object(message).to_string();
-        self.socket
-            .send(Message::text(text))
-            .map_err(|error| Fail::new(error.to_string()))
+        match self.socket.send(Message::text(text)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.dead = true;
+                Err(Fail::new(error.to_string()))
+            }
+        }
     }
 
     fn await_response(&mut self, id: u64, timeout: Duration) -> Result<Value, Fail> {
@@ -261,6 +337,7 @@ impl Browser {
                     });
                 }
                 Ok(Message::Close(_)) => {
+                    self.dead = true;
                     return Err(Fail::new("the browser closed the connection"));
                 }
                 Ok(
@@ -268,7 +345,10 @@ impl Browser {
                 ) => {}
                 Err(tungstenite::Error::Io(error))
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-                Err(error) => return Err(Fail::new(error.to_string())),
+                Err(error) => {
+                    self.dead = true;
+                    return Err(Fail::new(error.to_string()));
+                }
             }
         }
     }
@@ -293,10 +373,23 @@ impl Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         let _ = self.socket.close(None);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         let _ = std::fs::remove_dir_all(&self.profile);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata("/proc/self").is_ok_and(|metadata| metadata.uid() == 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn running_as_root() -> bool {
+    false
 }
 
 fn classify_frame(value: Value, requests: &mut HashMap<String, String>) -> Frame {
@@ -371,7 +464,10 @@ fn fresh_profile() -> Result<PathBuf, Fail> {
     Err(Fail::new("could not make a temporary browser profile"))
 }
 
-fn connect(child: &mut Child, profile: &Path) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
+fn connect(
+    child: &Mutex<Child>,
+    profile: &Path,
+) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
     let active = profile.join("DevToolsActivePort");
     let deadline = Instant::now() + LAUNCH_TIMEOUT;
     loop {
@@ -380,7 +476,11 @@ fn connect(child: &mut Child, profile: &Path) -> Result<tungstenite::WebSocket<T
         {
             return connect_websocket(port, &path);
         }
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = child
+            .lock()
+            .map_err(|_| Fail::new("the browser process lock was poisoned"))?
+            .try_wait()?
+        {
             return Err(Fail::new(format!(
                 "the browser exited before it was ready ({status})"
             )));
@@ -394,13 +494,23 @@ fn connect(child: &mut Child, profile: &Path) -> Result<tungstenite::WebSocket<T
     }
 }
 
+/// A screenshot of a full page at dpr 3 is larger than tungstenite's default
+/// 16 MiB frame and 64 MiB message limits, so the driver sets no limit.
+fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(None)
+        .max_frame_size(None)
+}
+
 fn connect_websocket(port: u16, path: &str) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
     let stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let url = format!("ws://127.0.0.1:{port}{path}");
-    let (socket, _) = tungstenite::client::client(url.as_str(), stream)
-        .map_err(|error| Fail::new(format!("could not connect to the browser: {error}")))?;
+    let (socket, _) =
+        tungstenite::client::client_with_config(url.as_str(), stream, Some(websocket_config()))
+            .map_err(|error| Fail::new(format!("could not connect to the browser: {error}")))?;
     socket.get_ref().set_read_timeout(Some(READ_TIMEOUT))?;
     Ok(socket)
 }
@@ -409,18 +519,43 @@ fn connect_websocket(port: u16, path: &str) -> Result<tungstenite::WebSocket<Tcp
 pub struct Page<'a> {
     browser: &'a mut Browser,
     session_id: String,
+    target_id: String,
+    context_id: String,
+    deadline: Option<Instant>,
     dpr: f64,
     mobile: bool,
     touch: bool,
 }
 
-impl Page<'_> {
+impl<'a> Page<'a> {
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
 
+    /// Caps every command of this page at `deadline`, so a page whose main
+    /// thread stopped answering cannot hold the whole run.
+    pub fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
+    }
+
+    pub fn deadline_passed(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        self.deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+    }
+
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Fail> {
-        self.browser.call(method, params, Some(&self.session_id))
+        let timeout = match self.remaining() {
+            Some(remaining) if remaining.is_zero() => return Err(Fail::new(VIEWPORT_STOPPED)),
+            Some(remaining) => remaining.min(CALL_TIMEOUT),
+            None => CALL_TIMEOUT,
+        };
+        self.browser
+            .call_with_timeout(method, params, Some(&self.session_id), timeout)
     }
 
     /// Emulates one screen size, its pixel density and touch support.
@@ -478,6 +613,10 @@ impl Page<'_> {
         let response = self.call("Page.navigate", json!({"url": url}))?;
         if let Some(error) = response.get("errorText").and_then(Value::as_str) {
             return Err(Fail::new(error.to_owned()));
+        }
+        // A same-document navigation (a hash) has no loader and fires no load.
+        if response.get("loaderId").and_then(Value::as_str).is_none() {
+            return Ok(());
         }
         self.browser
             .wait_event(
@@ -631,16 +770,17 @@ impl Page<'_> {
         if !self.wait_for_selector(selector, ACTION_TIMEOUT_MS) {
             return Err(Fail::new(format!("no element matches {selector}")));
         }
-        let quoted = self.selector_json(selector)?;
-        let focus = format!(
-            "(() => {{ const el = document.querySelector({quoted}); if (!el) return false; el.focus(); if ('value' in el) el.value = ''; else el.textContent = ''; return true; }})()"
+        let focus = selector_expression(
+            selector,
+            "el.focus(); if ('value' in el) el.value = ''; else el.textContent = ''; return true;",
         );
         if self.evaluate(&focus)? != Value::Bool(true) {
             return Err(Fail::new(format!("no element matches {selector}")));
         }
         self.call("Input.insertText", json!({"text": value}))?;
-        let events = format!(
-            "(() => {{ const el = document.querySelector({quoted}); if (!el) return false; el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return true; }})()"
+        let events = selector_expression(
+            selector,
+            "el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); return true;",
         );
         self.evaluate(&events)?;
         Ok(())
@@ -670,7 +810,9 @@ impl Page<'_> {
         let Ok(quoted) = serde_json::to_string(selector) else {
             return false;
         };
-        let expression = format!("document.querySelector({quoted}) !== null");
+        let expression = format!(
+            "(() => {{ {SELECTOR_JS}\nreturn x100Find(document, {quoted}).length > 0; }})()"
+        );
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
             if matches!(self.evaluate(&expression), Ok(Value::Bool(true))) {
@@ -709,14 +851,13 @@ impl Page<'_> {
         for event in events {
             match event.method.as_str() {
                 "Runtime.consoleAPICalled" => {
-                    if event.params.get("type").and_then(Value::as_str) == Some("error") {
-                        let text = console_text(&event.params);
-                        if !text.contains("Failed to load resource") {
-                            problems.push(PageProblem {
-                                kind: "console",
-                                text,
-                            });
-                        }
+                    if let Some(problem) = runtime_console_problem(&event.params) {
+                        problems.push(problem);
+                    }
+                }
+                "Log.entryAdded" => {
+                    if let Some(problem) = log_problem(&event.params) {
+                        problems.push(problem);
                     }
                 }
                 "Runtime.exceptionThrown" => {
@@ -755,7 +896,7 @@ impl Page<'_> {
                         .and_then(|response| response.get("url"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    if status >= 400 && !url.ends_with("favicon.ico") {
+                    if status >= 400 && !is_favicon(url) {
                         problems.push(PageProblem {
                             kind: "http",
                             text: format!("{status} {url}"),
@@ -768,17 +909,13 @@ impl Page<'_> {
         problems
     }
 
-    fn selector_json(&mut self, selector: &str) -> Result<String, Fail> {
-        serde_json::to_string(selector).map_err(|error| Fail::new(error.to_string()))
-    }
-
     fn element_center(&mut self, selector: &str) -> Result<(f64, f64), Fail> {
         if !self.wait_for_selector(selector, ACTION_TIMEOUT_MS) {
             return Err(Fail::new(format!("no element matches {selector}")));
         }
-        let quoted = self.selector_json(selector)?;
-        let expression = format!(
-            "(() => {{ const el = document.querySelector({quoted}); if (!el) return null; el.scrollIntoView({{block: 'center', inline: 'center'}}); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()"
+        let expression = selector_expression(
+            selector,
+            "el.scrollIntoView({block: 'center', inline: 'center'}); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];",
         );
         let value = self.evaluate(&expression)?;
         let x = value
@@ -832,6 +969,133 @@ impl Page<'_> {
     }
 }
 
+impl Drop for Page<'_> {
+    fn drop(&mut self) {
+        let _ = self.browser.call(
+            "Target.closeTarget",
+            json!({"targetId": self.target_id}),
+            None,
+        );
+        let _ = self.browser.call(
+            "Target.disposeBrowserContext",
+            json!({"browserContextId": self.context_id}),
+            None,
+        );
+    }
+}
+
+/// The selector forms the embedded skills use, resolved inside the page because
+/// Playwright's engines are not available here: `text=` (quoted is an exact
+/// match, unquoted a trimmed case-insensitive substring), `css=`, `xpath=`,
+/// `id=`, `data-testid=`, `:has-text(...)` and `>>` chaining. Anything else is
+/// a CSS selector.
+const SELECTOR_JS: &str = r#"function x100Find(root, selector) {
+  const normalize = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+  const unquote = (value) => {
+    const trimmed = String(value).trim();
+    if (trimmed.length >= 2) {
+      const first = trimmed[0];
+      const last = trimmed[trimmed.length - 1];
+      if ((first === '"' && last === '"') || (first === '\'' && last === '\'')) {
+        return { text: trimmed.slice(1, -1), exact: true };
+      }
+    }
+    return { text: trimmed, exact: false };
+  };
+  const textMatches = (element, argument) => {
+    const { text, exact } = unquote(argument);
+    const shown = normalize(
+      element.tagName === 'INPUT' && /^(button|submit|reset)$/i.test(element.type)
+        ? element.value
+        : (element.innerText || element.textContent || '')
+    );
+    return exact ? shown === text : shown.toLowerCase().includes(text.toLowerCase());
+  };
+  const deepest = (elements) =>
+    elements.filter((element) => !Array.from(element.children).some((child) => elements.includes(child)));
+  const within = (root, css) => {
+    try {
+      return Array.from(root.querySelectorAll(css));
+    } catch {
+      return [];
+    }
+  };
+  const byAttribute = (root, name, value) =>
+    within(root, '*').filter((element) => element.getAttribute(name) === value);
+  const byXpath = (root, expression) => {
+    const document_ = root.nodeType === 9 ? root : root.ownerDocument;
+    try {
+      const result = document_.evaluate(expression, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      const nodes = [];
+      for (let index = 0; index < result.snapshotLength; index += 1) {
+        const node = result.snapshotItem(index);
+        if (node && node.nodeType === 1) nodes.push(node);
+      }
+      return nodes;
+    } catch {
+      return [];
+    }
+  };
+  const query = (root, part) => {
+    const raw = part.trim();
+    if (raw === '') return [];
+    if (raw.startsWith('text=')) {
+      const argument = raw.slice(5);
+      return deepest(within(root, '*').filter((element) => textMatches(element, argument)));
+    }
+    if (raw.startsWith('css=')) return within(root, raw.slice(4));
+    if (raw.startsWith('xpath=')) return byXpath(root, raw.slice(6));
+    if (raw.startsWith('id=')) return byAttribute(root, 'id', raw.slice(3));
+    if (raw.startsWith('data-testid=')) return byAttribute(root, 'data-testid', raw.slice('data-testid='.length));
+    const hasText = raw.lastIndexOf(':has-text(');
+    if (hasText !== -1 && raw.endsWith(')')) {
+      const base = raw.slice(0, hasText).trim() || '*';
+      const argument = raw.slice(hasText + ':has-text('.length, -1);
+      return within(root, base).filter((element) => textMatches(element, argument));
+    }
+    return within(root, raw);
+  };
+  const split = (value) => {
+    const parts = [];
+    let depth = 0;
+    let quote = null;
+    let start = 0;
+    for (let index = 0; index < value.length; index += 1) {
+      const character = value[index];
+      if (quote) {
+        if (character === '\\') index += 1;
+        else if (character === quote) quote = null;
+        continue;
+      }
+      if (character === '"' || character === '\'') quote = character;
+      else if (character === '(') depth += 1;
+      else if (character === ')') depth = Math.max(0, depth - 1);
+      else if (character === '>' && value[index + 1] === '>' && depth === 0) {
+        parts.push(value.slice(start, index));
+        index += 1;
+        start = index + 1;
+      }
+    }
+    parts.push(value.slice(start));
+    return parts;
+  };
+  let current = [root];
+  for (const part of split(selector)) {
+    const next = [];
+    for (const base of current) next.push(...query(base, part));
+    current = next;
+    if (current.length === 0) return [];
+  }
+  return current;
+}"#;
+
+fn selector_expression(selector: &str, body: &str) -> String {
+    let quoted = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_owned());
+    format!(
+        "(() => {{ {SELECTOR_JS}\nconst el = x100Find(document, {quoted})[0]; if (!el) return null; {body} }})()"
+    )
+}
+
 struct KeySpec {
     key: String,
     code: String,
@@ -862,18 +1126,11 @@ fn key_spec(key: &str) -> Option<KeySpec> {
                 return None;
             }
             let text = character.to_string();
-            let upper = character.to_ascii_uppercase();
-            let code = if character.is_ascii_alphabetic() {
-                format!("Key{upper}")
-            } else if character.is_ascii_digit() {
-                format!("Digit{character}")
-            } else {
-                String::new()
-            };
+            let (code, key_code) = character_key(character);
             return Some(KeySpec {
                 key: text.clone(),
                 code,
-                key_code: upper as u32,
+                key_code,
                 text: Some(text),
             });
         }
@@ -884,6 +1141,47 @@ fn key_spec(key: &str) -> Option<KeySpec> {
         key_code,
         text: text.map(str::to_owned),
     })
+}
+
+/// The DOM code and the Windows virtual key code Chrome expects for one
+/// character. `character as u32` is wrong for punctuation: `%` is Digit5 (53),
+/// not 37 (ArrowLeft).
+fn character_key(character: char) -> (String, u32) {
+    if character.is_ascii_alphabetic() {
+        return (
+            format!("Key{}", character.to_ascii_uppercase()),
+            u32::from(character.to_ascii_uppercase()),
+        );
+    }
+    if character.is_ascii_digit() {
+        return (format!("Digit{character}"), u32::from(character));
+    }
+    let (code, key_code) = match character {
+        ' ' => ("Space", 32),
+        '`' | '~' => ("Backquote", 192),
+        '-' | '_' => ("Minus", 189),
+        '=' | '+' => ("Equal", 187),
+        '[' | '{' => ("BracketLeft", 219),
+        ']' | '}' => ("BracketRight", 221),
+        '\\' | '|' => ("Backslash", 220),
+        ';' | ':' => ("Semicolon", 186),
+        '\'' | '"' => ("Quote", 222),
+        ',' | '<' => ("Comma", 188),
+        '.' | '>' => ("Period", 190),
+        '/' | '?' => ("Slash", 191),
+        '!' => ("Digit1", 49),
+        '@' => ("Digit2", 50),
+        '#' => ("Digit3", 51),
+        '$' => ("Digit4", 52),
+        '%' => ("Digit5", 53),
+        '^' => ("Digit6", 54),
+        '&' => ("Digit7", 55),
+        '*' => ("Digit8", 56),
+        '(' => ("Digit9", 57),
+        ')' => ("Digit0", 48),
+        _ => ("", 0),
+    };
+    (code.to_owned(), key_code)
 }
 
 /// One problem the page showed while it was being driven.
@@ -916,9 +1214,39 @@ fn remote_text(value: &Value) -> Option<String> {
     value.get("value").map(Value::to_string)
 }
 
+fn is_favicon(url: &str) -> bool {
+    url.contains("favicon.ico")
+}
+
+fn runtime_console_problem(params: &Value) -> Option<PageProblem> {
+    if params.get("type").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    let text = console_text(params);
+    (!text.starts_with("Failed to load resource")).then_some(PageProblem {
+        kind: "console",
+        text,
+    })
+}
+
+fn log_problem(params: &Value) -> Option<PageProblem> {
+    let entry = params.get("entry")?;
+    if entry.get("level").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    let text = entry.get("text").and_then(Value::as_str)?;
+    if text.starts_with("Failed to load resource") {
+        return None;
+    }
+    Some(PageProblem {
+        kind: "console",
+        text: text.to_owned(),
+    })
+}
+
 fn exception_text(params: &Value) -> String {
     let details = params.get("exceptionDetails");
-    details
+    let description = details
         .and_then(|details| details.pointer("/exception/description"))
         .and_then(Value::as_str)
         .or_else(|| {
@@ -926,8 +1254,14 @@ fn exception_text(params: &Value) -> String {
                 .and_then(|details| details.get("text"))
                 .and_then(Value::as_str)
         })
-        .unwrap_or("the page threw an error")
-        .to_owned()
+        .unwrap_or("the page threw an error");
+    // Upstream reports `error.message`, which is the first line without the name.
+    let line = description.lines().next().unwrap_or(description);
+    let line = line.strip_prefix("Uncaught ").unwrap_or(line);
+    match line.split_once(": ") {
+        Some((name, message)) if name.ends_with("Error") => message.to_owned(),
+        _ => line.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -1038,15 +1372,147 @@ mod tests {
             Value::from("hi")
         );
         let problems = page.take_problems();
-        assert!(
-            problems
-                .iter()
-                .any(|problem| problem.kind == "console" && problem.text.contains("boom")),
-            "{problems:?}"
-        );
+        let console: Vec<&PageProblem> = problems
+            .iter()
+            .filter(|problem| problem.kind == "console" && problem.text.contains("boom"))
+            .collect();
+        assert_eq!(console.len(), 1, "{problems:?}");
         println!(
             "browser integration test took {} ms",
             started.elapsed().as_millis()
         );
+    }
+
+    #[test]
+    fn playwright_selectors_click_the_elements_the_skills_name() {
+        let Some(path) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the selector test did not run");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("selectors.html");
+        std::fs::write(
+            &file,
+            r#"<button id="up">Upgrade</button>
+<button id="again" data-testid="shop">Again</button>
+<button id="third">Third</button>
+<button id="fourth">Fourth</button>
+<div id="parent"><span id="chain">Chain Link</span></div>
+<p id="state">none</p>
+<script>
+  for (const button of document.querySelectorAll('button')) {
+    button.addEventListener('click', () => { document.getElementById('state').textContent = button.id; });
+  }
+  document.getElementById('chain').addEventListener('click', () => {
+    document.getElementById('state').textContent = 'chain';
+  });
+</script>"#,
+        )
+        .expect("write page");
+        let url = format!("file://{}", file.display());
+        let mut browser =
+            Browser::launch(&path, &LaunchOptions { sound: true }).expect("launch the browser");
+        let mut page = browser.new_page().expect("open a tab");
+        page.goto(&url, 10_000).expect("open the page");
+
+        let state = |page: &mut Page<'_>| {
+            page.evaluate("document.getElementById('state').textContent")
+                .expect("read the state")
+        };
+        page.click("text=Upgrade").expect("text= click");
+        assert_eq!(state(&mut page), Value::from("up"));
+        page.click("id=again").expect("id= click");
+        assert_eq!(state(&mut page), Value::from("again"));
+        page.click("data-testid=shop").expect("data-testid= click");
+        assert_eq!(state(&mut page), Value::from("again"));
+        page.click("xpath=//button[@id='third']")
+            .expect("xpath= click");
+        assert_eq!(state(&mut page), Value::from("third"));
+        page.click("css=#fourth").expect("css= click");
+        assert_eq!(state(&mut page), Value::from("fourth"));
+        page.click("button:has-text(\"Fourth\")")
+            .expect(":has-text click");
+        assert_eq!(state(&mut page), Value::from("fourth"));
+        page.click("#parent >> text=Chain")
+            .expect("chained text= click");
+        assert_eq!(state(&mut page), Value::from("chain"));
+        assert!(!page.wait_for_selector("text=Nowhere", 100));
+        let error = page.click("text=Nowhere").expect_err("missing element");
+        assert!(error.message.contains("text=Nowhere"), "{error:?}");
+    }
+
+    #[test]
+    fn a_hash_goto_returns_without_waiting_for_a_load_event() {
+        let Some(path) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the hash test did not run");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("hash.html");
+        std::fs::write(&file, "<div id=shop>shop</div><p>page</p>").expect("write page");
+        let url = format!("file://{}", file.display());
+        let mut browser =
+            Browser::launch(&path, &LaunchOptions { sound: true }).expect("launch the browser");
+        let mut page = browser.new_page().expect("open a tab");
+        page.goto(&url, 10_000).expect("open the page");
+        page.goto(&format!("{url}#shop"), 1_000)
+            .expect("a hash change must not wait for load");
+        assert_eq!(
+            page.evaluate("location.hash").expect("read the hash"),
+            Value::from("#shop")
+        );
+    }
+
+    #[test]
+    fn browser_log_errors_are_console_problems_with_the_upstream_filters() {
+        let error = json!({"entry": {"level": "error", "text": "boom", "source": "network"}});
+        assert_eq!(
+            log_problem(&error),
+            Some(PageProblem {
+                kind: "console",
+                text: "boom".to_owned()
+            })
+        );
+        let resource = json!({"entry": {"level": "error", "text": "Failed to load resource: net::ERR_FILE_NOT_FOUND"}});
+        assert_eq!(log_problem(&resource), None);
+        let warning = json!({"entry": {"level": "warning", "text": "careful"}});
+        assert_eq!(log_problem(&warning), None);
+        let console = json!({"type": "error", "args": [{"value": "Failed to load resource: net::ERR_FILE_NOT_FOUND"}]});
+        assert_eq!(runtime_console_problem(&console), None);
+        let console =
+            json!({"type": "error", "args": [{"value": "it said Failed to load resource"}]});
+        assert!(runtime_console_problem(&console).is_some());
+        assert!(is_favicon("https://example.test/favicon.ico?v=2"));
+        assert!(!is_favicon("https://example.test/favicon.svg"));
+    }
+
+    #[test]
+    fn the_socket_accepts_screenshots_beyond_tungstenites_default_limits() {
+        let config = websocket_config();
+        assert_eq!(config.max_frame_size, None);
+        assert_eq!(config.max_message_size, None);
+    }
+
+    #[test]
+    fn typed_punctuation_uses_the_key_code_chrome_expects() {
+        let spec = key_spec("%").expect("percent");
+        assert_eq!(spec.code, "Digit5");
+        assert_eq!(spec.key_code, 53);
+        assert_eq!(spec.text.as_deref(), Some("%"));
+        let spec = key_spec(";").expect("semicolon");
+        assert_eq!(spec.code, "Semicolon");
+        assert_eq!(spec.key_code, 186);
+        let spec = key_spec("?").expect("question mark");
+        assert_eq!(spec.code, "Slash");
+        assert_eq!(spec.key_code, 191);
+    }
+
+    #[test]
+    fn a_page_error_reports_the_message_not_the_stack() {
+        let params = json!({"exceptionDetails": {
+            "text": "Uncaught",
+            "exception": {"description": "Error: boom\n    at file:///page.html:1:1"}
+        }});
+        assert_eq!(exception_text(&params), "boom");
     }
 }

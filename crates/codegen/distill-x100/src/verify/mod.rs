@@ -322,7 +322,11 @@ pub fn split_covers(text: &str) -> Vec<String> {
 /// `path.join(root, entry)` as Node writes it: a leading slash does not
 /// replace the project, it names a path inside it.
 pub(crate) fn inside(root: &Path, entry: &str) -> PathBuf {
-    root.join(entry.trim_start_matches(['/', '\\']))
+    #[cfg(windows)]
+    let entry = entry.trim_start_matches(['/', '\\']);
+    #[cfg(not(windows))]
+    let entry = entry.trim_start_matches('/');
+    root.join(entry)
 }
 
 /// Walks `entry` below `root`, pushing each file's relative path. A link is not
@@ -1992,6 +1996,16 @@ mod tests {
         assert!(!is_code_file("verify/check.mjs"));
         assert!(!is_code_file("node_modules/a.js"));
         assert!(!is_code_file("README.md"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_backslash_starts_a_file_name_not_a_cover_path() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write(&temp.path().join("\\a.mjs"), "export const a = 1;\n");
+        let found = covers_hash(temp.path(), &["\\a.mjs".to_owned()]).expect("hash");
+        assert!(found.missing.is_empty(), "{:?}", found.missing);
+        assert_eq!(found.files, 1);
     }
 
     #[test]

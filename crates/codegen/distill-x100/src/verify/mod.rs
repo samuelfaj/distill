@@ -379,7 +379,10 @@ fn covers_hash(root: &Path, covers: &[String]) -> Covers {
         }
     }
     let count = files.len();
-    let unique: BTreeSet<&String> = files.iter().collect();
+    // Upstream sorts the names with `Array.prototype.sort`, which compares
+    // UTF-16 code units, before hashing them in order.
+    let mut unique: Vec<&String> = files.iter().collect();
+    unique.sort_by(|left, right| utf16_cmp(left, right));
     let mut hasher = Sha256::new();
     for file in unique {
         hasher.update(file.as_bytes());
@@ -393,6 +396,11 @@ fn covers_hash(root: &Path, covers: &[String]) -> Covers {
         files: count,
         missing,
     }
+}
+
+/// Orders two strings by UTF-16 code units, as JavaScript's `<` does.
+fn utf16_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
 }
 
 pub fn hash_covers(root: &Path, covers: &[String]) -> String {
@@ -1906,6 +1914,26 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn covers_hash_sorts_file_names_by_utf16_code_units() {
+        assert_eq!(
+            utf16_cmp("😀.mjs", "\u{FFFD}.mjs"),
+            std::cmp::Ordering::Less
+        );
+        let temp = tempfile::tempdir().expect("tempdir");
+        write(&temp.path().join("src/😀.mjs"), "smile\n");
+        write(&temp.path().join("src/\u{FFFD}.mjs"), "replacement\n");
+        let found = covers_hash(temp.path(), &["src".to_owned()]);
+        let mut expected = Sha256::new();
+        for file in ["src/😀.mjs", "src/\u{FFFD}.mjs"] {
+            expected.update(file.as_bytes());
+            expected.update([0]);
+            expected.update(fs::read(temp.path().join(file)).expect("read"));
+            expected.update([0]);
+        }
+        assert_eq!(found.hash, short(&format!("{:x}", expected.finalize())));
+    }
+
     #[test]
     fn a_link_loop_is_not_walked_and_touching_a_file_does_not_change_the_hash() {
         let temp = tempfile::tempdir().expect("tempdir");

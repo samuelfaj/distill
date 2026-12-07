@@ -1458,40 +1458,31 @@ fn history_line(row: &Row) -> String {
     )
 }
 
-/// `verify` parses `--root`, `--base` and `--why` for every subcommand
-/// (upstream parses them all in one `parseArgs` call), so `mutate` accepts them
-/// too even though it uses only the root.
-fn without_verify_options(args: &[String]) -> Vec<String> {
+/// The words `mutate` reads, rebuilt from the one parse of `verify`'s argv:
+/// an option written before `mutate` still reaches it, as upstream's single
+/// `parseArgs` call does, and options that only other subcommands use are left
+/// behind.
+fn mutate_argv(parsed: &crate::args::Parsed, rest: &[&str]) -> Vec<String> {
     const VALUES: &[&str] = &[
         "file", "lines", "max", "seed", "jobs", "timeout", "edits", "min",
     ];
-    let mut kept = Vec::new();
-    let mut index = 0;
-    while let Some(arg) = args.get(index) {
-        index += 1;
-        if let Some(body) = arg.strip_prefix("--") {
-            let (name, inline) = match body.split_once('=') {
-                Some((name, value)) => (name, Some(value)),
-                None => (body, None),
-            };
-            if matches!(name, "root" | "base" | "why") {
-                if inline.is_none() {
-                    index += 1;
-                }
-                continue;
-            }
-            if inline.is_none() && VALUES.contains(&name) {
-                kept.push(arg.clone());
-                if let Some(value) = args.get(index) {
-                    kept.push(value.clone());
-                    index += 1;
-                }
-                continue;
-            }
+    const FLAGS: &[&str] = &["replace-red", "json", "keep", "all"];
+    let mut argv = Vec::new();
+    for name in VALUES {
+        for value in parsed.values(name) {
+            argv.push(format!("--{name}={value}"));
         }
-        kept.push(arg.clone());
     }
-    kept
+    for name in FLAGS {
+        if parsed.flag(name) {
+            argv.push(format!("--{name}"));
+        }
+    }
+    // `mutate` reads its positionals from the same parse; `--` keeps a word
+    // that starts with a dash a positional.
+    argv.push("--".to_owned());
+    argv.extend(rest.iter().map(|word| (*word).to_owned()));
+    argv
 }
 
 pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
@@ -1547,11 +1538,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     }
     let root = root_of(ctx, parsed.value("root"));
     if sub == Some("mutate") {
-        let after = argv
-            .iter()
-            .position(|arg| arg == "mutate")
-            .map_or(&[][..], |index| &argv[index + 1..]);
-        return mutate::run(ctx, &root, &without_verify_options(after));
+        return mutate::run(ctx, &root, &mutate_argv(&parsed, &rest));
     }
     let now = Utc::now();
     let mut rows = read_ledger_checked(&root)?;
@@ -2464,27 +2451,72 @@ mod tests {
     }
 
     #[test]
-    fn verify_options_are_not_passed_to_mutate() {
+    fn mutate_gets_the_options_verify_parsed_wherever_they_were_written() {
         let args: Vec<String> = [
+            "--min",
+            "80",
+            "--note",
+            "later",
+            "mutate",
             "order",
-            "--root",
-            "/tmp/x",
-            "--base",
-            "main",
-            "--why=because",
+            "--json",
+            "--file",
+            "a.mjs",
+            "--file=b.mjs",
         ]
         .iter()
         .map(|arg| (*arg).to_owned())
         .collect();
-        assert_eq!(without_verify_options(&args), vec!["order".to_owned()]);
-        let args: Vec<String> = ["order", "--file", "--root", "--base", "main"]
+        let parsed = crate::args::parse(
+            &args,
+            &[
+                ("min", true),
+                ("note", true),
+                ("json", false),
+                ("file", true),
+            ],
+            true,
+        )
+        .expect("parses");
+        let rest: Vec<&str> = parsed
+            .positionals
             .iter()
-            .map(|arg| (*arg).to_owned())
+            .skip(1)
+            .map(String::as_str)
             .collect();
         assert_eq!(
-            without_verify_options(&args),
-            vec!["order".to_owned(), "--file".to_owned(), "--root".to_owned()]
+            mutate_argv(&parsed, &rest),
+            [
+                "--file=a.mjs",
+                "--file=b.mjs",
+                "--min=80",
+                "--json",
+                "--",
+                "order"
+            ]
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<String>>()
         );
+    }
+
+    #[test]
+    fn mutate_reads_options_written_before_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        let (_, _, err) = crate::cli::tests::run_in(root, &global, &["verify", "--all", "mutate"]);
+        assert!(
+            err.contains("the ledger holds no property with a command to measure"),
+            "{err}"
+        );
+        let (_, _, err) = crate::cli::tests::run_in(
+            root,
+            &global,
+            &["verify", "mutate", "order", "--note", "looks fine👍"],
+        );
+        assert!(err.contains("no property called order"), "{err}");
+        assert!(!err.contains("Unknown option"), "{err}");
     }
 
     #[test]

@@ -207,7 +207,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     )))
 }
 
-fn resolve(cwd: &Path, path: &str) -> PathBuf {
+pub(crate) fn resolve(cwd: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
     let mut out = if path.is_absolute() {
         PathBuf::new()

@@ -184,7 +184,7 @@ fn skip_braces(source: &str, at: usize) -> usize {
                 return j + 1;
             }
         }
-        if !c.is_whitespace() {
+        if !js_space(c) {
             last = c;
         }
         j += c.len_utf8();
@@ -251,8 +251,21 @@ fn skip_regex(source: &str, at: usize) -> usize {
     at
 }
 
-fn is_space(c: char) -> bool {
-    c.is_whitespace()
+fn js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0009}'..='\u{000D}'
+            | '\u{0020}'
+            | '\u{00A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+            | '\u{FEFF}'
+    )
 }
 
 static IDENT: LazyLock<Regex> = LazyLock::new(|| {
@@ -387,7 +400,7 @@ pub fn tokenize(source: &str) -> Vec<Token> {
         let Some(c) = char_at(source, i) else {
             break;
         };
-        if is_space(c) {
+        if js_space(c) {
             i += c.len_utf8();
             continue;
         }
@@ -899,7 +912,11 @@ pub fn apply(source: &str, site: &Site) -> String {
 }
 
 fn clip(text: &str, size: usize) -> String {
-    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one = text
+        .split(js_space)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     if one.encode_utf16().count() <= size {
         return one;
     }
@@ -1036,6 +1053,13 @@ mod tests {
             .into_iter()
             .map(|site| (site.op.to_owned(), site.from, site.to, site.line, site.col))
             .collect()
+    }
+
+    #[test]
+    fn whitespace_is_the_javascript_set_and_not_the_rust_one() {
+        assert!(js_space('\u{feff}'));
+        assert!(!js_space('\u{85}'));
+        assert_eq!(clip("\u{85}a\u{feff}b", 100), "\u{85}a b");
     }
 
     #[test]

@@ -267,16 +267,7 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         collect_files(&parsed.positionals)?
     };
     if files.is_empty() {
-        let named = parsed
-            .positionals
-            .iter()
-            .map(|path| format!("\"{path}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(Fail::code(
-            2,
-            format!("no files to lint in {named}. Add a file, or name a folder that holds one."),
-        ));
+        return Err(Fail::code(2, no_files_message(&parsed.positionals)));
     }
     let mut reports = Vec::new();
     for file in &files {
@@ -1000,6 +991,26 @@ mod tests {
             &["text", "lint", file, "--json", "--fail-above", "1000"],
         );
         assert_eq!(code, 0, "stderr: {err}");
+    }
+
+    #[test]
+    fn lint_names_the_extensions_a_folder_search_takes() {
+        let temp = tempfile::tempdir().expect("temp");
+        let empty = temp.path().join("empty");
+        std::fs::create_dir(&empty).expect("dir");
+        let empty = empty.to_str().expect("path");
+        let (code, _, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", empty],
+        );
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(
+            err.contains(&format!(
+                "no text files found in \"{empty}\". A folder search takes .md, .mdx, .markdown, .txt, .rst, .adoc files. Name any other file, such as locales/en.json, by itself"
+            )),
+            "{err}"
+        );
     }
 
     #[test]

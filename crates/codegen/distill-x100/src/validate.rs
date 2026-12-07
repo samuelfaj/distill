@@ -56,12 +56,21 @@ impl Finding {
     }
 
     fn to_value(&self) -> Value {
-        json!({
-            "level": self.level,
-            "rule": self.rule,
-            "file": self.file,
-            "message": self.message,
-        })
+        if self.rule == "prose-lint" {
+            json!({
+                "level": self.level,
+                "rule": self.rule,
+                "file": self.file,
+                "message": self.message,
+            })
+        } else {
+            json!({
+                "level": self.level,
+                "file": self.file,
+                "rule": self.rule,
+                "message": self.message,
+            })
+        }
     }
 }
 
@@ -2052,6 +2061,20 @@ mod tests {
     }
 
     #[test]
+    fn prose_lint_finding_keeps_upstream_key_order() {
+        let plain = Finding::error("x.md", "skill-rules", "m");
+        assert_eq!(
+            serde_json::to_string(&plain.to_value()).expect("json"),
+            r#"{"level":"error","file":"x.md","rule":"skill-rules","message":"m"}"#
+        );
+        let prose = Finding::error(".", "prose-lint", "m");
+        assert_eq!(
+            serde_json::to_string(&prose.to_value()).expect("json"),
+            r#"{"level":"error","rule":"prose-lint","file":".","message":"m"}"#
+        );
+    }
+
+    #[test]
     fn json_output_is_an_array_of_findings() {
         let box_ = tempfile::tempdir().expect("tempdir");
         let root = repository(
@@ -2103,11 +2126,11 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_is_written_level_rule_file_message() {
+    fn a_finding_is_written_level_file_rule_message() {
         let finding = Finding::error("SKILL.md", "line-budget", "too long");
         assert_eq!(
             serde_json::to_string(&finding.to_value()).expect("json"),
-            r#"{"level":"error","rule":"line-budget","file":"SKILL.md","message":"too long"}"#
+            r#"{"level":"error","file":"SKILL.md","rule":"line-budget","message":"too long"}"#
         );
     }
 }

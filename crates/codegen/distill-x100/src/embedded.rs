@@ -216,10 +216,16 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
     // so a crash never leaves a skills folder with entries but no marker, which
     // the next start would refuse as a folder 100x did not write.
     remove_path(&old);
-    let had_dest = dest.exists();
-    if had_dest && !move_dest_aside(&dest, &old, &hash)? {
-        // Another process put the same content in place while this one staged it.
-        return Ok(dest);
+    let mut had_dest = dest.exists();
+    if had_dest {
+        match move_dest_aside(&dest, &old, &hash)? {
+            // Another process moved the folder aside and has not put its
+            // content in yet, so there is nothing to move aside or restore.
+            Aside::Vanished => had_dest = false,
+            Aside::Moved => {}
+            // Another process put the same content in place while this one staged it.
+            Aside::ReplacedBySame => return Ok(dest),
+        }
     }
     let renamed = if injected_replace_failure() {
         Err(std::io::Error::other("injected replace failure"))
@@ -309,21 +315,32 @@ fn marker_is(dest: &Path, hash: &str) -> bool {
     fs::read_to_string(dest.join(VERSION_FILE)).is_ok_and(|text| text.trim() == hash)
 }
 
-/// Renames the stale skills folder aside. Returns `Ok(false)` when another
-/// process moved it away and put this content in place first, which is success.
-fn move_dest_aside(dest: &Path, old: &Path, hash: &str) -> std::io::Result<bool> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Aside {
+    /// This process moved the stale folder aside.
+    Moved,
+    /// Another process put this content in place first, which is success.
+    ReplacedBySame,
+    /// Another process moved the stale folder aside and has not put its
+    /// content in place yet.
+    Vanished,
+}
+
+/// Renames the stale skills folder aside.
+fn move_dest_aside(dest: &Path, old: &Path, hash: &str) -> std::io::Result<Aside> {
     race_step(dest, hash);
     match fs::rename(dest, old) {
-        Ok(()) => Ok(true),
+        Ok(()) => Ok(Aside::Moved),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // Another process moved the folder between `exists` and the rename.
             race_step(dest, hash);
             if marker_is(dest, hash) {
-                return Ok(false);
+                return Ok(Aside::ReplacedBySame);
             }
             match fs::rename(dest, old) {
-                Ok(()) => Ok(true),
-                Err(_) if marker_is(dest, hash) => Ok(false),
+                Ok(()) => Ok(Aside::Moved),
+                Err(_) if marker_is(dest, hash) => Ok(Aside::ReplacedBySame),
+                Err(_) if !dest.exists() => Ok(Aside::Vanished),
                 Err(_) => Err(error),
             }
         }
@@ -344,6 +361,12 @@ fn race_step(dest: &Path, hash: &str) {
             let _ = fs::create_dir_all(dest);
             let _ = fs::write(dest.join(VERSION_FILE), format!("{hash}\n"));
             state.set(0);
+        }
+        // The other process moved the folder aside and has not put its
+        // content in place yet.
+        4 => {
+            remove_path(dest);
+            state.set(5);
         }
         _ => {}
     });
@@ -527,8 +550,12 @@ mod tests {
         fs::write(dest.join(VERSION_FILE), "stale\n").expect("marker");
         let hash = content_hash();
         RACE.with(|state| state.set(1));
-        let moved = move_dest_aside(&dest, &old, &hash).expect("no error");
-        assert!(!moved, "another process finished the replace");
+        let aside = move_dest_aside(&dest, &old, &hash).expect("no error");
+        assert_eq!(
+            aside,
+            Aside::ReplacedBySame,
+            "another process finished the replace"
+        );
         assert_eq!(
             fs::read_to_string(dest.join(VERSION_FILE))
                 .expect("marker")
@@ -536,6 +563,25 @@ mod tests {
             hash
         );
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_folder_another_process_moved_aside_is_not_a_failed_replace() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dest = temp.path().join("skills");
+        fs::create_dir_all(dest.join("old")).expect("old");
+        fs::write(dest.join(VERSION_FILE), "stale\n").expect("marker");
+        // The other process moves the folder aside and has not renamed its
+        // staging folder in when this one looks twice.
+        RACE.with(|state| state.set(4));
+        let extracted = extract_skills(temp.path()).expect("extract");
+        assert!(extracted.join("100x/SKILL.md").is_file());
+        assert_eq!(
+            fs::read_to_string(dest.join(VERSION_FILE))
+                .expect("marker")
+                .trim(),
+            content_hash()
+        );
     }
 
     #[cfg(unix)]

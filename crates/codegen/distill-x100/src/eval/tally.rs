@@ -130,10 +130,10 @@ fn read_verdict(dir: &Path, id: &str, order: &str) -> Verdict {
                     missing: true,
                     invalid: Some(format!(
                         "winner is {}, it must be \"A\", \"B\" or \"tie\"",
-                        serde_json::to_string(
-                            &verdict.get("winner").cloned().unwrap_or(Value::Null)
+                        verdict.get("winner").map_or_else(
+                            || "undefined".to_owned(),
+                            |value| serde_json::to_string(value).unwrap_or_default()
                         )
-                        .unwrap_or_default()
                     )),
                     winner: String::new(),
                     why: String::new(),
@@ -1732,6 +1732,25 @@ mod tests {
         assert_eq!(
             not_shown_reason(6, 6, 0.5, true),
             "p = 0.5 over the 6 decisive pairs left, not under 0.05"
+        );
+    }
+
+    #[test]
+    fn a_verdict_without_a_winner_says_undefined_as_upstream_does() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let folder = temp.path().join("judge").join("pair-01-o1");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(folder.join("verdict.json"), r#"{"why":"nothing"}"#).expect("verdict");
+        let missing = read_verdict(temp.path(), "pair-01", "o1");
+        assert_eq!(
+            missing.invalid.as_deref(),
+            Some("winner is undefined, it must be \"A\", \"B\" or \"tie\"")
+        );
+        fs::write(folder.join("verdict.json"), r#"{"winner":null}"#).expect("verdict");
+        let null = read_verdict(temp.path(), "pair-01", "o1");
+        assert_eq!(
+            null.invalid.as_deref(),
+            Some("winner is null, it must be \"A\", \"B\" or \"tie\"")
         );
     }
 

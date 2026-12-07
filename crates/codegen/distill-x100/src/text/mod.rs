@@ -1,22 +1,35 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 //! The writing checks of unslop-text, in Rust (`100x text`).
 
+mod align;
+mod changes;
+mod check;
+mod claims;
+mod diff;
+mod facts;
 mod lint;
 mod markdown;
 mod model;
+mod moved;
 mod profiles;
 mod report;
 mod rules;
+mod snapshot;
+mod strength;
 #[allow(clippy::module_inception)]
 mod text;
 mod vocab;
+mod voice;
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::{CmdResult, Ctx, Fail, args};
 
+use check::{CheckOptions, check_rewrite, format_check};
 use lint::{LintOptions, lint_source};
 use report::{counted, format_lint, format_summary_table};
+use snapshot::{Options as SnapshotOptions, format_begin, format_finish, snapshot_kept};
 use text::js_number;
 
 pub const USAGE: &str = r#"100x text measures a text and checks that a rewrite kept its facts. Your agent writes the rewrite.
@@ -119,6 +132,10 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     };
     match command.as_str() {
         "lint" => run_lint(ctx, rest),
+        "check" => run_check(ctx, rest),
+        "begin" => run_begin(ctx, rest),
+        "finish" => run_finish(ctx, rest),
+        "restore" => run_restore(ctx, rest),
         "--help" | "-h" | "help" => {
             ctx.say(USAGE);
             Ok(0)
@@ -306,6 +323,452 @@ fn run_lint(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     Ok(exit_for(&reports, fail_above))
 }
 
+const CHECK_HELP: &str = r#"100x text check: Check that a rewrite kept the numbers, names, code, links and placeholders.
+
+Usage
+  100x text check <before> <after>
+
+Options
+  --profile <name>    auto (default), ui, docs, article, message, marketing, narrative
+  --level <name>      light, standard, strict (default standard)
+  --format <name>     auto (default), prose, lines, json, kv, csv, xml (Android strings.xml)
+  --column <name>     csv and tsv: the column to use (default: the English one; a number counts)
+  --all-strings       also use strings that look like code, paths or ids
+  --json              machine-readable output
+  --max <n>           how many findings to list (default 12)
+  --max-growth <n>    how much longer the rewrite may be (default 1.1, 1.15 for strings)
+  --strict            a warning fails the run too
+  -h, --help          show this help
+
+Example
+  100x text check old.md new.md
+
+Exits 1 when it finds an error (with --strict, a warning too). A usage error exits 2.
+Run "100x text --help" for every command."#;
+
+const BEGIN_HELP: &str = r#"100x text begin: Save the originals before you edit.
+
+Usage
+  100x text begin <file|dir> ...
+
+Options
+  --profile <name>    auto (default), ui, docs, article, message, marketing, narrative
+  --level <name>      light, standard, strict (default standard)
+  --format <name>     auto (default), prose, lines, json, kv, csv, xml (Android strings.xml)
+  --column <name>     csv and tsv: the column to use (default: the English one; a number counts)
+  --all-strings       also use strings that look like code, paths or ids
+  --json              machine-readable output
+  --name <name>       the snapshot to use (default main)
+  --force             replace an existing snapshot (this discards the saved originals)
+  -h, --help          show this help
+
+Example
+  100x text begin docs/
+
+Exits 0 when it saved them. A usage error exits 2.
+Run "100x text --help" for every command."#;
+
+const FINISH_HELP: &str = r#"100x text finish: Check every saved file against its original.
+
+Usage
+  100x text finish
+
+Options
+  --profile <name>    auto (default), ui, docs, article, message, marketing, narrative
+  --level <name>      light, standard, strict (default standard)
+  --format <name>     auto (default), prose, lines, json, kv, csv, xml (Android strings.xml)
+  --column <name>     csv and tsv: the column to use (default: the English one; a number counts)
+  --all-strings       also use strings that look like code, paths or ids
+  --json              machine-readable output
+  --name <name>       the snapshot to use (default main)
+  --strict            a warning fails the run too
+  --max <n>           how many findings to list per file (default 5)
+  --allow-outside     a saved file outside the working folder is meant
+  -h, --help          show this help
+
+Example
+  100x text finish
+
+Exits 1 when a file fails or is missing (with --strict, a warning too). A usage error exits 2.
+Run "100x text --help" for every command."#;
+
+const RESTORE_HELP: &str = r#"100x text restore: Put saved originals back.
+
+Usage
+  100x text restore <file|all>
+
+Options
+  --json              machine-readable output
+  --name <name>       the snapshot to use (default main)
+  --allow-outside     a saved file outside the working folder is meant
+  -h, --help          show this help
+
+Example
+  100x text restore all
+
+Exits 0 when it restored them. A usage error exits 2.
+Run "100x text --help" for every command."#;
+
+const PROFILE_NAMES: &[&str] = &["ui", "docs", "article", "message", "marketing", "narrative"];
+const FORMATS: &[&str] = &["auto", "prose", "lines", "json", "kv", "csv", "xml"];
+
+#[derive(Default)]
+struct ParsedArgs {
+    positionals: Vec<String>,
+    flags: HashMap<String, Option<String>>,
+}
+
+impl ParsedArgs {
+    fn value(&self, name: &str) -> Option<&str> {
+        self.flags.get(name).and_then(|value| value.as_deref())
+    }
+
+    fn flag(&self, name: &str) -> bool {
+        self.flags.contains_key(name)
+    }
+}
+
+fn parse_command(
+    command: &str,
+    argv: &[String],
+    options: &[(&'static str, bool)],
+) -> Result<ParsedArgs, Fail> {
+    let mut parsed = ParsedArgs::default();
+    let mut index = 0usize;
+    while let Some(arg) = argv.get(index) {
+        index += 1;
+        if arg == "-" {
+            parsed.positionals.push(arg.clone());
+            continue;
+        }
+        if let Some(body) = arg.strip_prefix("--") {
+            let (name, inline) = match body.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_owned())),
+                None => (body, None),
+            };
+            let Some((_, takes_value)) = options.iter().find(|(option, _)| *option == name) else {
+                let known = options
+                    .iter()
+                    .map(|(option, _)| format!("--{option}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let takes = if known.is_empty() {
+                    "It takes no options".to_owned()
+                } else {
+                    format!("Its options: {known}")
+                };
+                return Err(Fail::code(
+                    2,
+                    format!("{command} does not take --{name}. {takes}"),
+                ));
+            };
+            if *takes_value {
+                let value = match inline {
+                    Some(value) => value,
+                    None => {
+                        let next = argv
+                            .get(index)
+                            .ok_or_else(|| Fail::code(2, format!("--{name} needs a value")))?;
+                        index += 1;
+                        next.clone()
+                    }
+                };
+                parsed.flags.insert(name.to_owned(), Some(value));
+            } else {
+                parsed.flags.insert(name.to_owned(), inline);
+            }
+            continue;
+        }
+        parsed.positionals.push(arg.clone());
+    }
+    Ok(parsed)
+}
+
+fn number_option(
+    value: Option<&str>,
+    name: &str,
+    fallback: Option<f64>,
+    min: f64,
+) -> Result<Option<f64>, Fail> {
+    let Some(value) = value else {
+        return Ok(fallback);
+    };
+    match value.parse::<f64>() {
+        Ok(number) if number.is_finite() && number >= min => Ok(Some(number)),
+        _ => Err(Fail::code(
+            2,
+            format!("--{name} must be a number of at least {}", js_number(min)),
+        )),
+    }
+}
+
+fn common_options(parsed: &ParsedArgs) -> Result<SnapshotOptions, Fail> {
+    let profiles_allowed: Vec<&str> = std::iter::once("auto")
+        .chain(PROFILE_NAMES.iter().copied())
+        .collect();
+    let profile = pick(
+        parsed.value("profile"),
+        &profiles_allowed,
+        "auto",
+        "profile",
+    )?;
+    let level = pick(
+        parsed.value("level"),
+        profiles::LEVEL_NAMES,
+        "standard",
+        "level",
+    )?;
+    let format = pick(parsed.value("format"), FORMATS, "auto", "format")?;
+    Ok(SnapshotOptions {
+        profile: (profile != "auto").then_some(profile),
+        level: Some(level),
+        format: (format != "auto").then_some(format),
+        column: parsed.value("column").map(str::to_owned),
+    })
+}
+
+fn read_source_in(base: &Path, path: &str) -> Result<String, Fail> {
+    if path == "-" {
+        return read_source(path);
+    }
+    std::fs::read_to_string(base.join(path)).map_err(Fail::from)
+}
+
+fn read_pair(base: &Path, before: &str, after: &str) -> Result<(String, String), Fail> {
+    Ok((read_source_in(base, before)?, read_source_in(base, after)?))
+}
+
+fn structured_failure(command: &str, paths: &[String]) -> Option<Fail> {
+    for path in paths {
+        if path != "-"
+            && let Some(extension) = structured_extension(path)
+        {
+            return Some(Fail::new(format!(
+                "100x text {command} does not read {extension} files in this version of Distill yet."
+            )));
+        }
+    }
+    None
+}
+
+fn run_check(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    if argv.iter().any(|arg| arg == "--help" || arg == "-h") {
+        ctx.say(CHECK_HELP);
+        return Ok(0);
+    }
+    const OPTIONS: &[args::Opt] = &[
+        ("profile", true),
+        ("level", true),
+        ("format", true),
+        ("column", true),
+        ("all-strings", false),
+        ("json", false),
+        ("max", true),
+        ("max-growth", true),
+        ("strict", false),
+    ];
+    let parsed = parse_command("check", argv, OPTIONS)?;
+    if parsed.positionals.len() != 2 {
+        return Err(Fail::code(
+            2,
+            "check needs exactly two files: <before> <after>",
+        ));
+    }
+    let before_path = &parsed.positionals[0];
+    let after_path = &parsed.positionals[1];
+    let max_growth = number_option(parsed.value("max-growth"), "max-growth", None, 0.01)?;
+    if let Some(fail) = structured_failure("check", &parsed.positionals) {
+        return Err(fail);
+    }
+    let common = common_options(&parsed)?;
+    let file = if before_path == "-" {
+        after_path.clone()
+    } else {
+        before_path.clone()
+    };
+    let (before, after) = read_pair(&ctx.cwd, before_path, after_path)?;
+    let result = check_rewrite(
+        &before,
+        &after,
+        &CheckOptions {
+            profile: common.profile.clone(),
+            level: common.level.clone(),
+            format: common.format.clone(),
+            file: Some(file),
+            max_growth,
+        },
+    );
+    if parsed.flag("json") {
+        let text =
+            serde_json::to_string_pretty(&result).map_err(|error| Fail::new(error.to_string()))?;
+        ctx.say(text);
+    } else {
+        let max = number_option(parsed.value("max"), "max", Some(12.0), 0.0)?;
+        ctx.say(format_check(
+            &result,
+            before_path,
+            after_path,
+            max.unwrap_or(12.0) as usize,
+            parsed.flag("strict"),
+            true,
+        ));
+    }
+    if !result.ok {
+        return Ok(1);
+    }
+    if parsed.flag("strict") && !result.warnings.is_empty() {
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+fn no_files_message(paths: &[String]) -> String {
+    let named = paths
+        .iter()
+        .map(|path| format!("\"{path}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "no text files found in {named}. A folder search takes .md, .mdx, .markdown, .txt, .rst, .adoc files. Name any other file, such as locales/en.json, by itself"
+    )
+}
+
+fn run_begin(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    if argv.iter().any(|arg| arg == "--help" || arg == "-h") {
+        ctx.say(BEGIN_HELP);
+        return Ok(0);
+    }
+    const OPTIONS: &[args::Opt] = &[
+        ("profile", true),
+        ("level", true),
+        ("format", true),
+        ("column", true),
+        ("all-strings", false),
+        ("json", false),
+        ("name", true),
+        ("force", false),
+    ];
+    let parsed = parse_command("begin", argv, OPTIONS)?;
+    if parsed.positionals.is_empty() {
+        return Err(Fail::code(2, "begin needs at least one file or directory"));
+    }
+    let files = collect_files_in(&ctx.cwd, &parsed.positionals)?;
+    if files.is_empty() {
+        return Err(Fail::code(2, no_files_message(&parsed.positionals)));
+    }
+    if let Some(fail) = structured_failure("begin", &files) {
+        return Err(fail);
+    }
+    let options = common_options(&parsed)?;
+    let name = parsed.value("name").unwrap_or("main");
+    let result = snapshot::begin(
+        &ctx.cwd,
+        &files,
+        name,
+        parsed.flag("force"),
+        &options,
+        chrono::Utc::now(),
+    )?;
+    if parsed.flag("json") {
+        let text =
+            serde_json::to_string_pretty(&result).map_err(|error| Fail::new(error.to_string()))?;
+        ctx.say(text);
+    } else {
+        ctx.say(format_begin(&result));
+    }
+    Ok(0)
+}
+
+fn run_finish(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    if argv.iter().any(|arg| arg == "--help" || arg == "-h") {
+        ctx.say(FINISH_HELP);
+        return Ok(0);
+    }
+    const OPTIONS: &[args::Opt] = &[
+        ("profile", true),
+        ("level", true),
+        ("format", true),
+        ("column", true),
+        ("all-strings", false),
+        ("json", false),
+        ("name", true),
+        ("strict", false),
+        ("max", true),
+        ("allow-outside", false),
+    ];
+    let parsed = parse_command("finish", argv, OPTIONS)?;
+    if let Some(first) = parsed.positionals.first() {
+        return Err(Fail::code(
+            2,
+            format!("finish takes no arguments, but got \"{first}\""),
+        ));
+    }
+    let common = common_options(&parsed)?;
+    let name = parsed.value("name").unwrap_or("main");
+    let report = snapshot::finish(&ctx.cwd, name, parsed.flag("allow-outside"), &common)?;
+    if parsed.flag("json") {
+        let text = serde_json::to_string_pretty(&report.to_value())
+            .map_err(|error| Fail::new(error.to_string()))?;
+        ctx.say(text);
+    } else {
+        let max = number_option(parsed.value("max"), "max", Some(5.0), 0.0)?;
+        ctx.say(format_finish(
+            &report,
+            max.unwrap_or(5.0) as usize,
+            parsed.flag("strict"),
+        ));
+    }
+    let failed = report
+        .results
+        .iter()
+        .any(|result| result.status == "FAIL" || result.status == "MISSING");
+    let warned = report.results.iter().any(|result| result.status == "WARN");
+    if failed || (parsed.flag("strict") && warned) {
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+fn run_restore(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    if argv.iter().any(|arg| arg == "--help" || arg == "-h") {
+        ctx.say(RESTORE_HELP);
+        return Ok(0);
+    }
+    const OPTIONS: &[args::Opt] = &[("json", false), ("name", true), ("allow-outside", false)];
+    let parsed = parse_command("restore", argv, OPTIONS)?;
+    if parsed.positionals.len() != 1 {
+        return Err(Fail::code(2, "restore needs one file, or \"all\""));
+    }
+    let name = parsed.value("name").unwrap_or("main");
+    let restored = snapshot::restore(
+        &ctx.cwd,
+        &parsed.positionals[0],
+        name,
+        parsed.flag("allow-outside"),
+    )?;
+    if parsed.flag("json") {
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "restored".to_owned(),
+            serde_json::Value::Array(
+                restored
+                    .iter()
+                    .map(|path| serde_json::Value::String(path.clone()))
+                    .collect(),
+            ),
+        );
+        let text = serde_json::to_string_pretty(&serde_json::Value::Object(map))
+            .map_err(|error| Fail::new(error.to_string()))?;
+        ctx.say(text);
+    } else {
+        for path in &restored {
+            ctx.say(format!("restored {path}"));
+        }
+        ctx.say(snapshot_kept(name));
+    }
+    Ok(0)
+}
+
 fn worth(report: &model::Report, limit: Option<f64>) -> bool {
     match limit {
         Some(limit) => report.scores.slop.0 > limit,
@@ -383,6 +846,23 @@ fn collect_files(paths: &[String]) -> Result<Vec<String>, Fail> {
         visit(Path::new(path), true, &mut files)?;
     }
     Ok(files)
+}
+
+fn collect_files_in(base: &Path, paths: &[String]) -> Result<Vec<String>, Fail> {
+    let mut files = Vec::new();
+    for path in paths {
+        visit(&base.join(path), true, &mut files)?;
+    }
+    Ok(files
+        .into_iter()
+        .map(|path| {
+            Path::new(&path)
+                .strip_prefix(base)
+                .map_or(path.clone(), |relative| {
+                    relative.to_string_lossy().into_owned()
+                })
+        })
+        .collect())
 }
 
 fn visit(path: &Path, explicit: bool, files: &mut Vec<String>) -> Result<(), Fail> {

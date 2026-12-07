@@ -139,7 +139,7 @@ fn prose_extension(file: &str) -> bool {
         .any(|extension| lower.ends_with(extension))
 }
 
-fn choose_format(
+pub(crate) fn choose_format(
     file: Option<&str>,
     profile: &str,
     requested: Option<&str>,

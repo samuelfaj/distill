@@ -72,7 +72,7 @@ fn decode_entities(text: &str) -> String {
         .into_owned()
 }
 
-fn unwrap_links(text: &str) -> String {
+pub(crate) fn unwrap_links(text: &str) -> String {
     static IMAGE: OnceLock<Regex> = OnceLock::new();
     static LINK: OnceLock<Regex> = OnceLock::new();
     static REFERENCE: OnceLock<Regex> = OnceLock::new();
@@ -283,18 +283,20 @@ pub fn clean_inline(text: &str) -> String {
 // ---- ICU braces ----
 
 #[derive(Debug)]
-struct Icu {
-    kind: String,
-    branches: Vec<(String, String)>,
+pub(crate) struct Icu {
+    pub name: String,
+    pub kind: String,
+    pub branches: Vec<(String, String)>,
 }
 
-struct Group {
-    start: usize,
-    end: usize,
-    icu: Option<Icu>,
+pub(crate) struct Group {
+    pub start: usize,
+    pub end: usize,
+    pub inner: String,
+    pub icu: Option<Icu>,
 }
 
-fn groups_of(text: &str) -> Vec<Group> {
+pub(crate) fn groups_of(text: &str) -> Vec<Group> {
     let mut groups = Vec::new();
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut depth = 0usize;
@@ -323,6 +325,7 @@ fn groups_of(text: &str) -> Vec<Group> {
                 groups.push(Group {
                     start,
                     end: byte + 1,
+                    inner,
                     icu,
                 });
             }
@@ -338,13 +341,18 @@ fn parse_icu(inner: &str) -> Option<Icu> {
         r"^\s*([\w.]+)\s*,\s*(plural|select|selectordinal|number|date|time)\b\s*(?:,\s*)?",
     );
     let caps = head.captures(inner)?;
+    let name = caps.get(1)?.as_str().to_owned();
     let kind = caps.get(2)?.as_str().to_owned();
     let branches = if matches!(kind.as_str(), "plural" | "select" | "selectordinal") {
         parse_branches(&inner[caps.get(0)?.end()..])
     } else {
         Vec::new()
     };
-    Some(Icu { kind, branches })
+    Some(Icu {
+        name,
+        kind,
+        branches,
+    })
 }
 
 fn parse_branches(source: &str) -> Vec<(String, String)> {
@@ -394,7 +402,7 @@ fn closing_brace(text: &str) -> Option<usize> {
     None
 }
 
-fn visible_text(text: &str, plain: &str, branches: bool) -> String {
+pub(crate) fn visible_text(text: &str, plain: &str, branches: bool) -> String {
     let mut out = String::new();
     let mut cursor = 0usize;
     for group in groups_of(text) {
@@ -583,12 +591,12 @@ fn closes_fence(line: &str, fence: &Fence) -> bool {
         && (fence.loose || indent_width(caps.get(1).unwrap().as_str()) <= 3)
 }
 
-fn delimiter_row(line: &str) -> bool {
+pub(crate) fn delimiter_row(line: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     re(&RE, r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$").is_match(line)
 }
 
-fn cell_texts(line: &str) -> Vec<String> {
+pub(crate) fn cell_texts(line: &str) -> Vec<String> {
     let trimmed = line.trim().trim_start_matches('|').trim_end_matches('|');
     let mut cells = Vec::new();
     let mut current = String::new();
@@ -607,7 +615,7 @@ fn cell_texts(line: &str) -> Vec<String> {
     cells
 }
 
-fn table_row_flags(lines: &[String]) -> Vec<bool> {
+pub(crate) fn table_row_flags(lines: &[String]) -> Vec<bool> {
     static ENDS_TABLE: OnceLock<Vec<Regex>> = OnceLock::new();
     static PIPED: OnceLock<Regex> = OnceLock::new();
     let ends = ENDS_TABLE.get_or_init(|| {
@@ -985,6 +993,178 @@ fn block_text(block: &Current) -> (String, Locate) {
     }
     let ratio = by_line.len() as f64 / whole.len().max(1) as f64;
     (whole, Locate::Ratio(starts, ratio))
+}
+
+/// Replaces every HTML comment with `replacement`, as `markdown.mjs` does.
+pub(crate) fn remove_comments(text: &str, replacement: &str) -> String {
+    let mut out = String::new();
+    let mut position = 0usize;
+    loop {
+        let Some(open) = text[position..].find("<!--").map(|at| at + position) else {
+            out.push_str(&text[position..]);
+            return out;
+        };
+        let Some(close) = text[open + 4..].find("-->").map(|at| at + open + 4) else {
+            out.push_str(&text[position..]);
+            return out;
+        };
+        out.push_str(&text[position..open]);
+        out.push_str(replacement);
+        position = close + 3;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RegionKind {
+    Fence,
+    Indented,
+    Ignored,
+}
+
+pub(crate) struct Region {
+    pub kind: RegionKind,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The lines that are not prose, as 1-based inclusive ranges, matching `blocks.mjs`.
+pub(crate) fn regions(source: &str) -> Vec<Region> {
+    static FRONT_END: OnceLock<Regex> = OnceLock::new();
+    static LIST_ITEM: OnceLock<Regex> = OnceLock::new();
+    static IGNORE_OFF: OnceLock<Regex> = OnceLock::new();
+    static IGNORE_ON: OnceLock<Regex> = OnceLock::new();
+    let front_end = re(&FRONT_END, r"^(---|\.\.\.)\s*$");
+    let list_item = re(&LIST_ITEM, r"^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$");
+    let ignore_off = re(&IGNORE_OFF, r"<!--\s*unslop:off\s*-->");
+    let ignore_on = re(&IGNORE_ON, r"<!--\s*unslop:on\s*-->");
+
+    let normalised = source.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalised.split('\n').collect();
+    let has_front = lines.first().is_some_and(|line| line.trim() == "---")
+        && lines.iter().skip(1).any(|line| front_end.is_match(line));
+    let mut found: Vec<Region> = Vec::new();
+    let mut fence: Option<Fence> = None;
+    let mut ignored: Option<usize> = None;
+    let mut in_front = false;
+    let mut in_indented = false;
+    let mut previous_blank = true;
+    let mut items: Vec<usize> = Vec::new();
+
+    for (index, line) in lines.iter().enumerate() {
+        let no = index + 1;
+        if index == 0 && has_front {
+            in_front = true;
+            continue;
+        }
+        if in_front {
+            if front_end.is_match(line) {
+                in_front = false;
+            }
+            continue;
+        }
+        if let Some(open) = fence.clone() {
+            if open.quoted && quote_prefix(line).is_none() {
+                fence = None;
+            } else {
+                if let Some(last) = found.last_mut() {
+                    last.end = no;
+                }
+                if closes_fence(line, &open) {
+                    fence = None;
+                }
+                continue;
+            }
+        }
+        if ignore_off.is_match(line) {
+            let at = match ignored {
+                Some(at) => at,
+                None => {
+                    found.push(Region {
+                        kind: RegionKind::Ignored,
+                        start: no,
+                        end: no,
+                    });
+                    found.len() - 1
+                }
+            };
+            found[at].end = no;
+            ignored = Some(at);
+            continue;
+        }
+        if ignore_on.is_match(line) {
+            if let Some(at) = ignored {
+                found[at].end = no;
+            }
+            ignored = None;
+            continue;
+        }
+        if let Some(at) = ignored {
+            found[at].end = no;
+            continue;
+        }
+        if let Some(open) = fence_opener(line, items.last().copied()) {
+            if !open.quoted {
+                let indent = indent_width(line);
+                while items.last().is_some_and(|last| *last > indent) {
+                    items.pop();
+                }
+            }
+            found.push(Region {
+                kind: RegionKind::Fence,
+                start: no,
+                end: no,
+            });
+            fence = Some(open);
+            continue;
+        }
+        if line.trim().is_empty() {
+            previous_blank = true;
+            continue;
+        }
+        let was_blank = previous_blank;
+        previous_blank = false;
+        let lead = indent_width(line);
+        if was_blank {
+            while items.last().is_some_and(|last| *last > lead) {
+                items.pop();
+            }
+        }
+        let continues = in_indented;
+        let starts = was_blank || continues;
+        in_indented = starts
+            && lead >= (items.last().copied().unwrap_or(0) + 4)
+            && (continues || !list_item.is_match(line));
+        if in_indented {
+            match found.last_mut() {
+                Some(last) if last.kind == RegionKind::Indented && last.end + 1 == no => {
+                    last.end = no;
+                }
+                _ => found.push(Region {
+                    kind: RegionKind::Indented,
+                    start: no,
+                    end: no,
+                }),
+            }
+            continue;
+        }
+        if let Some(caps) = list_item.captures(line) {
+            let indent = caps.get(1).unwrap().as_str();
+            let marker = caps.get(2).unwrap().as_str();
+            let content = caps.get(3).unwrap().as_str();
+            let marker_end = indent.chars().count() + marker.chars().count();
+            let gap = line.chars().count() as isize
+                - content.chars().count() as isize
+                - marker_end as isize;
+            while items
+                .last()
+                .is_some_and(|last| *last > indent.chars().count())
+            {
+                items.pop();
+            }
+            items.push(marker_end + if gap > 4 { 1 } else { gap.max(0) as usize });
+        }
+    }
+    found
 }
 
 fn finish_block(block: Current, bold_count_re: &Regex) -> Block {

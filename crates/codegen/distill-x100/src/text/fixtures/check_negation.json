@@ -1,0 +1,81 @@
+{
+  "ok": true,
+  "identical": false,
+  "format": "prose",
+  "profile": "ui",
+  "level": "standard",
+  "english": true,
+  "errors": [],
+  "warnings": [
+    {
+      "code": "negation-dropped",
+      "message": "a negation may be lost or flipped. The original negates: \"shared\""
+    },
+    {
+      "code": "modal-changed",
+      "message": "how strongly a rule binds changed: \"Keys must not be shared.\" (line 1) says \"must not\", and its rewrite says \"must\". \"must\" requires, \"should\" recommends and \"may\" permits, so the rule may now bind someone else or bind less"
+    }
+  ],
+  "stats": {
+    "changes": {
+      "tells": {
+        "removed": [],
+        "added": []
+      },
+      "sentences": {
+        "before": 2,
+        "after": 2,
+        "kept": 2,
+        "reworded": 0,
+        "split": 0,
+        "merged": 0,
+        "replaced": 0,
+        "cut": 0,
+        "added": 0,
+        "extra": 0,
+        "voice": {
+          "before": {
+            "contractions": 0,
+            "firstPerson": 0,
+            "questions": 0
+          },
+          "after": {
+            "contractions": 0,
+            "firstPerson": 0,
+            "questions": 0
+          }
+        }
+      },
+      "facts": [
+        {
+          "label": "numbers",
+          "total": 1,
+          "kept": 1
+        }
+      ]
+    },
+    "words": {
+      "before": 10,
+      "after": 9,
+      "growth": 0.9
+    },
+    "slop": {
+      "before": 0,
+      "after": 0,
+      "beforeBand": "clean",
+      "afterBand": "clean"
+    },
+    "clarity": {
+      "before": 1.7,
+      "after": 1.7,
+      "beforeBand": "clear",
+      "afterBand": "clear"
+    },
+    "burstiness": {
+      "before": 0,
+      "after": 0.11,
+      "beforeBand": null,
+      "afterBand": null
+    }
+  }
+}

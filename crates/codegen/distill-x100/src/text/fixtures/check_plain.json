@@ -1,0 +1,88 @@
+{
+  "ok": true,
+  "identical": false,
+  "format": "prose",
+  "profile": "docs",
+  "level": "standard",
+  "english": true,
+  "errors": [],
+  "warnings": [],
+  "stats": {
+    "changes": {
+      "tells": {
+        "removed": [
+          {
+            "rule": "stock-vocabulary",
+            "before": 5,
+            "after": 0
+          },
+          {
+            "rule": "staged-runup",
+            "before": 1,
+            "after": 0
+          }
+        ],
+        "added": []
+      },
+      "sentences": {
+        "before": 6,
+        "after": 5,
+        "kept": 2,
+        "reworded": 1,
+        "split": 1,
+        "merged": 0,
+        "replaced": 0,
+        "cut": 2,
+        "added": 0,
+        "extra": 0,
+        "voice": {
+          "before": {
+            "contractions": 0,
+            "firstPerson": 0,
+            "questions": 0
+          },
+          "after": {
+            "contractions": 0,
+            "firstPerson": 0,
+            "questions": 0
+          }
+        }
+      },
+      "facts": [
+        {
+          "label": "code",
+          "total": 1,
+          "kept": 1
+        },
+        {
+          "label": "numbers",
+          "total": 3,
+          "kept": 3
+        }
+      ]
+    },
+    "words": {
+      "before": 87,
+      "after": 50,
+      "growth": 0.57
+    },
+    "slop": {
+      "before": 28.3,
+      "after": 0,
+      "beforeBand": "severe",
+      "afterBand": "clean"
+    },
+    "clarity": {
+      "before": 5,
+      "after": 1.7,
+      "beforeBand": "clear",
+      "afterBand": "clear"
+    },
+    "burstiness": {
+      "before": 0.51,
+      "after": 0.19,
+      "beforeBand": null,
+      "afterBand": null
+    }
+  }
+}

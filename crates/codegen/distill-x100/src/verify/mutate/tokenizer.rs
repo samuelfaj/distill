@@ -104,6 +104,12 @@ fn char_at(source: &str, at: usize) -> Option<char> {
     source.get(at..).and_then(|rest| rest.chars().next())
 }
 
+/// How far a backslash at `at` and the character it escapes reach. An escape
+/// advances by the escaped character's UTF-8 length, not by one byte.
+fn escaped_len(source: &str, at: usize) -> usize {
+    1 + char_at(source, at + 1).map_or(0, char::len_utf8)
+}
+
 fn skip_string(source: &str, at: usize) -> usize {
     let Some(quote) = char_at(source, at) else {
         return source.len();
@@ -116,7 +122,11 @@ fn skip_string(source: &str, at: usize) -> usize {
         if c == quote || c == '\n' {
             break;
         }
-        j += if c == '\\' { 2 } else { c.len_utf8() };
+        j += if c == '\\' {
+            escaped_len(source, j)
+        } else {
+            c.len_utf8()
+        };
     }
     let end = if char_at(source, j) == Some(quote) {
         j + quote.len_utf8()
@@ -186,7 +196,7 @@ fn skip_template(source: &str, at: usize) -> usize {
             break;
         };
         if c == '\\' {
-            j += 2;
+            j += escaped_len(source, j);
             continue;
         }
         if c == '`' {
@@ -212,7 +222,7 @@ fn skip_regex(source: &str, at: usize) -> usize {
             return at;
         }
         if c == '\\' {
-            j += 2;
+            j += escaped_len(source, j);
             continue;
         }
         if in_class {
@@ -635,6 +645,21 @@ impl Default for Region<'_> {
     }
 }
 
+/// The text between a string token's quotes. The quotes are ASCII, but the
+/// content is cut by character index: a byte slice at `len - 1` would split a
+/// multibyte character that ends the string.
+fn string_content(text: &str) -> &str {
+    let Some((_, first)) = text.char_indices().next() else {
+        return "";
+    };
+    let start = first.len_utf8();
+    let end = text
+        .char_indices()
+        .last()
+        .map_or(start, |(at, last)| if last == first { at } else { text.len() });
+    text.get(start..end).unwrap_or("")
+}
+
 /// Every single edit the tool knows how to make, in the order they appear.
 pub fn sites_of(source: &str, region: Region<'_>) -> Vec<Site> {
     let tokens = tokenize(source);
@@ -669,7 +694,7 @@ pub fn sites_of(source: &str, region: Region<'_>) -> Vec<Site> {
     let mut seen = HashSet::new();
     for token in &tokens {
         if token.kind == Kind::String && in_region(token) {
-            let content = &token.text[1..token.text.len().saturating_sub(1)];
+            let content = string_content(&token.text);
             if wordlike(content) && seen.insert(content.to_owned()) {
                 words.push(content.to_owned());
             }
@@ -714,7 +739,7 @@ pub fn sites_of(source: &str, region: Region<'_>) -> Vec<Site> {
             continue;
         }
         if token.kind == Kind::String {
-            let content = &token.text[1..token.text.len().saturating_sub(1)];
+            let content = string_content(&token.text);
             let module_name = before.is_some_and(|before| {
                 before.text == "from"
                     || before.text == "import"
@@ -998,6 +1023,71 @@ mod tests {
             .iter()
             .map(say)
             .collect()
+    }
+
+    type SiteFields = (String, String, String, usize, usize);
+
+    /// `start` and `end` are byte offsets in this port, so they are not
+    /// compared with upstream, whose offsets count UTF-16 units.
+    fn site(op: &str, from: &str, to: &str, line: usize, col: usize) -> SiteFields {
+        (op.to_owned(), from.to_owned(), to.to_owned(), line, col)
+    }
+
+    fn site_fields(source: &str) -> Vec<SiteFields> {
+        sites_of(source, Region::default())
+            .into_iter()
+            .map(|site| {
+                (
+                    site.op.to_owned(),
+                    site.from,
+                    site.to,
+                    site.line,
+                    site.col,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_escaped_multibyte_character_ends_where_upstream_says() {
+        let source = "const a = \"\\é\";\nconst b = \"cat\";\nconst c = \"dog\";\n";
+        assert_eq!(
+            site_fields(source),
+            vec![
+                site("word", "\"cat\"", "\"dog\"", 2, 11),
+                site("word", "\"dog\"", "\"cat\"", 3, 11),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_template_with_a_quote_inside_and_a_multibyte_escape_ends_where_upstream_says() {
+        let html = "const t = `<p>\n dogs'\n</p>`;\nconst n = 1;\n";
+        assert_eq!(
+            site_fields(html),
+            vec![site("number", "1", "0", 4, 11)]
+        );
+        let template = "const t = `a\\é b`;\nconst n = 1;\n";
+        assert_eq!(
+            site_fields(template),
+            vec![site("number", "1", "0", 2, 11)]
+        );
+    }
+
+    #[test]
+    fn a_regex_after_an_escape_ends_where_upstream_says() {
+        let source = "const s = \"\\é\";\nconst r = /a\\é/g;\nconst n = 1;\n";
+        assert_eq!(
+            site_fields(source),
+            vec![site("number", "1", "0", 3, 11)]
+        );
+    }
+
+    #[test]
+    fn an_unterminated_string_that_ends_in_a_multibyte_character_is_not_split() {
+        for source in ["const a = \"\\é", "const a = \"dogsé"] {
+            assert_eq!(site_fields(source), Vec::new(), "{source:?}");
+        }
     }
 
     #[test]

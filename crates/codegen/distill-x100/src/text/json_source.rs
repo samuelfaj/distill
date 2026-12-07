@@ -418,19 +418,14 @@ pub(crate) fn parse_json_strings(source: &str) -> Result<Vec<JsonString>, String
 }
 
 pub(crate) fn path_key(path: &[Part]) -> String {
-    let mut out = String::new();
-    for part in path {
-        match part {
-            Part::Key(key) => {
-                if !out.is_empty() && !out.ends_with('[') {
-                    out.push('.');
-                }
-                out.push_str(key);
-            }
-            Part::Index(index) => out.push_str(&format!("[{index}]")),
-        }
-    }
-    out
+    path.iter()
+        .map(|part| match part {
+            Part::Key(key) => key.clone(),
+            Part::Index(index) => format!("[{index}]"),
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+        .replace(".[", "[")
 }
 
 pub(crate) fn entry_key(entry: &JsonString) -> String {
@@ -488,6 +483,14 @@ mod tests {
         assert_eq!(entry_key(&strings[0]), "a.b");
         assert_eq!(strings[0].line, 3);
         assert!(looks_translatable(&strings[0].value));
+    }
+
+    #[test]
+    fn an_empty_key_and_a_key_ending_in_a_bracket_keep_their_dot() {
+        let strings = parse_json_strings("{\"\": {\"b\": \"Hello there\"}}").unwrap();
+        assert_eq!(entry_key(&strings[0]), ".b");
+        let bracket = parse_json_strings("{\"a[\": {\"b\": \"Hello there\"}}").unwrap();
+        assert_eq!(entry_key(&bracket[0]), "a[.b");
     }
 
     #[test]

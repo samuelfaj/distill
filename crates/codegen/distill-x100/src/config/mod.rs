@@ -660,9 +660,24 @@ pub fn merge(base: &Value, over: &Value) -> Value {
 pub fn get_path<'a>(value: &'a Value, dotted: &str) -> Option<&'a Value> {
     let mut node = value;
     for key in dotted.split('.') {
-        node = node.as_object()?.get(key)?;
+        node = match node {
+            Value::Object(map) => map.get(key)?,
+            Value::Array(items) => items.get(array_index(key)?)?,
+            _ => return None,
+        };
     }
     Some(node)
+}
+
+// A key JavaScript reads as an array index: digits with no leading zero.
+fn array_index(key: &str) -> Option<usize> {
+    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if key.len() > 1 && key.starts_with('0') {
+        return None;
+    }
+    key.parse().ok()
 }
 
 pub fn set_path(value: &mut Value, dotted: &str, new: Value) {

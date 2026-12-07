@@ -329,6 +329,32 @@ fn a_json_typo_is_worded_the_way_node_words_it() {
 }
 
 #[test]
+fn config_get_indexes_an_array_by_a_canonical_integer_key() {
+    let sandbox = Box::new();
+    sandbox.write(
+        &sandbox.global_file(),
+        &serde_json::json!({"review": {"options": {"list": [10, 20]}}}).to_string(),
+    );
+    assert_eq!(
+        sandbox
+            .run(&["config", "get", "review.options.list.0"])
+            .1
+            .trim(),
+        "10"
+    );
+    assert_eq!(
+        sandbox
+            .run(&["config", "get", "review.options.list.1"])
+            .1
+            .trim(),
+        "20"
+    );
+    let (code, _, err) = sandbox.run(&["config", "get", "review.options.list.01"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("is not set"), "{err}");
+}
+
+#[test]
 fn validate_reports_bad_values_written_by_hand() {
     let sandbox = Box::new();
     sandbox.write(

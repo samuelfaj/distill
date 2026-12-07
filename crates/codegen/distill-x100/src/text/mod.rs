@@ -8,6 +8,7 @@ mod claims;
 mod diff;
 mod facts;
 mod info;
+mod ledger;
 mod lint;
 mod markdown;
 mod model;
@@ -137,6 +138,8 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         "begin" => run_begin(ctx, rest),
         "finish" => run_finish(ctx, rest),
         "restore" => run_restore(ctx, rest),
+        "claims" => ledger::run_claims(ctx, rest),
+        "diff" => ledger::run_diff(ctx, rest),
         "words" => info::run_words(ctx, rest),
         "rules" => info::run_rules(ctx, rest),
         "profiles" => info::run_profiles(ctx, rest),
@@ -553,7 +556,7 @@ fn common_options(parsed: &ParsedArgs) -> Result<SnapshotOptions, Fail> {
     })
 }
 
-fn read_source_in(base: &Path, path: &str) -> Result<String, Fail> {
+pub(crate) fn read_source_in(base: &Path, path: &str) -> Result<String, Fail> {
     if path == "-" {
         return read_source(path);
     }
@@ -809,7 +812,12 @@ fn exit_for(reports: &[model::Report], fail_above: Option<f64>) -> i32 {
     }
 }
 
-fn pick(value: Option<&str>, allowed: &[&str], fallback: &str, name: &str) -> Result<String, Fail> {
+pub(crate) fn pick(
+    value: Option<&str>,
+    allowed: &[&str],
+    fallback: &str,
+    name: &str,
+) -> Result<String, Fail> {
     let value = value.unwrap_or(fallback);
     if !allowed.contains(&value) {
         return Err(Fail::code(

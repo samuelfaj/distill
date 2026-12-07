@@ -334,7 +334,11 @@ fn archive_earlier_run(
     for name in &names {
         fs::rename(state.join(name), target.join(name))?;
     }
-    let tags = archive_stage_tags(root, &stamp);
+    let tag_stamp = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or(stamp);
+    let tags = archive_stage_tags(root, &tag_stamp);
     let mut out = Map::new();
     out.insert(
         "dir".to_owned(),
@@ -866,6 +870,37 @@ mod tests {
                 .is_match(&text),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_second_archive_in_the_same_second_keeps_the_suffix_on_the_tag_folder() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).expect("project");
+        let global = temp.path().join("global");
+        assert_eq!(init(&root, &global, &[]).0, 0);
+        git_with_config(&root, &["commit", "--allow-empty", "-m", "first run"]);
+        git_with_config(&root, &["tag", "100x/core"]);
+        let now = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .expect("now")
+            .with_timezone(&Utc);
+        std::fs::write(root.join(".100x/STATE.md"), "Stage: 1 First\n").expect("state");
+        archive_earlier_run(&root, now)
+            .expect("first archive")
+            .expect("moved");
+        std::fs::write(root.join(".100x/STATE.md"), "Stage: 1 First\n").expect("state");
+        git_with_config(&root, &["tag", "100x/core"]);
+        let second = archive_earlier_run(&root, now)
+            .expect("second archive")
+            .expect("moved");
+        let dir = second["dir"].as_str().expect("dir");
+        assert!(dir.ends_with("-2"), "{dir}");
+        let tags: Vec<String> = git_with_config(&root, &["tag", "-l", "100x/*"])
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let expected = format!("{}/core", dir.replace(".100x/", "100x/"));
+        assert!(tags.contains(&expected), "{tags:?}");
     }
 
     #[test]

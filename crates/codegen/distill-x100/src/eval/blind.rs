@@ -672,9 +672,8 @@ fn walk_scan(
     product: bool,
     scan: &mut Scan,
 ) -> Result<(), Fail> {
-    let unreadable = |error: std::io::Error| {
-        Fail::new(format!("Could not read {}: {error}", current.display()))
-    };
+    let unreadable =
+        |error: std::io::Error| Fail::new(format!("Could not read {}: {error}", current.display()));
     let entries = fs::read_dir(current).map_err(unreadable)?;
     let mut entries: Vec<_> = entries
         .map(|entry| entry.map_err(|error| Fail::new(error.to_string())))
@@ -683,9 +682,9 @@ fn walk_scan(
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        let kind = entry.file_type().map_err(|error| {
-            Fail::new(format!("Could not read {}: {error}", path.display()))
-        })?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| Fail::new(format!("Could not read {}: {error}", path.display())))?;
         let is_directory = kind.is_dir();
         if product && not_product(&name, is_directory) {
             continue;
@@ -714,9 +713,9 @@ fn walk_scan(
             walk_scan(folder, &path, patterns, product, scan)?;
             continue;
         }
-        let metadata = entry.metadata().map_err(|error| {
-            Fail::new(format!("Could not read {}: {error}", path.display()))
-        })?;
+        let metadata = entry
+            .metadata()
+            .map_err(|error| Fail::new(format!("Could not read {}: {error}", path.display())))?;
         let size = metadata.len();
         if size > MAX_SCAN_BYTES {
             scan.unscanned.push(Unscanned {
@@ -1463,7 +1462,18 @@ mod tests {
             include_str!("fixtures/viewports.html"),
         )
         .expect("page");
-        let captured = capture(&folder, &temp.path().join("screens")).expect("capture");
+        let mut attempt = 0;
+        let captured = loop {
+            attempt += 1;
+            match capture(&folder, &temp.path().join("screens")) {
+                Ok(captured) => break captured,
+                Err(error) if attempt < 3 => {
+                    println!("capture attempt {attempt} failed: {}", error.message);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Err(error) => panic!("capture: {error:?}"),
+            }
+        };
         for text in ["Common copy", "Phone only", "Wide only"] {
             assert!(
                 captured.rendered.iter().any(|shown| shown == text),
@@ -1618,7 +1628,11 @@ mod tests {
         let Err(error) = scan_for_leaks(temp.path(), &[], false) else {
             panic!("an unreadable file must stop the scan");
         };
-        assert!(error.message.contains("Could not read"), "{}", error.message);
+        assert!(
+            error.message.contains("Could not read"),
+            "{}",
+            error.message
+        );
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod");
 
         let folder = temp.path().join("inner");

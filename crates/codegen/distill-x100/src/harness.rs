@@ -173,8 +173,8 @@ pub fn proof_summary(root: &Path, global: &Path, changed: &[String]) -> Option<S
         "no rule holds".to_owned()
     } else {
         format!(
-            "{holding} {} hold ({by_level})",
-            if holding == 1 { "rule" } else { "rules" }
+            "{holding} {} ({by_level})",
+            if holding == 1 { "rule holds" } else { "rules hold" }
         )
     }];
     if waived > 0 {
@@ -560,6 +560,40 @@ mod tests {
         assert!(
             gaps[0].contains("rule `b-is-one`") && gaps[0].contains("unchecked"),
             "{gaps:?}"
+        );
+    }
+
+    #[test]
+    fn one_holding_rule_reads_rule_holds() {
+        let temp = project();
+        let global = temp.path().join("global");
+        let now = chrono::Utc::now();
+        verify::add_row(
+            temp.path(),
+            verify::NewRow {
+                id: "a-is-one",
+                kind: Some("invariant"),
+                property: Some("a is always exactly one"),
+                covers: Some("src/a.mjs"),
+                command: Some("true"),
+                level: Some("exhaustive"),
+            },
+            now,
+        )
+        .expect("add");
+        let mut row = verify::read_ledger(temp.path()).remove(0);
+        assert!(
+            verify::run_row(temp.path(), &mut row, std::time::Duration::from_secs(10), now)
+                .expect("run")
+                .ok
+        );
+        verify::write_ledger(temp.path(), std::slice::from_ref(&row)).expect("ledger");
+        let red = verify::red_file(temp.path(), "a-is-one");
+        std::fs::create_dir_all(red.parent().expect("red folder")).expect("red folder");
+        std::fs::write(&red, "FAIL  a-is-one. typed by hand\n").expect("red");
+        assert_eq!(
+            proof_summary(temp.path(), &global, &["src/a.mjs".to_owned()]).as_deref(),
+            Some("Proof: 1 rule holds (1 exhaustive).")
         );
     }
 

@@ -62,7 +62,9 @@ pub fn lens_for(slot: i64, total: i64) -> &'static str {
 }
 
 fn read_text(file: &Path) -> String {
-    fs::read_to_string(file).unwrap_or_default()
+    fs::read(file)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
 }
 
 fn sha1(data: &[u8]) -> [u8; 20] {
@@ -139,9 +141,7 @@ pub struct State {
 }
 
 pub fn read_state(root: &Path) -> State {
-    let Ok(text) = fs::read_to_string(rounds_file(root)) else {
-        return State::default();
-    };
+    let text = read_text(&rounds_file(root));
     let Ok(state) = serde_json::from_str::<Value>(&text) else {
         return State::default();
     };
@@ -764,6 +764,25 @@ mod tests {
         assert!(round_dir(root, 1).join("findings.md").exists());
         assert_eq!(read_state(root).entries.len(), 1);
         assert!(close_round(root, 3, &triage, now).expect("again").is_none());
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_keeps_the_round_open_instead_of_clearing_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(review_dir(root)).expect("review");
+        fs::write(
+            findings_file(root),
+            b"# Findings\n## F1 [minor] x\n\xff\n",
+        )
+        .expect("findings");
+        fs::write(triage_file(root), "F1 accept. fixed in abc1234\n").expect("triage");
+        let status = round_status(root, 3);
+        assert!(status.in_progress);
+        let started = start_round(root, 3).expect("start");
+        assert!(!started.fresh);
+        assert!(findings_file(root).exists());
+        assert!(triage_file(root).exists());
     }
 
     #[test]

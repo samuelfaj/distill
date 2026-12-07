@@ -21,7 +21,11 @@ const FINISH_MARGIN_MINUTES: i64 = 5;
 const DASHES: &str = "\u{2013}\u{2014}";
 
 static BRACKET_SEVERITY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"[\[(]\s*({})\s*[\])]", SEVERITIES.join("|"))).expect("bracket severity")
+    Regex::new(&format!(
+        r"(?i)[\[(]\s*({})\s*[\])]",
+        SEVERITIES.join("|")
+    ))
+    .expect("bracket severity")
 });
 static LEADING_SEVERITY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -51,8 +55,10 @@ static TRIAGE_LINE: LazyLock<Regex> = LazyLock::new(|| {
 static NO_FINDINGS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?im)^\W*no findings\b").expect("no findings"));
 static CHECKABLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"`[^`]+`|\b[0-9a-f]{7,40}\b|[\w@.-]+/[\w@./-]+|\b[\w-]+\.[a-z][a-z0-9]{0,5}\b|\d")
-        .expect("checkable")
+    Regex::new(
+        r"(?i)`[^`]+`|\b[0-9a-f]{7,40}\b|[\w@.-]+/[\w@./-]+|\b[\w-]+\.[a-z][a-z0-9]{0,5}\b|\d",
+    )
+    .expect("checkable")
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -70,6 +76,13 @@ pub struct Finding {
 pub struct ParsedFindings {
     pub findings: Vec<Finding>,
     pub warnings: Vec<String>,
+}
+
+/// Upstream reads these files as text, so a byte that is not UTF-8 becomes U+FFFD and never hides the rest.
+fn read_text(file: &Path) -> String {
+    fs::read(file)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
 }
 
 /// Each finding is a heading or bullet that starts with its id, and a severity word that may be missing.
@@ -324,7 +337,7 @@ pub fn check_triage(root: &Path) -> TriageCheck {
             ..TriageCheck::default()
         };
     }
-    let text = fs::read_to_string(&where_).unwrap_or_default();
+    let text = read_text(&where_);
     let parsed = parse_findings(&text);
     let mut errors = Vec::new();
     let warnings = parsed.warnings.clone();
@@ -334,8 +347,8 @@ pub fn check_triage(root: &Path) -> TriageCheck {
                 .to_owned(),
         );
     }
-    let triage = match fs::read_to_string(rounds::triage_file(root)) {
-        Ok(text) => parse_triage(&text),
+    let triage = match fs::read(rounds::triage_file(root)) {
+        Ok(bytes) => parse_triage(&String::from_utf8_lossy(&bytes)),
         Err(_) => ParsedTriage::default(),
     };
     errors.extend(triage.errors.iter().cloned());
@@ -1008,6 +1021,30 @@ mod tests {
         assert!(route.contains("prompt"));
         assert!(route.contains("wakes this thread"));
         assert!(!route.contains("model:"));
+    }
+
+    #[test]
+    fn a_finding_bracket_holds_a_severity_in_any_case_and_a_checkable_reason_is_case_insensitive() {
+        let parsed = parse_findings("## F1 [Major] Title\n");
+        assert_eq!(parsed.findings[0].severity, "major");
+        assert!(
+            reason_problem("reject", "documented on purpose in README.MD").is_none(),
+            "{}",
+            reason_problem("reject", "documented on purpose in README.MD").unwrap_or_default()
+        );
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_does_not_hide_the_findings_file() {
+        let boxed = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(rounds::review_dir(boxed.path())).expect("review");
+        fs::write(
+            rounds::findings_file(boxed.path()),
+            b"# Findings\nNo findings.\n\xff\n",
+        )
+        .expect("findings");
+        let check = check_triage(boxed.path());
+        assert!(check.errors.is_empty(), "{:?}", check.errors);
     }
 
     #[test]

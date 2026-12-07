@@ -8,10 +8,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::plan::{self, BIGGEST_FILE, TIMEOUT_MOST};
@@ -341,15 +342,14 @@ fn machine_places(copy: &Path, root: &Path) -> Vec<(String, &'static str)> {
     spellings
 }
 
+/// Upstream `NAME_GOES_ON`: a letter, a digit, an underscore, a dash or a
+/// percent sign, or a dot and then one of the first three.
+static NAME_GOES_ON: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[\p{L}\p{N}_%-]|\.[\p{L}\p{N}_])").expect("the name pattern parses")
+});
+
 fn name_goes_on(text: &str, at: usize) -> bool {
-    let mut chars = text[at..].chars();
-    match chars.next() {
-        Some(c) if c.is_alphanumeric() || matches!(c, '_' | '%' | '-') => true,
-        Some('.') => chars
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_')),
-        _ => false,
-    }
+    NAME_GOES_ON.is_match(&text[at..])
 }
 
 fn write_place(text: &str, name: &str, word: &str) -> String {
@@ -1800,6 +1800,14 @@ mod tests {
         measured.max = Some(1.0);
         let text = summary(&measured).join("\n");
         assert!(text.contains("seed 5000000000"), "{text}");
+    }
+
+    #[test]
+    fn a_combining_mark_is_not_a_letter_that_keeps_a_place_name() {
+        assert!(!name_goes_on("x\u{345}", 1), "a mark is not \\p{{L}}");
+        assert!(name_goes_on("x2", 1));
+        assert!(name_goes_on("x.y", 1));
+        assert!(!name_goes_on("x.", 1));
     }
 
     #[test]

@@ -505,6 +505,51 @@ mod tests {
         assert!(report.contains("Work: 2.3 h"), "{report}");
     }
     #[test]
+    fn a_polish_count_written_as_3_0_is_a_whole_number() {
+        let temp = project(r#"{"title":"Glow","polishPasses":3.0}"#);
+        let checked = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())
+            .expect("checked");
+        assert!(
+            checked
+                .errors
+                .iter()
+                .any(|error| error.contains("run.json says 3 polish passes")),
+            "{:?}",
+            checked.errors
+        );
+        assert!(
+            checked
+                .errors
+                .iter()
+                .all(|error| !error.contains("must be a whole number")),
+            "{:?}",
+            checked.errors
+        );
+
+        let temp = project(r#"{"title":"Glow","mode":"mockup","polishPasses":3.0}"#);
+        let checked = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())
+            .expect("checked");
+        assert!(
+            checked.errors.iter().any(|error| error
+                .contains("this run has polish passes (polishPasses 3)")),
+            "{:?}",
+            checked.errors
+        );
+    }
+
+    #[test]
+    fn the_report_shows_a_polish_count_written_as_3_0() {
+        let temp = project(r#"{"title":"Glow","polishPasses":3.0}"#);
+        let report = report::build_report(
+            temp.path(),
+            &temp.path().join("global"),
+            &json!({ "title": "Glow", "polishPasses": 3.0 }),
+        );
+        assert!(report.contains("Polish passes: 3"), "{report}");
+        assert!(!report.contains("Polish passes: 0"), "{report}");
+    }
+
+    #[test]
     fn a_null_watchdog_record_is_not_called_armed() {
         assert_eq!(watchdog_reminder("null"), WATCHDOG_RECORD);
         assert_eq!(watchdog_reminder("{broken"), WATCHDOG_RECORD);

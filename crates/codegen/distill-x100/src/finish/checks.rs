@@ -47,6 +47,20 @@ fn present(value: Option<&Value>) -> bool {
         .is_some_and(|text| !text.trim().is_empty())
 }
 
+/// A whole number the way `Number.isInteger` reads JSON: `3` and `3.0` both count.
+pub(super) fn whole_number(value: &Value) -> Option<i64> {
+    let number = value.as_number()?;
+    if let Some(whole) = number.as_i64() {
+        return Some(whole);
+    }
+    let float = number.as_f64()?;
+    (float.is_finite()
+        && float.fract() == 0.0
+        && float >= i64::MIN as f64
+        && float <= i64::MAX as f64)
+        .then_some(float as i64)
+}
+
 pub(super) fn truthy(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
@@ -353,7 +367,7 @@ const MOCKUP_SET_WITHIN: i64 = 20;
 
 fn check_mockup(root: &Path, run: &Value, passes: &[String]) -> Vec<String> {
     let mut errors = Vec::new();
-    let polish = run.get("polishPasses").and_then(Value::as_i64).unwrap_or(0);
+    let polish = run.get("polishPasses").and_then(whole_number).unwrap_or(0);
     if !passes.is_empty() || polish > 0 {
         errors.push(format!(
             "run.json says mode mockup, but this run has polish passes ({}). A mockup has none. A run that was polished is a normal run: take the flag off with `100x run unset mode`, and a judge looks at it",
@@ -719,7 +733,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Result<Va
         &mut errors,
     );
     errors.extend(readable_facts(&run));
-    let polish_passes = run.get("polishPasses").and_then(Value::as_i64);
+    let polish_passes = run.get("polishPasses").and_then(whole_number);
     need(
         polish_passes.is_some_and(|passes| passes >= 0),
         "polishPasses must be a whole number",

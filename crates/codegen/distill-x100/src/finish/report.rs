@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::checks::whole_number;
 use crate::gallery::look_first::{look_first, look_tone, worst_reason};
 use crate::gallery::page::{file_url, shell_word};
 use crate::gallery::why_not::{Reason, SHORT, SHOWN, reason_text, reasons_for, shown_reasons};
@@ -233,7 +234,10 @@ fn rounds_chat(review: &Value) -> Vec<String> {
 }
 
 fn polish_text(root: &Path, global: &Path, run: &Value) -> String {
-    let done = run.get("polishPasses").and_then(Value::as_i64).unwrap_or(0);
+    let done = run
+        .get("polishPasses")
+        .and_then(whole_number)
+        .unwrap_or(0);
     let wanted = if text(run, "mode") == "mockup" {
         None
     } else {
@@ -245,7 +249,7 @@ fn polish_text(root: &Path, global: &Path, run: &Value) -> String {
         config::reported_usual(root, global, key)
             .ok()
             .flatten()
-            .and_then(|value| value.as_i64())
+            .and_then(|value| whole_number(&value))
     };
     match wanted {
         Some(wanted) if done < wanted => format!("{done} of {wanted}"),

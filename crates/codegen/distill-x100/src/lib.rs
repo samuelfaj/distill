@@ -15,6 +15,7 @@ pub mod cli;
 pub mod config;
 pub mod doctor;
 pub mod embedded;
+pub mod eval;
 pub mod finish;
 pub mod gallery;
 pub mod git;

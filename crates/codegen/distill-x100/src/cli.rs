@@ -15,6 +15,9 @@ pub struct Command {
     pub run: Handler,
     /// Takes the flags of the tool it runs, so `--help` is passed on.
     pub pass_through: bool,
+    /// The help page for the words after the command's name, for a command
+    /// with pages of its own (`100x eval bakeoff score --help`).
+    pub help: Option<fn(&[String]) -> String>,
 }
 
 const fn command(
@@ -29,6 +32,7 @@ const fn command(
         usage,
         run,
         pass_through: false,
+        help: None,
     }
 }
 
@@ -201,13 +205,16 @@ pub const COMMANDS: &[Command] = &[
         usage: crate::text::USAGE,
         run: crate::text::run,
         pass_through: true,
+        help: None,
     },
-    command(
-        "eval",
-        "Routing and bake-off evals for the skills.",
-        EVAL_USAGE,
-        run_eval,
-    ),
+    Command {
+        name: "eval",
+        summary: "Routing and bake-off evals for the skills.",
+        usage: crate::eval::USAGE,
+        run: crate::eval::run,
+        pass_through: false,
+        help: Some(crate::eval::help::eval_help),
+    },
     command(
         "validate",
         "Check the skill files for structure, links and prose rules.",
@@ -266,15 +273,24 @@ fn find(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.name == name)
 }
 
-fn help(ctx: &mut Ctx<'_>, topic: Option<&str>) -> CmdResult {
+fn help(ctx: &mut Ctx<'_>, topic: Option<&str>, words: &[String]) -> CmdResult {
     if let Some(topic) = topic {
         let command = find(topic)
             .ok_or_else(|| Fail::new(format!("unknown command \"{topic}\". Run `100x help`.")))?;
+        let page = match command.help {
+            Some(page) => {
+                let words: Vec<String> = words
+                    .iter()
+                    .filter(|word| !word.starts_with('-'))
+                    .cloned()
+                    .collect();
+                page(&words)
+            }
+            None => command.usage.trim().to_owned(),
+        };
         ctx.say(format!(
             "100x {}\n\n{}\n\n{}",
-            command.name,
-            command.summary,
-            command.usage.trim()
+            command.name, command.summary, page
         ));
         return Ok(0);
     }
@@ -311,10 +327,16 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> i32 {
 
 fn dispatch(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let Some((name, rest)) = argv.split_first() else {
-        return help(ctx, None);
+        return help(ctx, None, &[]);
     };
     match name.as_str() {
-        "help" | "--help" | "-h" => return help(ctx, rest.first().map(String::as_str)),
+        "help" | "--help" | "-h" => {
+            return help(
+                ctx,
+                rest.first().map(String::as_str),
+                rest.get(1..).unwrap_or_default(),
+            );
+        }
         "version" | "--version" | "-v" => {
             ctx.say(format!(
                 "100x {} (built into Distill, upstream commit {})",
@@ -328,7 +350,7 @@ fn dispatch(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let command = find(name)
         .ok_or_else(|| Fail::new(format!("unknown command \"{name}\". Run `100x help`.")))?;
     if !command.pass_through && rest.iter().any(|arg| arg == "--help" || arg == "-h") {
-        return help(ctx, Some(name));
+        return help(ctx, Some(name), rest);
     }
     (command.run)(ctx, rest)
 }
@@ -507,19 +529,6 @@ own `spawn_subagent` tool, so this command only says so.
 fn run_helper(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
     Err(Fail::new(
         "100x helper is for Cursor. In Distill, start the helper with the spawn_subagent tool, passing the delegateTask that `100x review-call --json` or `100x night next --json` prints.",
-    ))
-}
-
-const EVAL_USAGE: &str = "
-100x eval
-
-The upstream bake-off runs only through the Cursor SDK. In Distill, the evaluation runner in
-tools/task_cost_eval of the Distill repository measures the 100x mode.
-";
-
-fn run_eval(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
-    Err(Fail::new(
-        "100x eval runs through the Cursor SDK upstream and is not part of Distill. Measure the 100x mode with tools/task_cost_eval in the Distill repository.",
     ))
 }
 

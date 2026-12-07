@@ -264,6 +264,9 @@ enum Slot {
 
 pub struct Controller {
     children: Mutex<HashMap<String, Slot>>,
+    /// Set by `stop_all`, before it stops what it finds, so a run that is still
+    /// starting cannot spawn a child after the sweep has passed its id.
+    closing: AtomicBool,
 }
 
 /// The run this page started on `port`, if any, while dropping the ones whose process
@@ -328,6 +331,7 @@ impl Controller {
     pub fn new() -> Self {
         Self {
             children: Mutex::new(HashMap::new()),
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -469,6 +473,9 @@ impl Controller {
         let url_text = url.clone().unwrap_or_default();
         {
             let mut children = self.children.lock().expect("children");
+            if self.closing.load(Ordering::SeqCst) {
+                return fail_result(503, "the page is stopping");
+            }
             match children.get_mut(id) {
                 Some(Slot::Starting { url, .. }) => {
                     return json!({ "ok": true, "url": url.clone() });
@@ -508,15 +515,17 @@ impl Controller {
             }
         };
         let spawned_pid = child.id();
-        let replaced = self.children.lock().expect("children").insert(
-            id.to_owned(),
-            Slot::Held(Held {
+        let kept = self.hold(
+            id,
+            Held {
                 child,
                 url: url.clone().unwrap_or_default(),
                 port,
-            }),
+            },
         );
-        end_replaced(replaced);
+        if !kept {
+            return fail_result(503, "the page is stopping");
+        }
         let deadline = std::time::Instant::now() + Duration::from_secs(45);
         while std::time::Instant::now() < deadline {
             let exited = {
@@ -578,6 +587,23 @@ impl Controller {
         result
     }
 
+    /// Remembers a child, or ends it when `stop_all` began while it was spawning.
+    /// Returns whether the child was kept.
+    fn hold(&self, id: &str, held: Held) -> bool {
+        let replaced = self
+            .children
+            .lock()
+            .expect("children")
+            .insert(id.to_owned(), Slot::Held(held));
+        end_replaced(replaced);
+        if !self.closing.load(Ordering::SeqCst) {
+            return true;
+        }
+        let stopping = self.children.lock().expect("children").remove(id);
+        end_replaced(stopping);
+        false
+    }
+
     pub fn stop(&self, id: &str) -> bool {
         let held = {
             let mut children = self.children.lock().expect("children");
@@ -602,13 +628,11 @@ impl Controller {
     }
 
     pub fn stop_all(&self) {
-        let ids: Vec<String> = self
-            .children
-            .lock()
-            .expect("children")
-            .keys()
-            .cloned()
-            .collect();
+        let ids: Vec<String> = {
+            let children = self.children.lock().expect("children");
+            self.closing.store(true, Ordering::SeqCst);
+            children.keys().cloned().collect()
+        };
         for id in ids {
             self.stop(&id);
         }
@@ -1561,6 +1585,60 @@ mod tests {
             controller.children.lock().expect("children").get("run1"),
             Some(Slot::Starting { .. })
         ));
+    }
+
+    #[test]
+    fn a_run_after_the_page_stops_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).expect("project");
+        let row = json!({
+            "id": "run1",
+            "title": "Run one",
+            "verdict": "fine",
+            "finishedAt": "2026-11-15T00:00:00.000Z",
+            "pitch": "A pitch.",
+            "moment": "The moment.",
+            "verdictWhy": "Because.",
+            "path": project,
+            "heroRel": ".100x/shots/x/hero.png",
+            "runCmd": "echo started > marker.txt",
+            "review": { "status": "reviewed" }
+        });
+        fs::write(temp.path().join("runs.jsonl"), format!("{row}\n")).expect("registry");
+        let controller = Controller::new();
+        controller.stop_all();
+        let reply = controller.run(temp.path(), "run1");
+        assert_eq!(reply.get("ok"), Some(&Value::Bool(false)), "{reply}");
+        assert!(controller.children.lock().expect("children").is_empty());
+        assert!(!project.join("marker.txt").exists(), "no command ran");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_spawned_as_the_page_stops_is_ended_instead_of_kept() {
+        let controller = Controller::new();
+        let child = spawn_shell(
+            "sleep 60",
+            ShellOptions {
+                detached: true,
+                ..Default::default()
+            },
+        )
+        .expect("spawn");
+        let pid = child.id();
+        controller.stop_all();
+        let kept = controller.hold(
+            "run1",
+            Held {
+                child,
+                url: String::new(),
+                port: None,
+            },
+        );
+        assert!(!kept);
+        assert!(!process_alive(pid));
+        assert!(controller.children.lock().expect("children").is_empty());
     }
 
     #[test]

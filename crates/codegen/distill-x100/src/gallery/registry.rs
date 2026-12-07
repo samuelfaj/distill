@@ -77,9 +77,11 @@ fn write_row(handle: &mut impl Write, prefix: &str, line: &str) -> std::io::Resu
 /// Every current row, keeping the last row per id; a row with `removed` set drops that id.
 pub fn read_registry(global: &Path) -> Vec<Value> {
     let file = registry_file(global);
-    let Ok(text) = fs::read_to_string(&file) else {
+    // Upstream reads as utf8 and replaces each bad byte, which keeps every other row.
+    let Ok(bytes) = fs::read(&file) else {
         return Vec::new();
     };
+    let text = String::from_utf8_lossy(&bytes);
     let mut rows: Vec<Value> = Vec::new();
     for line in text.split('\n') {
         if line.trim().is_empty() {
@@ -503,6 +505,24 @@ mod tests {
             .collect();
         ids.sort();
         assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_bad_byte_in_one_row_does_not_hide_the_others() {
+        let temp = temp_global();
+        let global = temp.path();
+        upsert(global, &complete("a", json!({}))).expect("a");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(registry_file(global))
+            .expect("open")
+            .write_all(b"{\"id\":\"t\",\"title\":\"\xC3\n")
+            .expect("bad byte");
+        let ids: Vec<String> = read_registry(global)
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap_or("").to_owned())
+            .collect();
+        assert_eq!(ids, ["a"]);
     }
 
     #[test]

@@ -102,7 +102,7 @@ fn ranking(entries: &[Value], label: &str, all: bool, building: usize) -> String
             }
             lines.push(format!(
                 "{rank} {word:<4} {title}. {what}{}",
-                if moment.chars().count() <= 90 {
+                if moment.encode_utf16().count() <= 90 {
                     format!(" Moment: {moment}")
                 } else {
                     String::new()
@@ -525,6 +525,30 @@ pub fn build_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ranked_entries(moment: &str) -> Vec<Value> {
+        (0..=DETAILED)
+            .map(|at| {
+                serde_json::json!({
+                    "title": format!("Run {at}"),
+                    "pitch": "It works.",
+                    "moment": if at == DETAILED { moment.to_owned() } else { "A moment.".to_owned() },
+                    "verdict": "fine",
+                    "finishedAt": "2026-11-15T00:00:00.000Z"
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_moment_of_ninety_utf16_units_is_shown_and_more_is_not() {
+        let ascii = "a".repeat(90);
+        assert!(ranking(&ranked_entries(&ascii), "18h", false, 0).contains("Moment: "));
+        // 46 chars, but 92 UTF-16 units: upstream's `moment.length <= 90` omits it.
+        let emoji = "🙂".repeat(46);
+        assert!(emoji.chars().count() <= 90);
+        assert!(!ranking(&ranked_entries(&emoji), "18h", false, 0).contains("Moment: "));
+    }
 
     #[test]
     fn a_since_window_of_zero_is_rejected_like_upstream() {

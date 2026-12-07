@@ -88,33 +88,39 @@ struct Seen {
 /// the space: punctuation and symbols come first, as `localeCompare` sorts.
 const BEFORE_DIGITS: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
 
-/// One character's place in the collation: its group, its order inside the
-/// group, and whether it is an upper-case letter (lower-case sorts first).
-fn collation_key(name: &str) -> Vec<(u8, u32, u8)> {
-    let mut key = Vec::with_capacity(name.len());
+/// A character's place in the collation: its group and its order inside the
+/// group. Case is kept in a second key, so letters decide before case does.
+fn collation_key(name: &str) -> (Vec<(u8, u32)>, Vec<u8>) {
+    let mut primary = Vec::with_capacity(name.len());
+    let mut case = Vec::with_capacity(name.len());
     for ch in name.chars() {
         if let Some(rank) = BEFORE_DIGITS.find(ch) {
-            key.push((0, rank as u32, 0));
+            primary.push((0, rank as u32));
         } else if ch.is_ascii_digit() {
-            key.push((1, ch as u32, 0));
+            primary.push((1, ch as u32));
         } else if ch.is_alphabetic() {
             for folded in ch.to_lowercase() {
-                key.push((2, folded as u32, u8::from(folded != ch)));
+                primary.push((2, folded as u32));
+                case.push(u8::from(folded != ch));
             }
         } else if ch.is_numeric() {
-            key.push((1, ch as u32, 0));
+            primary.push((1, ch as u32));
         } else {
-            key.push((0, 1_000 + ch as u32, 0));
+            primary.push((0, 1_000 + ch as u32));
         }
     }
-    key
+    (primary, case)
 }
 
 /// `String.localeCompare`, as close as the standard library gets without ICU:
 /// punctuation before digits, digits before letters, letters without case, and
 /// a lower-case letter sorts before the upper-case one it equals.
 fn locale_name_cmp(left: &str, right: &str) -> std::cmp::Ordering {
-    collation_key(left).cmp(&collation_key(right))
+    let (left_primary, left_case) = collation_key(left);
+    let (right_primary, right_case) = collation_key(right);
+    left_primary
+        .cmp(&right_primary)
+        .then_with(|| left_case.cmp(&right_case))
 }
 
 pub fn drift(root: &Path, rows: &[Row]) -> Drift {
@@ -453,5 +459,8 @@ mod tests {
                 "aA.mjs"
             ]
         );
+        let mut names = vec!["verify/ac.mjs", "verify/Ab.mjs"];
+        names.sort_by(|left, right| locale_name_cmp(left, right));
+        assert_eq!(names, vec!["verify/Ab.mjs", "verify/ac.mjs"]);
     }
 }

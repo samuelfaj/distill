@@ -1699,7 +1699,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(0)
         }
         Some("run") => {
-            let list: Vec<usize> = match rest.first() {
+            let list: Vec<usize> = match rest.first().copied().filter(|id| !id.is_empty()) {
                 Some(id) => vec![find_index(&rows, id)?],
                 None => rows
                     .iter()
@@ -1797,7 +1797,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(0)
         }
         Some("history") => {
-            let filter = rest.first().copied();
+            let filter = rest.first().copied().filter(|id| !id.is_empty());
             let history = read_rows(&history_file(&root), HISTORY_COLUMNS)?;
             let list: Vec<&Row> = history
                 .iter()

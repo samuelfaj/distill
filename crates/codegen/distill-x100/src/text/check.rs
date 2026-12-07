@@ -251,6 +251,9 @@ fn diff_negations(before: &[String], after: &[String]) -> (Vec<String>, Vec<Stri
 }
 
 fn token_uses(text: &str, name: &str) -> usize {
+    if name.is_empty() {
+        return 0;
+    }
     let mut count = 0usize;
     let mut at = 0usize;
     while let Some(found) = text[at..].find(name) {
@@ -343,7 +346,7 @@ fn failure_restated(before_raw: &str, after_raw: &str, word: &str) -> bool {
     static LETTERS: OnceLock<Regex> = OnceLock::new();
     if !regex(
         &FAILURE,
-        r"(?i)\b(?:wrong|errors?|fail(?:s|ed|ure|ures)?|problems?|unable|oops|unsuccessful|couldn['’]t|cannot|can['’]t)\b",
+        r"(?i)(?-u:\b)(?:wrong|errors?|fail(?:s|ed|ure|ures)?|problems?|unable|oops|unsuccessful|couldn['’]t|cannot|can['’]t)(?-u:\b)",
     )
     .is_match(before_raw)
     {
@@ -365,7 +368,7 @@ fn failure_restated(before_raw: &str, after_raw: &str, word: &str) -> bool {
         .find_iter(&before_raw.to_lowercase())
         .any(|m| stem(m.as_str()) == target);
     let failure = Regex::new(&format!(
-        r"(?i)\b(?:could\s+not|couldn['’]t|cannot|can\s+not|can['’]t|unable\s+to|fail(?:s|ed)?\s+to|(?:did|do|does)\s+not|didn['’]t)\s+(?:be\s+)?{}\b",
+        r"(?i)(?-u:\b)(?:could\s+not|couldn['’]t|cannot|can\s+not|can['’]t|unable\s+to|fail(?:s|ed)?\s+to|(?:did|do|does)\s+not|didn['’]t)\s+(?:be\s+)?{}(?-u:\b)",
         regex::escape(word)
     ))
     .unwrap();
@@ -545,7 +548,7 @@ fn compare_text(
         .acronyms
         .iter()
         .filter(|acronym| {
-            !Regex::new(&format!(r"(?i)\b{}\b", regex::escape(acronym)))
+            !Regex::new(&format!(r"(?i)(?-u:\b){}(?-u:\b)", regex::escape(acronym)))
                 .unwrap()
                 .is_match(&after.cleaned)
         })
@@ -2098,5 +2101,11 @@ mod tests {
             .map(|issue| issue.code.as_str())
             .collect();
         assert_eq!(codes, vec!["negation-dropped", "modal-changed"]);
+    }
+
+    #[test]
+    fn token_uses_ignores_an_empty_name() {
+        assert_eq!(token_uses("abc def", ""), 0);
+        assert_eq!(token_uses("abc def", "abc"), 1);
     }
 }

@@ -163,7 +163,7 @@ pub fn structured_format(file: Option<&str>, source: &str) -> Option<&'static st
 
 fn xml_root(source: &str) -> &str {
     static ROOT: OnceLock<Regex> = OnceLock::new();
-    let re = ROOT.get_or_init(|| Regex::new(r"<([A-Za-z_][\w.:-]*)").unwrap());
+    let re = ROOT.get_or_init(|| Regex::new(r"<([A-Za-z_][A-Za-z0-9_.:-]*)").unwrap());
     re.captures(source)
         .and_then(|caps| caps.get(1))
         .map_or("", |m| m.as_str())
@@ -240,7 +240,7 @@ fn guess_profile(file: Option<&str>, text: &str) -> &'static str {
     let table_delim =
         TABLE_DELIM.get_or_init(|| Regex::new(r"(?m)^[ \t]*\|?[ \t]*:?-{2,}").unwrap());
     let has_table = table_row.is_match(text) && table_delim.is_match(text);
-    let list_re = LIST_LINE.get_or_init(|| Regex::new(r"^\s*(?:[-*+]|\d+[.)])\s").unwrap());
+    let list_re = LIST_LINE.get_or_init(|| Regex::new(r"^\s*(?:[-*+]|(?-u:\d)+[.)])\s").unwrap());
     let list_lines = lines.iter().filter(|line| list_re.is_match(line)).count();
     if has_code || has_table || (lines.len() >= 4 && list_lines as f64 / lines.len() as f64 > 0.25)
     {
@@ -287,7 +287,7 @@ fn guess_profile(file: Option<&str>, text: &str) -> &'static str {
         return "ui";
     }
     let greeting = GREETING
-        .get_or_init(|| Regex::new(r"(?i)^\s*(?:hi|hello|hey|dear|thanks|thank you)\b").unwrap());
+        .get_or_init(|| Regex::new(r"(?i)^\s*(?:hi|hello|hey|dear|thanks|thank you)(?-u:\b)").unwrap());
     if greeting.is_match(text) && words < 400 {
         return "message";
     }

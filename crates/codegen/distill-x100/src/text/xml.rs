@@ -149,7 +149,7 @@ fn unentity(text: &str) -> String {
     static ENTITY: OnceLock<Regex> = OnceLock::new();
     ENTITY
         .get_or_init(|| {
-            Regex::new(r"&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos));").unwrap()
+            Regex::new(r"&(?:#((?-u:\d){1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos));").unwrap()
         })
         .replace_all(text, |caps: &regex::Captures<'_>| {
             if let Some(named) = caps.get(3) {
@@ -336,7 +336,7 @@ impl Scanner<'_> {
         }
         static REFERENCE: OnceLock<Regex> = OnceLock::new();
         let reference = REFERENCE
-            .get_or_init(|| Regex::new(r"&(?:([A-Za-z_][\w.-]*)|#(x[0-9A-Fa-f]+|\d+));").unwrap());
+            .get_or_init(|| Regex::new(r"&(?:([A-Za-z_][A-Za-z0-9_.-]*)|#(x[0-9A-Fa-f]+|(?-u:\d)+));").unwrap());
         for caps in reference.captures_iter(text) {
             if let Some(numeric) = caps.get(2) {
                 let code = if numeric.as_str().starts_with('x') {
@@ -401,7 +401,7 @@ impl Scanner<'_> {
         static DOCTYPE_ENTITY: OnceLock<Regex> = OnceLock::new();
         let declaration_re = DECLARATION.get_or_init(|| {
             Regex::new(
-                r#"^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]*"|'1\.[0-9]*')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][\w.-]*"|'[A-Za-z][\w.-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>$"#,
+                r#"^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]*"|'1\.[0-9]*')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][A-Za-z0-9_.-]*"|'[A-Za-z][A-Za-z0-9_.-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>$"#,
             )
             .unwrap()
         });
@@ -817,13 +817,13 @@ pub(crate) fn is_android_resources(source: &str, file: Option<&str>) -> bool {
     static PATH: OnceLock<Regex> = OnceLock::new();
     static HINT: OnceLock<Regex> = OnceLock::new();
     let path =
-        PATH.get_or_init(|| Regex::new(r"(?:^|[\\/])values(?:-[\w+-]+)?[\\/][^\\/]+$").unwrap());
+        PATH.get_or_init(|| Regex::new(r"(?:^|[\\/])values(?:-[A-Za-z0-9_+-]+)?[\\/][^\\/]+$").unwrap());
     if file.is_some_and(|file| path.is_match(file)) {
         return true;
     }
     HINT.get_or_init(|| {
         Regex::new(
-            r#"xmlns:(?:xliff|tools)=|<plurals\b|<string-array\b|\btranslatable="|@string/|\\'"#,
+            r#"xmlns:(?:xliff|tools)=|<plurals(?-u:\b)|<string-array(?-u:\b)|(?-u:\b)translatable="|@string/|\\'"#,
         )
         .unwrap()
     })

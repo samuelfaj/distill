@@ -131,7 +131,7 @@ pub(crate) fn voice_sheet(source: &str, file: Option<&str>) -> Sheet {
     for sentence in &sentences {
         add_voice(&mut voice, &sentence.text);
     }
-    let you = insensitive(&YOU, r"\byou(?:r|rs|rself)?\b");
+    let you = insensitive(&YOU, r"(?-u:\b)you(?:r|rs|rself)?(?-u:\b)");
     let with_first_person = sentences
         .iter()
         .filter(|sentence| voice_of(&sentence.text).first_person > 0)
@@ -140,7 +140,7 @@ pub(crate) fn voice_sheet(source: &str, file: Option<&str>) -> Sheet {
         .iter()
         .filter(|sentence| you.is_match(&sentence.text))
         .count();
-    let code_mark = regex(&CODE_MARK, r"\bCODE\b");
+    let code_mark = regex(&CODE_MARK, r"(?-u:\b)CODE(?-u:\b)");
     let prose: Vec<String> = sentences
         .iter()
         .map(|sentence| code_mark.replace_all(&sentence.text, " ").into_owned())

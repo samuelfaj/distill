@@ -75,7 +75,7 @@ pub fn append_row(file: &Path, row: &DecisionRow, now: DateTime<Utc>) -> Result<
             result.to_owned()
         },
     );
-    Ok(tsv::append(file, &COLUMNS, &cells)?)
+    tsv::append(file, &COLUMNS, &cells)
 }
 
 /// The rows of `file` after the header, each with every column.

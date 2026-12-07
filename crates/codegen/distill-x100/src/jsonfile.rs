@@ -11,9 +11,9 @@ use crate::Fail;
 
 /// Writes `value` pretty-printed with a trailing newline, through a temporary
 /// file and a rename, so a crash cannot leave half a file.
-pub fn write(path: &Path, value: &Value) -> std::io::Result<()> {
+pub fn write(path: &Path, value: &Value) -> Result<(), Fail> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(|error| Fail::at(path, error))?;
     }
     let temp = path.with_file_name(format!(
         "{}.{}.tmp",
@@ -28,7 +28,7 @@ pub fn write(path: &Path, value: &Value) -> std::io::Result<()> {
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    result
+    result.map_err(|error| Fail::at(path, error))
 }
 
 /// The upstream `badJson` message: which file, why, and the one way out.
@@ -71,6 +71,19 @@ pub fn read_object(path: &Path, afterwards: &str) -> Result<Option<Map<String, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_permission_error_names_the_file() {
+        let error = Fail::at(
+            Path::new("/tmp/run.json"),
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
+        assert!(
+            error.message.starts_with("cannot write /tmp/run.json."),
+            "{}",
+            error.message
+        );
+    }
 
     #[test]
     fn writes_whole_and_reads_back() {

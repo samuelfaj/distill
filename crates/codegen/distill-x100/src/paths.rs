@@ -7,9 +7,21 @@ use std::path::{Path, PathBuf};
 pub const PROJECT_DIR: &str = ".100x";
 
 /// The global folder: `$X100_HOME` when set, else `<distill home>/x100`.
+///
+/// A relative `$X100_HOME` is made absolute here: the harness puts its `bin`
+/// folder on PATH, and a relative entry would follow a later `cd` and let a
+/// project folder shadow `100x` and other commands.
 pub fn global_dir() -> PathBuf {
-    match std::env::var_os("X100_HOME").filter(|value| !value.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
+    global_from(std::env::var_os("X100_HOME"))
+}
+
+/// The folder a `$X100_HOME` value names, made absolute, or the default when absent.
+fn global_from(value: Option<std::ffi::OsString>) -> PathBuf {
+    match value.filter(|value| !value.is_empty()) {
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            std::path::absolute(&dir).unwrap_or(dir)
+        }
         None => distill_dirs::distill_home().join("x100"),
     }
 }
@@ -56,6 +68,13 @@ pub fn relative(root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relative_home_becomes_absolute() {
+        let folder = global_from(Some("rel/x100".into()));
+        assert!(folder.is_absolute(), "{}", folder.display());
+        assert!(folder.ends_with("rel/x100"), "{}", folder.display());
+    }
 
     #[test]
     fn finds_the_nearest_project_and_skips_the_global_folder() {

@@ -136,10 +136,27 @@ pub fn extract(global: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
     for (name, bytes) in self::agents() {
         let target = agents.join(name);
         if fs::read(&target).ok().as_deref() != Some(bytes) {
-            fs::write(&target, bytes)?;
+            write_atomic(&target, bytes)?;
         }
     }
     Ok((skills, agents))
+}
+
+/// Writes a file through a temporary file in the same folder and renames it in,
+/// so a concurrent reader sees the old file or the new one, never a partial one.
+fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temp = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    if let Err(error) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    fs::rename(&temp, target).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }
 
 /// Extracts every skill to `<global>/skills/<name>/` and returns that folder.
@@ -209,8 +226,9 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
     // the next start would refuse as a folder 100x did not write.
     remove_path(&old);
     let had_dest = dest.exists();
-    if had_dest {
-        fs::rename(&dest, &old)?;
+    if had_dest && !move_dest_aside(&dest, &old, &hash)? {
+        // Another process put the same content in place while this one staged it.
+        return Ok(dest);
     }
     let renamed = if injected_replace_failure() {
         Err(std::io::Error::other("injected replace failure"))
@@ -243,6 +261,48 @@ pub fn extract_skills(global: &Path) -> std::io::Result<PathBuf> {
 /// Whether the folder carries the marker of exactly this embedded content.
 fn marker_is(dest: &Path, hash: &str) -> bool {
     fs::read_to_string(dest.join(VERSION_FILE)).is_ok_and(|text| text.trim() == hash)
+}
+
+/// Renames the stale skills folder aside. Returns `Ok(false)` when another
+/// process moved it away and put this content in place first, which is success.
+fn move_dest_aside(dest: &Path, old: &Path, hash: &str) -> std::io::Result<bool> {
+    race_step(dest, hash);
+    match fs::rename(dest, old) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Another process moved the folder between `exists` and the rename.
+            race_step(dest, hash);
+            if marker_is(dest, hash) {
+                return Ok(false);
+            }
+            match fs::rename(dest, old) {
+                Ok(()) => Ok(true),
+                Err(_) if marker_is(dest, hash) => Ok(false),
+                Err(_) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Test-only: plays the other process that replaces the skills folder between
+/// the existence check and the rename.
+fn race_step(dest: &Path, hash: &str) {
+    #[cfg(test)]
+    RACE.with(|state| match state.get() {
+        1 => {
+            remove_path(dest);
+            state.set(2);
+        }
+        2 => {
+            let _ = fs::create_dir_all(dest);
+            let _ = fs::write(dest.join(VERSION_FILE), format!("{hash}\n"));
+            state.set(0);
+        }
+        _ => {}
+    });
+    #[cfg(not(test))]
+    let _ = (dest, hash);
 }
 
 /// A `skills` folder this tool did not write. Its message names the folder,
@@ -309,6 +369,7 @@ impl Drop for Staging {
 thread_local! {
     static FAIL_AFTER_WRITES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static FAIL_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RACE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// Test-only: fails the extraction once `written` files are on disk.
@@ -408,6 +469,48 @@ mod tests {
                 .trim(),
             content_hash()
         );
+    }
+
+    #[test]
+    fn another_process_finishing_first_is_not_a_failed_replace() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dest = temp.path().join("skills");
+        let old = temp.path().join("skills.old");
+        fs::create_dir_all(dest.join("old")).expect("old");
+        fs::write(dest.join(VERSION_FILE), "stale\n").expect("marker");
+        let hash = content_hash();
+        RACE.with(|state| state.set(1));
+        let moved = move_dest_aside(&dest, &old, &hash).expect("no error");
+        assert!(!moved, "another process finished the replace");
+        assert_eq!(
+            fs::read_to_string(dest.join(VERSION_FILE))
+                .expect("marker")
+                .trim(),
+            hash
+        );
+        assert!(!old.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_write_replaces_the_file_not_what_a_symlink_points_to() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let agents = temp.path().join("agents");
+        fs::create_dir_all(&agents).expect("agents");
+        let outside = temp.path().join("outside.md");
+        fs::write(&outside, "outside\n").expect("outside");
+        let target = agents.join("x100-judge.md");
+        symlink(&outside, &target).expect("symlink");
+        extract(temp.path()).expect("extract");
+        assert!(
+            !fs::symlink_metadata(&target)
+                .expect("meta")
+                .file_type()
+                .is_symlink(),
+            "the agent file is replaced, not written through"
+        );
+        assert_eq!(fs::read_to_string(&outside).expect("read"), "outside\n");
     }
 
     #[test]

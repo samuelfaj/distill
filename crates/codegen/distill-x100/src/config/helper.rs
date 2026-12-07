@@ -400,7 +400,7 @@ fn outside_lock(target: &Value, only: &str) -> Result<Option<String>, Fail> {
         None => list.is_empty(),
     };
     let provider_ok = is_cursor_provider(target.get("providerInstanceId"));
-    if text(model).as_deref() == Some(lock_id.as_str())
+    if text(&Value::String(lock_id.clone())) == text(model)
         && exactly(&asked.efforts, &lock.effort)
         && exactly(&asked.windows, &lock.window)
         && provider_ok

@@ -936,6 +936,44 @@ fn config_target_gives_a_judge_or_child_only_what_a_helper_may_use() {
 }
 
 #[test]
+fn a_lock_id_is_cleaned_the_way_the_target_model_is() {
+    let sandbox = Box::new();
+    let run = |args: &[&str]| sandbox.run(args);
+    assert_eq!(
+        run(&[
+            "config",
+            "set",
+            "helper.only",
+            "GPT-5 effort=high context=300k",
+            "--global"
+        ])
+        .0,
+        0
+    );
+    assert_eq!(
+        run(&[
+            "config",
+            "role",
+            "review",
+            "--provider",
+            "cursor",
+            "--model",
+            "gpt-5",
+            "--option",
+            "reasoning_effort=high",
+            "--option",
+            "contextWindow=300k",
+            "--global",
+        ])
+        .0,
+        0
+    );
+    let (_, out, err) = run(&["config", "target", "review"]);
+    assert!(!err.contains("not a target"), "{err}");
+    assert_eq!(json(&out)["model"], "gpt-5");
+}
+
+#[test]
 fn preset_lite_moves_three_settings_and_standard_puts_them_back() {
     let sandbox = Box::new();
     let run = |args: &[&str]| sandbox.run(args);

@@ -4,7 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, SecondsFormat, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeZone, Timelike, Utc,
+};
 use serde_json::{Map, Value, json};
 
 use crate::{CmdResult, Ctx, Fail, paths, project};
@@ -76,6 +78,50 @@ fn local_at(date: chrono::NaiveDate, hours: u32, minutes: u32) -> Option<DateTim
 }
 
 /// A deadline from words an owner would type. 17:30, 5pm, 5:30pm, +90m, +2h, +1h30m, for 10 hours, until 6am, by 5pm, or an ISO date and time.
+/// The ISO forms `Date.parse` reads: a date and a time with seconds and a
+/// fraction optional, and `Z`, `+HH:MM` or `+HHMM` optional.
+fn parse_iso(raw: &str) -> Option<DateTime<Utc>> {
+    let iso = regex::Regex::new(
+        r"^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[Tt ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]+))?)?([Zz]|[+-][0-9]{2}:?[0-9]{2})?)?$",
+    )
+    .expect("valid iso");
+    let hit = iso.captures(raw)?;
+    let number = |index: usize| {
+        hit.get(index)
+            .and_then(|part| part.as_str().parse::<u32>().ok())
+    };
+    let date = NaiveDate::from_ymd_opt(number(1)? as i32, number(2)?, number(3)?)?;
+    let hours = number(4)?;
+    let minutes = number(5)?;
+    let seconds = number(6).unwrap_or(0);
+    let digits = hit.get(7).map_or("", |part| part.as_str());
+    let taken = digits.len().min(9);
+    let mut nanos = 0_u32;
+    for byte in digits.bytes().take(taken) {
+        nanos = nanos * 10 + u32::from(byte - b'0');
+    }
+    nanos *= 10_u32.pow((9 - taken) as u32);
+    let naive = NaiveDateTime::new(
+        date,
+        NaiveTime::from_hms_nano_opt(hours, minutes, seconds, nanos)?,
+    );
+    match hit.get(8).map(|zone| zone.as_str()) {
+        None => resolve_local(&Local, naive).map(|at| at.with_timezone(&Utc)),
+        Some("Z" | "z") => Some(Utc.from_utc_datetime(&naive)),
+        Some(offset) => {
+            let sign = if offset.starts_with('-') { -1 } else { 1 };
+            let body = &offset[1..];
+            let (hours, minutes) = body.split_once(':').unwrap_or_else(|| body.split_at(2));
+            let zone = chrono::FixedOffset::east_opt(
+                sign * (hours.parse::<i32>().ok()? * 3600 + minutes.parse::<i32>().ok()? * 60),
+            )?;
+            zone.from_local_datetime(&naive)
+                .single()
+                .map(|at| at.with_timezone(&Utc))
+        }
+    }
+}
+
 pub fn parse_deadline(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, Fail> {
     let lowered = text.trim().to_lowercase();
     let mut input = lowered.as_str();
@@ -173,19 +219,11 @@ pub fn parse_deadline(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, F
     if input.chars().count() > 10 {
         let raw = text.trim();
         if let Ok(at) = DateTime::parse_from_rfc3339(raw) {
-            return Ok(at.with_timezone(&Utc));
+            return DateTime::from_timestamp_millis(at.timestamp_millis())
+                .ok_or_else(|| too_far(text));
         }
-        for format in [
-            "%Y-%m-%d %H:%M:%S",
-            "%Y-%m-%dT%H:%M:%S",
-            "%Y-%m-%d %H:%M",
-            "%Y-%m-%dT%H:%M",
-        ] {
-            if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw, format)
-                && let Some(at) = resolve_local(&Local, naive)
-            {
-                return Ok(at.with_timezone(&Utc));
-            }
+        if let Some(at) = parse_iso(raw) {
+            return Ok(at);
         }
     }
     Err(Fail::new(format!(
@@ -224,8 +262,11 @@ fn read_record(root: &Path) -> ReadRecord {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ReadRecord::Missing,
         Err(error) => return ReadRecord::Unreadable(damaged(root, &error.to_string())),
     };
-    let Ok(Value::Object(record)) = serde_json::from_str::<Value>(&text) else {
+    let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
         return ReadRecord::Unreadable(damaged(root, "it is not valid JSON"));
+    };
+    let Value::Object(record) = parsed else {
+        return ReadRecord::Unreadable(damaged(root, "it has no start or deadline"));
     };
     let date = |key: &str| {
         record
@@ -420,7 +461,7 @@ pub fn fill_gate(root: &Path, now: DateTime<Utc>) -> FillGate {
         };
     }
     let fill = status.get("fill").is_some_and(is_truthy);
-    let stopped = !status.get("stopped").unwrap_or(&Value::Null).is_null();
+    let stopped = status.get("stopped").is_some_and(is_truthy);
     let work_left = status
         .get("workLeftMinutes")
         .and_then(Value::as_i64)
@@ -487,7 +528,7 @@ pub fn describe(status: &Value) -> String {
     if !status.get("fill").is_some_and(is_truthy) {
         return base;
     }
-    if let Some(stopped) = status.get("stopped").filter(|value| !value.is_null()) {
+    if let Some(stopped) = status.get("stopped").filter(|value| is_truthy(value)) {
         return format!(
             "{base} Fill clock stopped early: {}",
             stopped.get("reason").and_then(Value::as_str).unwrap_or("")
@@ -742,6 +783,24 @@ mod tests {
     }
 
     #[test]
+    fn a_false_stopped_does_not_open_the_gate_or_read_as_stopped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        project(root);
+        set_clock(root, "+10h", at(8, 0), true).expect("set");
+        let text = std::fs::read_to_string(clock_file(root)).expect("clock");
+        let mut record: Value = serde_json::from_str(&text).expect("record");
+        record["stopped"] = json!(false);
+        std::fs::write(clock_file(root), record.to_string()).expect("write");
+        assert!(!fill_gate(root, at(12, 0)).ok);
+        assert!(
+            !describe(&clock_status(root, at(12, 0))).contains("stopped early"),
+            "{}",
+            describe(&clock_status(root, at(12, 0)))
+        );
+    }
+
+    #[test]
     fn stopping_early_needs_a_fill_clock_and_a_reason_and_the_status_keeps_it() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
@@ -769,18 +828,28 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
         project(root);
-        for damage in [
-            "{corrupt",
-            "",
-            "{}",
-            r#"{"setAt":"x","deadline":"y"}"#,
-            "[]",
+        for (damage, why) in [
+            ("{corrupt", "it is not valid JSON"),
+            ("", "it is not valid JSON"),
+            ("{}", "it has no start or deadline"),
+            (
+                r#"{"setAt":"x","deadline":"y"}"#,
+                "it has no start or deadline",
+            ),
+            ("[]", "it has no start or deadline"),
+            ("null", "it has no start or deadline"),
+            ("5", "it has no start or deadline"),
         ] {
             std::fs::write(clock_file(root), damage).expect("damage");
             let status = clock_status(root, at(9, 0));
             assert_eq!(status["state"], json!("unreadable"), "{damage}");
             assert!(
                 describe(&status).contains("The clock file .100x/clock.json cannot be read"),
+                "{damage}: {}",
+                describe(&status)
+            );
+            assert!(
+                describe(&status).contains(why),
                 "{damage}: {}",
                 describe(&status)
             );
@@ -970,6 +1039,60 @@ mod tests {
         assert_eq!(
             parse_deadline("2026-12-08 09:00", now).expect("ISO without seconds and a space"),
             deadline
+        );
+    }
+
+    #[test]
+    fn an_iso_deadline_takes_the_forms_date_parse_accepts() {
+        let now = at(13, 0);
+        let utc = |hours: u32, minutes: u32, millis: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 8)
+                .and_then(|date| date.and_hms_milli_opt(hours, minutes, 0, millis))
+                .expect("time")
+                .and_utc()
+        };
+        assert_eq!(
+            parse_deadline("2026-12-08T09:00Z", now).expect("zone"),
+            utc(9, 0, 0)
+        );
+        assert_eq!(
+            parse_deadline("2026-12-08T09:00z", now).expect("lower zone"),
+            utc(9, 0, 0)
+        );
+        assert_eq!(
+            parse_deadline("2026-12-08T09:00:00Z", now).expect("seconds"),
+            utc(9, 0, 0)
+        );
+        assert_eq!(
+            parse_deadline("2026-12-08T09:00+02:00", now).expect("offset"),
+            utc(7, 0, 0)
+        );
+        assert_eq!(
+            parse_deadline("2026-12-08T09:00:00+0200", now).expect("offset no colon"),
+            utc(7, 0, 0)
+        );
+        assert_eq!(
+            parse_deadline("2026-12-08T09:00-03:00", now).expect("west offset"),
+            utc(12, 0, 0)
+        );
+        assert_eq!(
+            parse_deadline("2026-12-08T09:00:00.500+02:00", now).expect("fraction and offset"),
+            utc(7, 0, 500)
+        );
+        assert_eq!(
+            parse_deadline("2026-12-08T09:00:00.123456Z", now).expect("long fraction"),
+            utc(9, 0, 123)
+        );
+        let local = parse_deadline("2026-12-08T09:00:00.5", now).expect("fraction local");
+        assert_eq!(
+            local.with_timezone(&Local).naive_local(),
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 8)
+                .and_then(|date| date.and_hms_milli_opt(9, 0, 0, 500))
+                .expect("local time")
+        );
+        assert!(
+            parse_deadline("2026-12-08", now).is_err(),
+            "upstream only reads a date with more than ten characters"
         );
     }
 

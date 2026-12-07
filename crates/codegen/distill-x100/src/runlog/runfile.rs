@@ -161,6 +161,30 @@ fn js_string(value: &Value) -> String {
     }
 }
 
+/// A JSON number is a JavaScript number: a whole `3.0` is stored as `3`.
+fn js_numbers(value: Value) -> Value {
+    match value {
+        Value::Number(number) => match number.as_f64() {
+            Some(float)
+                if number.is_f64()
+                    && float.fract() == 0.0
+                    && float >= i64::MIN as f64
+                    && float <= i64::MAX as f64 =>
+            {
+                Value::from(float as i64)
+            }
+            _ => Value::Number(number),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(js_numbers).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (key, js_numbers(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// A value is JSON when it parses as JSON. A key that holds text keeps its text as typed.
 pub fn parse_value(dotted: &str, text: &str, push: bool) -> Value {
     let Ok(parsed) = serde_json::from_str::<Value>(text) else {
@@ -181,7 +205,7 @@ pub fn parse_value(dotted: &str, text: &str, push: bool) -> Value {
     if has(&TEXT_KEYS, current_key(first)) && !parsed.is_string() {
         return Value::String(text.to_owned());
     }
-    parsed
+    js_numbers(parsed)
 }
 
 fn keys_of(dotted: &str) -> Result<Vec<String>, Fail> {
@@ -213,6 +237,19 @@ fn is_index(key: &str) -> bool {
     !key.is_empty() && key.chars().all(|c| c.is_ascii_digit())
 }
 
+/// A list index as JavaScript reads one: `0`, or ASCII digits with no leading
+/// zero. `01` and `+1` are ordinary keys, which an array does not serialize.
+fn list_index(key: &str) -> Option<usize> {
+    let bytes = key.as_bytes();
+    if bytes.is_empty()
+        || !bytes.iter().all(u8::is_ascii_digit)
+        || (bytes.len() > 1 && bytes[0] == b'0')
+    {
+        return None;
+    }
+    key.parse::<usize>().ok()
+}
+
 /// The farthest index a list may reach. Upstream would build an array this long,
 /// so a typo turns into a memory spike there; here it is refused.
 const MAX_LIST_INDEX: usize = 1000;
@@ -238,22 +275,24 @@ fn fresh_node(next_key: &str) -> PathNode<'static> {
     }
 }
 
-/// Whether the write shows in run.json. Upstream attaches a non-index key to the
-/// array itself, which JSON does not serialize, so the run stays unchanged.
-fn path_visible(run: &Value, keys: &[String], dotted: &str) -> Result<bool, Fail> {
+/// Whether the write shows in run.json: `None` when it does, the key where it
+/// stops showing otherwise. Upstream attaches a non-index key to the array
+/// itself, which JSON does not serialize, but it still creates the containers
+/// on the way there.
+fn path_visible(run: &Value, keys: &[String], dotted: &str) -> Result<Option<usize>, Fail> {
     let mut node = PathNode::Known(run);
     for (position, key) in keys.iter().enumerate() {
         let last = position + 1 == keys.len();
         match node {
             PathNode::Known(Value::Array(items)) => {
-                let Ok(index) = key.parse::<usize>() else {
-                    return Ok(false);
+                let Some(index) = list_index(key) else {
+                    return Ok(Some(position));
                 };
                 if index > MAX_LIST_INDEX {
                     return Err(list_too_far(index, dotted));
                 }
                 if last {
-                    return Ok(true);
+                    return Ok(None);
                 }
                 node = match items.get(index) {
                     Some(child) if child.is_object() || child.is_array() => PathNode::Known(child),
@@ -261,20 +300,20 @@ fn path_visible(run: &Value, keys: &[String], dotted: &str) -> Result<bool, Fail
                 };
             }
             PathNode::FreshArray => {
-                let Ok(index) = key.parse::<usize>() else {
-                    return Ok(false);
+                let Some(index) = list_index(key) else {
+                    return Ok(Some(position));
                 };
                 if index > MAX_LIST_INDEX {
                     return Err(list_too_far(index, dotted));
                 }
                 if last {
-                    return Ok(true);
+                    return Ok(None);
                 }
                 node = fresh_node(&keys[position + 1]);
             }
             PathNode::Known(Value::Object(map)) => {
                 if last {
-                    return Ok(true);
+                    return Ok(None);
                 }
                 node = match map.get(key) {
                     Some(child) if child.is_object() || child.is_array() => PathNode::Known(child),
@@ -283,14 +322,23 @@ fn path_visible(run: &Value, keys: &[String], dotted: &str) -> Result<bool, Fail
             }
             PathNode::FreshObject => {
                 if last {
-                    return Ok(true);
+                    return Ok(None);
                 }
                 node = fresh_node(&keys[position + 1]);
             }
-            PathNode::Known(_) => return Ok(true),
+            PathNode::Known(_) => return Ok(None),
         }
     }
-    Ok(true)
+    Ok(None)
+}
+
+/// Creates the containers up to the key where a write stops showing, as
+/// upstream does while it walks the key.
+fn create_ancestors(run: &mut Value, keys: &[String]) {
+    let mut node = run;
+    for pair in keys.windows(2) {
+        node = container(node, &pair[0], &pair[1]);
+    }
 }
 
 fn check(keys: &[String], value: &Value) -> Result<(), Fail> {
@@ -360,7 +408,7 @@ fn container<'a>(parent: &'a mut Value, key: &str, next_key: &str) -> &'a mut Va
         return entry;
     }
     if parent.is_array() {
-        let Ok(index) = key.parse::<usize>() else {
+        let Some(index) = list_index(key) else {
             return parent;
         };
         let Value::Array(items) = parent else {
@@ -385,7 +433,7 @@ fn container<'a>(parent: &'a mut Value, key: &str, next_key: &str) -> &'a mut Va
 fn child<'a>(parent: &'a mut Value, key: &str) -> Option<&'a mut Value> {
     match parent {
         Value::Object(map) => map.get_mut(key),
-        Value::Array(items) => key.parse::<usize>().ok().and_then(|at| items.get_mut(at)),
+        Value::Array(items) => list_index(key).and_then(|at| items.get_mut(at)),
         _ => None,
     }
 }
@@ -396,7 +444,7 @@ fn set_child(parent: &mut Value, key: &str, value: Value) {
             map.insert(key.to_owned(), value);
         }
         Value::Array(items) => {
-            if let Ok(index) = key.parse::<usize>() {
+            if let Some(index) = list_index(key) {
                 while items.len() < index {
                     items.push(Value::Null);
                 }
@@ -416,7 +464,8 @@ fn set_child(parent: &mut Value, key: &str, value: Value) {
 
 pub fn set_path(run: &mut Value, dotted: &str, value: Value) -> Result<(), Fail> {
     let keys = keys_of(dotted)?;
-    if !path_visible(run, &keys, dotted)? {
+    if let Some(hidden) = path_visible(run, &keys, dotted)? {
+        create_ancestors(run, &keys[..=hidden]);
         return Ok(());
     }
     let checked = if keys.len() == 1 && keys[0] == "verdict" {
@@ -438,7 +487,8 @@ pub fn set_path(run: &mut Value, dotted: &str, value: Value) -> Result<(), Fail>
 
 pub fn push_path(run: &mut Value, dotted: &str, value: Value) -> Result<(), Fail> {
     let keys = keys_of(dotted)?;
-    if !path_visible(run, &keys, dotted)? {
+    if let Some(hidden) = path_visible(run, &keys, dotted)? {
+        create_ancestors(run, &keys[..=hidden]);
         return Ok(());
     }
     let mut node = run;
@@ -487,8 +537,8 @@ pub fn unset_path(run: &mut Value, dotted: &str) -> Result<bool, Fail> {
     let last = keys.last().expect("keys is not empty");
     match node {
         Value::Object(map) => Ok(map.shift_remove(last).is_some()),
-        Value::Array(items) => match last.parse::<usize>() {
-            Ok(index) if index < items.len() => {
+        Value::Array(items) => match list_index(last) {
+            Some(index) if index < items.len() => {
                 items.remove(index);
                 Ok(true)
             }
@@ -646,6 +696,21 @@ mod tests {
             run.get("pitch").and_then(Value::as_str),
             Some("An idle game about a lighthouse.")
         );
+    }
+
+    #[test]
+    fn a_whole_number_written_with_a_decimal_point_is_stored_as_an_integer() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "polishPasses", "3.0"]).0,
+            0
+        );
+        let run = read_run_file(&project);
+        assert_eq!(run.get("polishPasses").and_then(Value::as_u64), Some(3));
+        let text = std::fs::read_to_string(project.join(".100x/run.json")).expect("run.json text");
+        assert!(text.contains("\"polishPasses\": 3"), "{text}");
     }
 
     #[test]
@@ -1004,6 +1069,51 @@ mod tests {
                 &["run", "push", "features.cutHint.z", "w"]
             )
             .0,
+            0
+        );
+        assert_eq!(read_run_file(&project), before);
+    }
+
+    #[test]
+    fn only_a_canonical_whole_number_is_a_list_index() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "ship.+1", "q"]).0,
+            0
+        );
+        assert_eq!(
+            read_run_file(&project).get("ship"),
+            Some(&json!({ "+1": "q" })),
+            "a signed key names an object key"
+        );
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "review.x.01.y", "z"]).0,
+            0
+        );
+        assert_eq!(
+            read_run_file(&project).get("review"),
+            Some(&json!({ "x": [] })),
+            "a padded index makes the array but not the item"
+        );
+        for step in ["Tap once", "Rotate the phone"] {
+            assert_eq!(
+                run_in(&project, &global, &["run", "push", "tryFirst", step]).0,
+                0
+            );
+        }
+        let before = read_run_file(&project);
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "tryFirst.01", "x"]).0,
+            0
+        );
+        assert_eq!(read_run_file(&project), before);
+        let (_, out, _) = run_in(&project, &global, &["run", "unset", "tryFirst.01"]);
+        assert!(out.contains("was not set"), "{out}");
+        assert_eq!(read_run_file(&project), before);
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "tryFirst.+1", "x"]).0,
             0
         );
         assert_eq!(read_run_file(&project), before);

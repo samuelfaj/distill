@@ -29,10 +29,10 @@ pub struct Finding {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -502,3 +502,27 @@ pub const SETTLE_ANIMATIONS: &str = r###"function settleAnimations(cap) {
     poll();
   });
 }"###;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rect_is_written_as_whole_numbers_like_upstream() {
+        let finding: Finding = serde_json::from_value(serde_json::json!({
+            "check": "overflowX",
+            "severity": "broken",
+            "sel": "html",
+            "text": "",
+            "detail": "",
+            "rect": {"x": 2, "y": 390, "w": 10, "h": 20}
+        }))
+        .expect("finding");
+        let value = serde_json::to_value(finding).expect("json");
+        assert_eq!(
+            value["rect"],
+            serde_json::json!({"x": 2, "y": 390, "w": 10, "h": 20})
+        );
+        assert!(!value["rect"].to_string().contains(".0"));
+    }
+}

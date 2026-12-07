@@ -130,7 +130,6 @@ pub fn agents() -> Vec<(&'static str, &'static [u8])> {
 /// Extracts the skills and the agents. Returns the skills folder and the
 /// agents folder, which skill and agent discovery scan.
 pub fn extract(global: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
-    let skills = extract_skills(global)?;
     let agents = global.join("agents");
     fs::create_dir_all(&agents)?;
     for (name, bytes) in self::agents() {
@@ -139,6 +138,7 @@ pub fn extract(global: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
             write_atomic(&target, bytes)?;
         }
     }
+    let skills = extract_skills(global)?;
     Ok((skills, agents))
 }
 
@@ -604,6 +604,20 @@ mod tests {
             "the agent file is replaced, not written through"
         );
         assert_eq!(fs::read_to_string(&outside).expect("read"), "outside\n");
+    }
+
+    #[test]
+    fn a_refused_skills_folder_still_leaves_the_agents_extracted() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(temp.path().join("skills/mine")).expect("foreign skills");
+        assert!(
+            extract(temp.path()).is_err(),
+            "the foreign folder is refused"
+        );
+        assert!(
+            temp.path().join("agents/x100-judge.md").is_file(),
+            "agents are written even when the skills folder is refused"
+        );
     }
 
     #[test]

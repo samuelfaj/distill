@@ -740,8 +740,9 @@ fn send(stream: &mut TcpStream, code: u16, body: &[u8], content_type: &str) {
 }
 
 /// Decodes `%XX` on the bytes themselves, so a multi-byte character is never
-/// sliced in the middle and a broken escape is kept as written.
-fn percent_decode(bytes: &[u8]) -> Vec<u8> {
+/// sliced in the middle. A broken escape is `None`, as `decodeURIComponent`
+/// throws on one.
+fn percent_decode(bytes: &[u8]) -> Option<Vec<u8>> {
     fn digit(byte: u8) -> Option<u8> {
         match byte {
             b'0'..=b'9' => Some(byte - b'0'),
@@ -753,10 +754,13 @@ fn percent_decode(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let (Some(high), Some(low)) = (digit(bytes[index + 1]), digit(bytes[index + 2]))
-        {
+        if bytes[index] == b'%' {
+            let (Some(high), Some(low)) = (
+                bytes.get(index + 1).copied().and_then(digit),
+                bytes.get(index + 2).copied().and_then(digit),
+            ) else {
+                return None;
+            };
             out.push(high * 16 + low);
             index += 3;
             continue;
@@ -764,7 +768,7 @@ fn percent_decode(bytes: &[u8]) -> Vec<u8> {
         out.push(bytes[index]);
         index += 1;
     }
-    out
+    Some(out)
 }
 
 /// Node's http server accepts at most 16 KB of request head and times a
@@ -992,8 +996,22 @@ fn handle(
             "text/html; charset=utf-8",
         );
     }
-    let decoded = percent_decode(&pathname.as_bytes()[prefix.len()..]);
-    let route = String::from_utf8_lossy(&decoded).into_owned();
+    let Some(decoded) = percent_decode(&pathname.as_bytes()[prefix.len()..]) else {
+        return send(
+            &mut stream,
+            500,
+            b"URI malformed",
+            "text/plain; charset=utf-8",
+        );
+    };
+    let Ok(route) = String::from_utf8(decoded) else {
+        return send(
+            &mut stream,
+            500,
+            b"URI malformed",
+            "text/plain; charset=utf-8",
+        );
+    };
     if request.method == "GET" && route.is_empty() {
         let everything = all || hours.is_none() || query_all(&request.target);
         let entries = select(global, hours, everything, Utc::now().timestamp_millis());
@@ -1422,11 +1440,11 @@ mod tests {
     }
 
     #[test]
-    fn a_raw_utf8_percent_path_decodes_without_panicking_the_server() {
+    fn a_raw_utf8_percent_path_answers_500_without_panicking_the_server() {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut server = server(temp.path());
         run_files(temp.path());
-        assert_eq!(percent_decode("%aé".as_bytes()), "%aé".as_bytes().to_vec());
+        assert_eq!(percent_decode("%aé".as_bytes()), None);
         let host = format!("127.0.0.1:{}", server.port);
         let decoded = get(
             server.port,
@@ -1443,7 +1461,29 @@ mod tests {
             )
             .as_bytes(),
         );
-        assert_eq!(status(&raw_utf8), 404);
+        assert_eq!(status(&raw_utf8), 500);
+        assert_eq!(body(&raw_utf8), "URI malformed");
+        let plain_utf8 = raw(
+            server.port,
+            format!(
+                "GET /t/{}/héllo HTTP/1.1\r\nHost: {host}\r\n\r\n",
+                server.token
+            )
+            .as_bytes(),
+        );
+        assert_eq!(status(&plain_utf8), 404);
+        for broken in ["%", "%ff"] {
+            let reply = raw(
+                server.port,
+                format!(
+                    "GET /t/{}/{broken} HTTP/1.1\r\nHost: {host}\r\n\r\n",
+                    server.token
+                )
+                .as_bytes(),
+            );
+            assert_eq!(status(&reply), 500, "{broken}");
+            assert_eq!(body(&reply), "URI malformed", "{broken}");
+        }
         let status_reply = get(
             server.port,
             &format!("/t/{}/api/status", server.token),

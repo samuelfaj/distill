@@ -537,12 +537,25 @@ struct Cleanup {
     keep: bool,
 }
 
+/// Upstream `rmSync(base, { recursive: true, force: true, maxRetries: 5,
+/// retryDelay: 100 })`: a copy another process is still writing is retried.
+fn remove_mutation_copy(path: &Path) {
+    for attempt in 0..5 {
+        if fs::remove_dir_all(path).is_ok() {
+            return;
+        }
+        if attempt < 4 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 impl Drop for Cleanup {
     fn drop(&mut self) {
         if !self.keep
             && let Some(path) = &self.path
         {
-            let _ = fs::remove_dir_all(path);
+            remove_mutation_copy(path);
         }
     }
 }
@@ -656,7 +669,7 @@ pub fn measure(
     let _interrupt = crate::signals::on_interrupt({
         let base = base.clone();
         move || {
-            let _ = fs::remove_dir_all(&base);
+            remove_mutation_copy(&base);
         }
     });
     // Upstream's mutate handler exits 130 on SIGINT and SIGTERM.

@@ -157,18 +157,51 @@ fn interrupt_code() -> Option<i32> {
 }
 
 /// Runs every registered cleanup once, newest first, so a command's children
-/// die before the folders they work in are removed. In the binary a cleanup
-/// that is still running in another thread (the lock is held) is skipped
-/// rather than waited on; a test thread has no other thread's cleanups.
+/// die before the folders they work in are removed. The signal thread waits
+/// for a cleanup registration in progress; a panic hook must not, so it uses
+/// `run_all_before_panic`. A test thread has no other thread's cleanups.
+#[cfg(any(unix, test))]
 fn run_all() {
     mark_closing();
     #[cfg(not(test))]
-    let taken = match CLEANUPS.try_lock() {
-        Ok(mut cleanups) => std::mem::take(&mut *cleanups),
-        Err(_) => return,
+    let Some(taken) = take_cleanups(true) else {
+        return;
     };
     #[cfg(test)]
     let taken = CLEANUPS.with(|cleanups| std::mem::take(&mut *cleanups.borrow_mut()));
+    run_cleanups(taken);
+}
+
+/// The panic hook's copy: a cleanup still running in another thread is skipped
+/// rather than waited on, because the process is ending now.
+#[cfg(panic = "abort")]
+fn run_all_before_panic() {
+    mark_closing();
+    #[cfg(not(test))]
+    let Some(taken) = take_cleanups(false) else {
+        return;
+    };
+    #[cfg(test)]
+    let taken = CLEANUPS.with(|cleanups| std::mem::take(&mut *cleanups.borrow_mut()));
+    run_cleanups(taken);
+}
+
+#[cfg(not(test))]
+fn take_cleanups(wait: bool) -> Option<BTreeMap<u64, Cleanup>> {
+    if wait {
+        let mut cleanups = CLEANUPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(std::mem::take(&mut *cleanups))
+    } else {
+        CLEANUPS
+            .try_lock()
+            .ok()
+            .map(|mut cleanups| std::mem::take(&mut *cleanups))
+    }
+}
+
+fn run_cleanups(taken: BTreeMap<u64, Cleanup>) {
     for cleanup in taken.values().rev() {
         cleanup();
     }
@@ -180,7 +213,7 @@ fn install() {
         {
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
-                run_all();
+                run_all_before_panic();
                 previous(info);
             }));
         }

@@ -665,6 +665,11 @@ fn value_string(value: &Value) -> String {
     }
 }
 
+fn fill_text(slot: Option<&Value>) -> String {
+    slot.map(value_string)
+        .unwrap_or_else(|| "undefined".to_owned())
+}
+
 fn number_value(value: &Value) -> f64 {
     value
         .as_f64()
@@ -723,7 +728,7 @@ fn run_step(
                 .as_array()
                 .ok_or_else(|| Fail::new("fill takes a selector and a value"))?;
             let selector = pair.first().map(value_string).unwrap_or_default();
-            let text = pair.get(1).map(value_string).unwrap_or_default();
+            let text = fill_text(pair.get(1));
             page.fill(&selector, &text)?;
         }
         "press" => page.press(&value_string(&value))?,
@@ -1452,6 +1457,12 @@ mod tests {
         assert_eq!(number(3.0).to_string(), "3");
         assert_eq!(number(2.5).to_string(), "2.5");
         assert_eq!(number(1.0), json!(1));
+    }
+
+    #[test]
+    fn a_fill_with_no_value_types_the_word_undefined() {
+        assert_eq!(fill_text(None), "undefined");
+        assert_eq!(fill_text(Some(&json!("hello"))), "hello");
     }
 
     #[test]

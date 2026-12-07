@@ -4,7 +4,7 @@
 mod all;
 mod measure;
 mod plan;
-mod tokenizer;
+pub(crate) mod tokenizer;
 
 use std::path::Path;
 

@@ -1976,10 +1976,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         write(&temp.path().join("src/a.mjs"), "export const a = 1;\n");
         let once = covers_hash(temp.path(), &["src".to_owned()]);
-        let twice = covers_hash(
-            temp.path(),
-            &["src".to_owned(), "src/a.mjs".to_owned()],
-        );
+        let twice = covers_hash(temp.path(), &["src".to_owned(), "src/a.mjs".to_owned()]);
         assert_eq!(twice.hash, once.hash);
     }
 

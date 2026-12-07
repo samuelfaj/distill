@@ -24,6 +24,7 @@ fn regex(cell: &'static OnceLock<Regex>, source: &str) -> &'static Regex {
 pub(crate) fn voice_of(text: &str) -> Voice {
     static CONTRACTION: OnceLock<Regex> = OnceLock::new();
     static FIRST: OnceLock<Regex> = OnceLock::new();
+    static S_CONTRACTION: OnceLock<Regex> = OnceLock::new();
     let contractions = regex(&CONTRACTION, r"\p{L}(?:n['’]t|['’](?:re|ve|ll|d|m))")
         .find_iter(text)
         .filter(|m| {
@@ -33,12 +34,12 @@ pub(crate) fn voice_of(text: &str) -> Voice {
                 .is_none_or(|c| !c.is_alphabetic())
         })
         .count()
-        + RegexBuilder::new(r"\b(?:it|that|there|here|what|who|let|he|she)['’]s\b")
-            .case_insensitive(true)
-            .build()
-            .unwrap()
-            .find_iter(text)
-            .count();
+        + regex(
+            &S_CONTRACTION,
+            r"\b(?:it|that|there|here|what|who|let|he|she)['’]s\b",
+        )
+        .find_iter(text)
+        .count();
     let first_person = regex(
         &FIRST,
         r"\b(?:I|I['’](?:m|ve|ll|d)|[Mm]e|[Mm]y|[Mm]ine|[Mm]yself|[Ww]e|[Ww]e['’](?:re|ve|ll|d)|[Oo]ur|[Oo]urs|[Oo]urselves|[Uu]s)\b",
@@ -213,6 +214,26 @@ pub(crate) fn compare_cut_voice(
                 value(&voices.left, mark.key),
                 mark.advice
             ),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counting_many_contractions_reuses_the_regex() {
+        let start = std::time::Instant::now();
+        let mut total = Voice::default();
+        for _ in 0..5000 {
+            add_voice(&mut total, "It's fine, we don't know.");
+        }
+        assert_eq!(total.contractions, 10000);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "took {:?}",
+            start.elapsed()
         );
     }
 }

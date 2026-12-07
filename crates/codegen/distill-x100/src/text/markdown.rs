@@ -454,6 +454,7 @@ pub fn mask_placeholders(text: &str) -> String {
 
 pub fn string_unit(value: &str, line: usize, key: Option<String>) -> Block {
     let text = clean_inline(&mask_placeholders(value)).trim().to_owned();
+    let has_code = text.contains("CODE");
     let sentences = split_sentences(&text);
     with_spans(
         Block {
@@ -467,6 +468,7 @@ pub fn string_unit(value: &str, line: usize, key: Option<String>) -> Block {
             spans: Vec::new(),
             locate: Locate::Fixed(line),
             key,
+            has_code,
         },
         &sentences,
     )
@@ -987,7 +989,22 @@ fn block_text(block: &Current) -> (String, Locate) {
         return (by_line, locate);
     }
     let whole = clean_inline(&block.raws.join(" ")).trim().to_owned();
-    let squash = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let squash = |text: &str| {
+        let mut out = String::with_capacity(text.len());
+        let mut space = false;
+        for c in text.chars() {
+            if c.is_whitespace() {
+                if !space {
+                    out.push(' ');
+                    space = true;
+                }
+            } else {
+                out.push(c);
+                space = false;
+            }
+        }
+        out
+    };
     if squash(&whole) == squash(&by_line) {
         return (by_line, locate);
     }
@@ -1170,6 +1187,7 @@ pub(crate) fn regions(source: &str) -> Vec<Region> {
 fn finish_block(block: Current, bold_count_re: &Regex) -> Block {
     let raw = block.raws.join("\n");
     let (text, locate) = block_text(&block);
+    let has_code = text.contains("CODE");
     let sentences = if block.kind == BlockType::Heading {
         vec![text.clone()]
     } else {
@@ -1187,6 +1205,7 @@ fn finish_block(block: Current, bold_count_re: &Regex) -> Block {
         spans: Vec::new(),
         locate,
         key: None,
+        has_code,
     };
     finished = with_spans(finished, &sentences);
     finished

@@ -83,6 +83,7 @@ pub struct Block {
     pub spans: Vec<Span>,
     pub locate: Locate,
     pub key: Option<String>,
+    pub has_code: bool,
 }
 
 impl Block {

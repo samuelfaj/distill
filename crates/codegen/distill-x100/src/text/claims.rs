@@ -439,3 +439,18 @@ pub(crate) fn compare_sentences(
         extra,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::prose_sentences;
+
+    #[test]
+    fn a_sentence_after_an_empty_cleaned_line_keeps_the_paragraph_line() {
+        let sentences = prose_sentences(
+            "<resources>\n<string name=\"a\">Hello there.</string>\n</resources>",
+            None,
+        );
+        assert_eq!(sentences.len(), 1);
+        assert_eq!(sentences[0].line, 1);
+    }
+}

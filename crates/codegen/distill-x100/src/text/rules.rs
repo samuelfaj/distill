@@ -297,12 +297,27 @@ fn prose_sentence_counts(blocks: &[Block]) -> Vec<usize> {
 }
 
 fn clip(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() > 170 {
-        format!("{}…", chars[..167].iter().collect::<String>())
-    } else {
-        text.to_owned()
+    const LIMIT: usize = 170;
+    const KEEP: usize = 167;
+    let mut units = 0usize;
+    let mut prefix_units = 0usize;
+    let mut prefix_end = text.len();
+    let mut taking = true;
+    for (index, c) in text.char_indices() {
+        if taking {
+            if prefix_units + c.len_utf16() > KEEP {
+                prefix_end = index;
+                taking = false;
+            } else {
+                prefix_units += c.len_utf16();
+            }
+        }
+        units += c.len_utf16();
+        if units > LIMIT {
+            return format!("{}…", &text[..prefix_end]);
+        }
     }
+    text.to_owned()
 }
 
 pub fn quote_for(block: &Block, hit: &Hit) -> (String, String) {
@@ -314,18 +329,18 @@ pub fn quote_for(block: &Block, hit: &Hit) -> (String, String) {
     let text = span.map_or(block.text.as_str(), |s| s.text.as_str());
     let start = span.map_or(0, |s| s.start);
     let quote = clip(text);
-    let shown = clip(&with_code(block, start, text));
+    let shown = clip(with_code(block, start, text).as_ref());
     (quote, shown)
 }
 
-fn with_code(block: &Block, start: usize, text: &str) -> String {
-    if block.raw.is_empty() || !text.contains("CODE") {
-        return text.to_owned();
+fn with_code<'a>(block: &Block, start: usize, text: &'a str) -> std::borrow::Cow<'a, str> {
+    if block.raw.is_empty() || !block.has_code {
+        return std::borrow::Cow::Borrowed(text);
     }
     let spans = super::markdown::code_span_texts(&block.raw);
     let marks = block.text.matches("CODE").count();
     if spans.len() != marks {
-        return text.to_owned();
+        return std::borrow::Cow::Borrowed(text);
     }
     let before = block.text[..start.min(block.text.len())]
         .matches("CODE")
@@ -340,7 +355,7 @@ fn with_code(block: &Block, start: usize, text: &str) -> String {
         rest = &rest[index + 4..];
     }
     out.push_str(rest);
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 fn is_instruction(sentence: &str) -> bool {
@@ -1876,5 +1891,34 @@ mod tests {
     fn dashes_ignore_number_ranges() {
         assert_eq!(hits("dashes", "The build is fast—very fast.").len(), 1);
         assert!(hits("dashes", "The range 3 - 4 is fine.").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::clip;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn clip_keeps_167_units_and_an_ellipsis() {
+        let text = "a".repeat(1000);
+        let clipped = clip(&text);
+        assert_eq!(clipped.chars().count(), 168);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(clip("short"), "short");
+    }
+
+    #[test]
+    fn clip_does_not_read_the_whole_text() {
+        let text = "a".repeat(200_000);
+        let start = Instant::now();
+        for _ in 0..2000 {
+            let _ = clip(&text);
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            start.elapsed()
+        );
     }
 }

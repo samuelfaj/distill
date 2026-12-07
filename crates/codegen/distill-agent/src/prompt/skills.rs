@@ -124,8 +124,8 @@ pub async fn list_skills_with_plugins(
         SkillScope::Bundled,
     ));
     // The 100x skills, extracted from the binary at start-up into the 100x
-    // folder. `global_dir` reads `$X100_HOME` and does not need a distill home.
-    let x100_skills = distill_x100::paths::global_dir().join("skills");
+    // folder, which follows the distill home unless `$X100_HOME` overrides it.
+    let x100_skills = crate::discovery::x100_global_dir(Some(&distill_home)).join("skills");
     if x100_skills.is_dir() {
         skills.extend(collect_injected_skills(
             &[x100_skills.to_string_lossy().into_owned()],

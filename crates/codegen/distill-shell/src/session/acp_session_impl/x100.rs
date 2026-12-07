@@ -154,11 +154,17 @@ impl SessionActor {
         if distill_x100::harness::asks_the_owner(&final_message) {
             return None;
         }
+        // A subagent or background task still at work ends the turn; no answer
+        // from the coordinator counts as one at work, never as none.
         if self
-            .collect_todo_gate_input(prompt_id)
+            .outstanding_reply_for_prompt(prompt_id)
             .await
-            .backing_task_count
-            > 0
+            .is_none_or(|reply| !reply.live_ids.is_empty())
+            || self
+                .collect_todo_gate_input(prompt_id)
+                .await
+                .backing_task_count
+                > 0
         {
             return None;
         }

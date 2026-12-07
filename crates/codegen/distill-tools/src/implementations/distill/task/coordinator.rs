@@ -1035,6 +1035,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         SubagentOutstandingReply {
             live_ids,
             background_live,
+            session_background_live: self.background_sibling_running(parent_session_id),
             subagent_usage_not_applied: self.usage_not_applied_prompts.contains(&scope),
         }
     }

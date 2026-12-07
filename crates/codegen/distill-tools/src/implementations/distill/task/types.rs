@@ -813,6 +813,9 @@ pub struct SubagentOutstandingReply {
     /// A background child is still running: its spend is missing from the
     /// prompt report but reaches the session ledger when it finishes.
     pub background_live: bool,
+    /// A background child of the whole parent session, from any prompt, is
+    /// still running. `background_live` only covers the queried prompt.
+    pub session_background_live: bool,
     pub subagent_usage_not_applied: bool,
 }
 

@@ -12,14 +12,18 @@ use super::{matrices, state_file, target_is_ours, target_matches_run};
 pub const CHECK_STATUS: [&str; 3] = ["pass", "fail", "skipped"];
 pub const MAX_CHECKS: usize = 2;
 
+// JavaScript's `^` in multiline mode also follows a lone `\r`, U+2028 and U+2029.
 fn red_count() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?im)^\s*(?:ℹ|#)\s*fail\s+(\d+)\b").expect("valid regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[\r\n\u{2028}\u{2029}])\s*(?:ℹ|#)\s*fail\s+(\d+)\b")
+            .expect("valid regex")
+    })
 }
 
 fn red_line() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?m)^FAIL\s+\S").expect("valid regex"))
+    RE.get_or_init(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])FAIL\s+\S").expect("valid regex"))
 }
 
 fn present(value: Option<&Value>) -> bool {
@@ -570,6 +574,20 @@ mod tests {
             errors.iter().any(|error| error.contains("has a FAIL line")),
             "{errors:#?}"
         );
+    }
+
+    #[test]
+    fn a_fail_line_after_a_lone_break_is_found() {
+        for text in [
+            "ok\rFAIL  gaps",
+            "ok\u{2028}FAIL  gaps",
+            "ok\u{2029}FAIL  gaps",
+        ] {
+            assert!(red_line().is_match(text), "{text:?}");
+        }
+        for text in ["ok\rℹ fail 2", "ok\u{2028}ℹ fail 2", "ok\u{2029}ℹ fail 2"] {
+            assert!(red_count().captures(text).is_some(), "{text:?}");
+        }
     }
 
     #[test]

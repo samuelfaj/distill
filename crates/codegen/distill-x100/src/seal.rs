@@ -295,7 +295,9 @@ mod tests {
         let global = temp.path().join("global");
         let file = temp.path().join("matrix.json");
         fs::write(&file, "{}").expect("write");
-        signing_key(&global, true).expect("key").expect("a key was made");
+        signing_key(&global, true)
+            .expect("key")
+            .expect("a key was made");
 
         let seal = seal_path(&file);
         fs::write(&seal, "x").expect("seal");

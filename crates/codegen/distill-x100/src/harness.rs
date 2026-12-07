@@ -174,7 +174,11 @@ pub fn proof_summary(root: &Path, global: &Path, changed: &[String]) -> Option<S
     } else {
         format!(
             "{holding} {} ({by_level})",
-            if holding == 1 { "rule holds" } else { "rules hold" }
+            if holding == 1 {
+                "rule holds"
+            } else {
+                "rules hold"
+            }
         )
     }];
     if waived > 0 {
@@ -607,9 +611,14 @@ mod tests {
         .expect("add");
         let mut row = verify::read_ledger(temp.path()).remove(0);
         assert!(
-            verify::run_row(temp.path(), &mut row, std::time::Duration::from_secs(10), now)
-                .expect("run")
-                .ok
+            verify::run_row(
+                temp.path(),
+                &mut row,
+                std::time::Duration::from_secs(10),
+                now
+            )
+            .expect("run")
+            .ok
         );
         verify::write_ledger(temp.path(), std::slice::from_ref(&row)).expect("ledger");
         let red = verify::red_file(temp.path(), "a-is-one");

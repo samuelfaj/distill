@@ -399,9 +399,7 @@ mod tests {
     #[serial_test::serial]
     #[tokio::test(flavor = "current_thread")]
     async fn a_moved_file_gets_a_notice_for_its_new_path_only() {
-        use distill_tools::types::output::{
-            ApplyPatchFileResult, ApplyPatchOutput, ToolOutput,
-        };
+        use distill_tools::types::output::{ApplyPatchFileResult, ApplyPatchOutput, ToolOutput};
 
         let home = tempfile::tempdir().unwrap();
         let _home = distill_test_support::EnvGuard::set("X100_HOME", home.path());

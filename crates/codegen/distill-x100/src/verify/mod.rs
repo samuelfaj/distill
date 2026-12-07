@@ -336,11 +336,7 @@ pub(crate) fn walk(root: &Path, entry: &str, out: &mut Vec<String>) -> bool {
 }
 
 /// `walk`, but a folder it cannot read is an error naming that folder.
-pub(crate) fn walk_checked(
-    root: &Path,
-    entry: &str,
-    out: &mut Vec<String>,
-) -> Result<bool, Fail> {
+pub(crate) fn walk_checked(root: &Path, entry: &str, out: &mut Vec<String>) -> Result<bool, Fail> {
     let full = inside(root, entry);
     let Ok(stat) = fs::symlink_metadata(&full) else {
         return Ok(false);

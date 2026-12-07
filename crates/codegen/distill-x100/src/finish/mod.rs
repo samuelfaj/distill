@@ -58,16 +58,6 @@ fn now_iso(now: chrono::DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn hero_rel(run: &Value) -> String {
-    let extension = run
-        .get("hero")
-        .and_then(Value::as_str)
-        .and_then(|hero| Path::new(hero).extension())
-        .map(|extension| extension.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "png".to_owned());
-    format!(".100x/hero.{extension}")
-}
-
 fn remove_finished_marker(marker: &Path) -> Result<(), Fail> {
     match fs::remove_file(marker) {
         Ok(()) => Ok(()),
@@ -120,7 +110,7 @@ pub fn finish_run(
     let hero = run.get("hero").and_then(Value::as_str).unwrap_or("");
     let source = dunce::canonicalize(root.join(hero))
         .map_err(|error| Fail::new(format!("hero {hero} does not exist: {error}")))?;
-    let rel = hero_rel(&run);
+    let rel = checks::hero_rel(root, &run);
     let copy = root.join(&rel);
     let same = dunce::canonicalize(&copy).ok().as_deref() == Some(source.as_path());
     if !copy.exists() || !same {
@@ -513,6 +503,18 @@ mod tests {
         let report = report::build_report(temp.path(), &temp.path().join("global"), &run);
         assert!(report.contains("Work: 2.3 h"), "{report}");
     }
+    #[cfg(unix)]
+    #[test]
+    fn the_hero_extension_comes_from_the_file_not_the_name_typed() {
+        let temp = project(r#"{"title":"Glow","hero":"shot.img"}"#);
+        fs::write(temp.path().join("a.png"), "png").expect("hero");
+        std::os::unix::fs::symlink("a.png", temp.path().join("shot.img")).expect("symlink");
+        let run = json!({ "title": "Glow", "hero": "shot.img" });
+        let entry = checks::entry_for(temp.path(), &temp.path().join("global"), &run, Utc::now());
+        assert_eq!(entry["heroRel"], ".100x/hero.png");
+        assert_eq!(checks::hero_rel(temp.path(), &run), ".100x/hero.png");
+    }
+
     #[test]
     fn an_unremovable_finished_marker_stops_the_finish() {
         let temp = tempfile::tempdir().expect("tempdir");

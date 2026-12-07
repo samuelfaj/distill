@@ -1172,15 +1172,10 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
         "path".to_owned(),
         Value::String(root.to_string_lossy().into_owned()),
     );
-    let hero_rel = run
-        .get("hero")
-        .and_then(Value::as_str)
-        .and_then(|hero| Path::new(hero).extension())
-        .map(|ext| format!("hero.{}", ext.to_string_lossy()))
-        .unwrap_or_else(|| "hero.png".to_owned());
+    let hero_rel = hero_rel(root, run);
     entry.insert(
         "heroRel".to_owned(),
-        Value::String(format!(".100x/{hero_rel}")),
+        Value::String(hero_rel),
     );
     entry.insert("startedAt".to_owned(), Value::String(started));
     entry.insert(
@@ -1288,6 +1283,17 @@ fn with_triage_counts(root: &Path, global: &Path, review: &Value) -> Value {
         map.insert("severities".to_owned(), Value::Object(summary.by_severity));
     }
     review
+}
+
+/// The file name the hero is copied to, from the extension of the file it really is.
+pub(super) fn hero_rel(root: &Path, run: &Value) -> String {
+    let extension = run
+        .get("hero")
+        .and_then(Value::as_str)
+        .and_then(|hero| dunce::canonicalize(root.join(hero)).ok())
+        .and_then(|source| source.extension().map(|ext| ext.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "png".to_owned());
+    format!(".100x/hero.{extension}")
 }
 
 /// Fails only when the run cannot be read; the report itself says what is missing.

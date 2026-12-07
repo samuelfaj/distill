@@ -22,6 +22,8 @@ use crate::{Ctx, Fail};
 
 const OUTPUT_KEPT: usize = 20 * 1024;
 
+const NO_NODE: &str = "Mutants were not syntax-checked because no node was found, so a mutant that does not parse counts as caught.";
+
 /// One defect and what became of it.
 #[derive(Debug, Clone)]
 pub struct Defect {
@@ -116,6 +118,9 @@ pub struct Measured {
     pub baseline_seconds: f64,
     pub results: Vec<Defect>,
     pub kept: Option<PathBuf>,
+    /// True when no `node` was found, so a mutant that does not parse was run
+    /// and counts as caught.
+    pub syntax_skipped: bool,
 }
 
 impl Measured {
@@ -232,6 +237,18 @@ fn syntax_problem(file: &Path) -> Option<String> {
             .trim()
             .to_owned(),
     )
+}
+
+/// Whether `node` is on PATH, so a planted defect can be checked for a parse
+/// error before it runs. Upstream uses `process.execPath`, which always exists.
+fn node_found() -> bool {
+    Command::new("node")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn without_slashes(folder: &str) -> &str {
@@ -525,11 +542,12 @@ struct Progress {
     began: Instant,
 }
 
-fn valid_parses(files: &[String], copy: &Path) -> HashMap<String, bool> {
+fn valid_parses(files: &[String], copy: &Path, check: bool) -> HashMap<String, bool> {
     files
         .iter()
         .map(|file| {
-            let checked = plan::is_syntax_checked(file)
+            let checked = check
+                && plan::is_syntax_checked(file)
                 && syntax_problem(&crate::verify::inside(copy, file)).is_none();
             (file.clone(), checked)
         })
@@ -680,7 +698,11 @@ pub fn measure(
         return Ok(result);
     }
     let limit = limit_of(first.seconds, options.timeout_sec);
-    let parses = Arc::new(valid_parses(&targets, &copies[0]));
+    let syntax_checked = node_found();
+    if !syntax_checked {
+        let _ = std::io::stderr().write_all(format!("{NO_NODE}\n").as_bytes());
+    }
+    let parses = Arc::new(valid_parses(&targets, &copies[0], syntax_checked));
     let sources = Arc::new(sources);
     let queue = Arc::new(Mutex::new(
         planted
@@ -811,6 +833,7 @@ pub fn measure(
         baseline_seconds: first.seconds,
         results,
         kept: None,
+        syntax_skipped: !syntax_checked,
     };
     keep_answer(&mut result);
     Ok(result)
@@ -1045,6 +1068,9 @@ pub fn summary(result: &Measured) -> Vec<String> {
             percent(score)
         ),
     });
+    if result.syntax_skipped {
+        lines.push(NO_NODE.to_owned());
+    }
     lines
 }
 
@@ -1412,6 +1438,30 @@ mod tests {
                 .map(|error| error.message.as_str()),
             Some("boom")
         );
+    }
+
+    #[test]
+    fn without_node_every_file_is_left_out_of_the_syntax_check() {
+        let temp = tempfile::tempdir().expect("temp");
+        fs::write(temp.path().join("a.mjs"), "const a = 1;\n").expect("write");
+        let files = vec!["a.mjs".to_owned()];
+        let skipped = valid_parses(&files, temp.path(), false);
+        assert_eq!(skipped.get("a.mjs"), Some(&false));
+        if node_found() {
+            let checked = valid_parses(&files, temp.path(), true);
+            assert_eq!(checked.get("a.mjs"), Some(&true));
+        }
+    }
+
+    #[test]
+    fn a_run_without_node_says_so_under_the_counts() {
+        let mut measured = result(vec![defect("killed", 3, "compare: < becomes <=")]);
+        measured.syntax_skipped = true;
+        let counts = summary(&measured);
+        assert!(counts.iter().any(|line| line == NO_NODE), "{counts:?}");
+        assert!(report(&measured, None, None, true, false).contains(NO_NODE));
+        measured.syntax_skipped = false;
+        assert!(!summary(&measured).iter().any(|line| line == NO_NODE));
     }
 
     #[test]

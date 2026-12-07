@@ -212,6 +212,23 @@ fn resolve_path(cwd: &Path, path: &Path) -> PathBuf {
     out
 }
 
+/// `path.join(base, label)` then `path.resolve`: a label stays under `base`,
+/// so `../x` cannot climb out and `/x` is read as a relative part, as Node does.
+fn label_dir(base: &Path, label: &str) -> PathBuf {
+    use std::path::Component;
+    let mut out = base.to_path_buf();
+    for component in Path::new(label).components() {
+        match component {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    out
+}
+
 /// A URL stays a URL, `localhost` gets `http://`, and a file or folder becomes
 /// a `file:` URL.
 pub fn resolve_target(target: &str, cwd: &Path) -> Result<String, Fail> {
@@ -1290,7 +1307,7 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     };
     let out_dir = match parsed.value("out") {
         Some(out) => resolve_path(&ctx.cwd, Path::new(out)),
-        None => base.join(parsed.value("label").unwrap_or("run")),
+        None => label_dir(&base, parsed.value("label").unwrap_or("run")),
     };
     // Upstream resolves the target before it reads the viewports and steps.
     let target_url = resolve_target(target, &ctx.cwd)?;
@@ -1895,6 +1912,15 @@ mod tests {
             crate::cli::tests::run_in(temp.path(), temp.path(), &["shots", "nope.html"]);
         assert_eq!(code, 1);
         assert!(err.contains("no such file"));
+    }
+
+    #[test]
+    fn a_label_is_joined_under_the_shots_folder() {
+        let base = Path::new("/work/.100x/shots");
+        assert_eq!(label_dir(base, "run"), base.join("run"));
+        assert_eq!(label_dir(base, "../x"), Path::new("/work/.100x/x"));
+        assert_eq!(label_dir(base, "/abs"), base.join("abs"));
+        assert_eq!(label_dir(base, "a/../../b"), Path::new("/work/.100x/b"));
     }
 
     #[test]

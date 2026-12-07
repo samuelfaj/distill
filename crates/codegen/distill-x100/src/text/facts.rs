@@ -185,25 +185,51 @@ fn number_matches(text: &str) -> Vec<(usize, usize)> {
             i += 1;
             continue;
         }
+        let first_digit = k;
         k += 1;
         while k < chars.len() && (chars[k].1.is_ascii_digit() || chars[k].1 == ',') {
             k += 1;
         }
-        if k + 1 < chars.len() && chars[k].1 == '.' && chars[k + 1].1.is_ascii_digit() {
-            k += 2;
-            while k < chars.len() && chars[k].1.is_ascii_digit() {
-                k += 1;
+        let run_end = k;
+        let decimal_end =
+            if k + 1 < chars.len() && chars[k].1 == '.' && chars[k + 1].1.is_ascii_digit() {
+                let mut end = k + 2;
+                while end < chars.len() && chars[end].1.is_ascii_digit() {
+                    end += 1;
+                }
+                Some(end)
+            } else {
+                None
+            };
+        let is_suffix =
+            |at: usize| matches!(chars.get(at).map(|(_, c)| *c), Some('%' | 'x' | '×' | '+'));
+        let next_not_word = |at: usize| !chars.get(at).map(|(_, c)| *c).is_some_and(is_word);
+        // The upstream regex backtracks from the longer match to a shorter one
+        // when the trailing lookahead sees a word char, so do the same.
+        let mut chosen = None;
+        if let Some(decimal_end) = decimal_end {
+            if is_suffix(decimal_end) && next_not_word(decimal_end + 1) {
+                chosen = Some(decimal_end + 1);
+            } else if next_not_word(decimal_end) {
+                chosen = Some(decimal_end);
             }
         }
-        let plain_end = k;
-        let suffix = k < chars.len() && matches!(chars[k].1, '%' | 'x' | '×' | '+');
-        let with_suffix_end = if suffix { k + 1 } else { k };
-        let next_after = |end: usize| chars.get(end).map(|(_, c)| *c);
-        let mut chosen = None;
-        if suffix && !next_after(with_suffix_end).is_some_and(is_word) {
-            chosen = Some(with_suffix_end);
-        } else if !next_after(plain_end).is_some_and(is_word) {
-            chosen = Some(plain_end);
+        if chosen.is_none() {
+            if is_suffix(run_end) && next_not_word(run_end + 1) {
+                chosen = Some(run_end + 1);
+            } else if next_not_word(run_end) {
+                chosen = Some(run_end);
+            }
+        }
+        if chosen.is_none() {
+            let mut base = run_end;
+            while base > first_digit + 1 {
+                base -= 1;
+                if next_not_word(base) {
+                    chosen = Some(base);
+                    break;
+                }
+            }
         }
         if let Some(end) = chosen {
             let byte_end = chars.get(end).map_or(text.len(), |(b, _)| *b);
@@ -219,7 +245,7 @@ fn number_matches(text: &str) -> Vec<(usize, usize)> {
 pub fn numbers_of(text: &str, words: bool) -> Vec<String> {
     static PERCENT: OnceLock<Regex> = OnceLock::new();
     let without_versions = version_regex().replace_all(text, " ");
-    let percent = regex(&PERCENT, r"(\d)\s*(?:percent|per\s+cent)\b");
+    let percent = regex(&PERCENT, r"(?i)(\d)\s*(?:percent|per\s+cent)\b");
     let without_versions = percent.replace_all(&without_versions, "$1%").into_owned();
     let mut found = Vec::new();
     for (start, end) in number_matches(&without_versions) {
@@ -306,31 +332,28 @@ fn printf_end(text: &str, start: usize) -> Option<usize> {
     at = format_end(text, at);
     let types = "sdifuxXeEgGcpn@";
     let lengths = "sdifuxXeEgGcpn";
-    let mut end = None;
     if let Some(c) = text[at..].chars().next()
         && types.contains(c)
     {
-        end = Some(at + c.len_utf8());
-    } else {
-        for length in ["hh", "h", "ll", "l", "L", "q", "j", "z", "t"] {
-            if let Some(rest) = text[at..].strip_prefix(length)
-                && let Some(c) = rest.chars().next()
-                && lengths.contains(c)
+        return Some(at + c.len_utf8());
+    }
+    for length in ["hh", "h", "ll", "l", "L", "q", "j", "z", "t"] {
+        if let Some(rest) = text[at..].strip_prefix(length)
+            && let Some(c) = rest.chars().next()
+            && lengths.contains(c)
+        {
+            let end = at + length.len() + c.len_utf8();
+            if text[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
             {
-                end = Some(at + length.len() + c.len_utf8());
-                break;
+                return None;
             }
+            return Some(end);
         }
     }
-    let end = end?;
-    if text[end..]
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic())
-    {
-        return None;
-    }
-    Some(end)
+    None
 }
 
 fn python_named_end(text: &str, start: usize) -> Option<usize> {
@@ -505,24 +528,29 @@ fn percent_numbered_end(text: &str, start: usize) -> Option<usize> {
     if !(1..=2).contains(&digits) {
         return None;
     }
-    let mut at = digits;
-    if rest[at..].starts_with('!') {
-        let close = rest[at + 1..].find('!')?;
-        let body = &rest[at + 1..at + 1 + close];
-        if body.chars().any(|c| c.is_whitespace()) {
-            return None;
-        }
-        at += 1 + close + 1;
-    }
-    let end = start + 1 + at;
-    if text[end..]
-        .chars()
-        .next()
-        .is_some_and(|c| is_word(c) || c == '%' || c == '$')
+    let at = digits;
+    let mut with_bang = None;
+    if rest[at..].starts_with('!')
+        && let Some(close) = rest[at + 1..].find('!')
     {
-        return None;
+        let body = &rest[at + 1..at + 1 + close];
+        if !body.chars().any(|c| c.is_whitespace()) {
+            with_bang = Some(at + 1 + close + 1);
+        }
     }
-    Some(end)
+    // The trailing lookahead prefers the longest match, then the bare `%N`
+    // form, as the upstream regex backtracks.
+    for at in [with_bang, Some(digits)].into_iter().flatten() {
+        let end = start + 1 + at;
+        if !text[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| is_word(c) || c == '%' || c == '$')
+        {
+            return Some(end);
+        }
+    }
+    None
 }
 
 fn dollar_named_end(text: &str, start: usize) -> Option<usize> {
@@ -629,7 +657,7 @@ pub(crate) fn placeholder_matches(text: &str, strings: bool) -> Vec<(usize, usiz
     found
 }
 
-fn replace_matches(text: &str, matches: &[(usize, usize)], replacement: &str) -> String {
+pub(crate) fn replace_matches(text: &str, matches: &[(usize, usize)], replacement: &str) -> String {
     if matches.is_empty() {
         return text.to_owned();
     }
@@ -874,7 +902,11 @@ fn prose_parts(line: &str) -> Vec<String> {
 }
 
 fn is_name_word(word: &str) -> bool {
-    let mut chars = word.chars();
+    let base = word
+        .strip_suffix("'s")
+        .or_else(|| word.strip_suffix("’s"))
+        .unwrap_or(word);
+    let mut chars = base.chars();
     let Some(first) = chars.next() else {
         return false;
     };
@@ -882,13 +914,10 @@ fn is_name_word(word: &str) -> bool {
         return false;
     }
     let mut rest = chars.peekable();
-    let Some(second) = rest.next() else {
-        return false;
-    };
-    if !second.is_lowercase() {
+    if rest.next().is_none() {
         return false;
     }
-    rest.all(|c| c.is_alphabetic())
+    rest.all(|c| c.is_lowercase())
 }
 
 pub fn entities_of(text: &str) -> Vec<String> {
@@ -918,36 +947,9 @@ pub fn entities_of(text: &str) -> Vec<String> {
 }
 
 fn trim_name_word(word: &str) -> String {
-    let mut value = word.trim_start_matches(|c| {
-        matches!(
-            c,
-            '(' | ')' | '"' | '\'' | '“' | '”' | '‘' | '’' | '[' | ']'
-        )
-    });
-    loop {
-        let chars: Vec<char> = value.chars().collect();
-        match chars.last() {
-            Some(c)
-                if matches!(
-                    c,
-                    ')' | '"' | '\'' | '”' | '’' | ']' | '.' | ',' | ';' | ':' | '!' | '?'
-                ) =>
-            {
-                let before = chars.get(chars.len().saturating_sub(2));
-                if before.is_some_and(|b| {
-                    matches!(
-                        b,
-                        ')' | '"' | '\'' | '”' | '’' | ']' | '.' | ',' | ';' | ':' | '!' | '?'
-                    )
-                }) {
-                    break;
-                }
-                value = &value[..value.len() - c.len_utf8()];
-            }
-            _ => break,
-        }
-    }
-    value.to_owned()
+    word.trim_start_matches(['(', '"', '\'', '“', '‘', '['])
+        .trim_end_matches([')', '"', '\'', '”', '’', ']', '.', ',', ';', ':', '!', '?'])
+        .to_owned()
 }
 
 fn shouted(line: &str) -> bool {
@@ -1074,6 +1076,7 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
     static IDIOMS: OnceLock<Vec<Regex>> = OnceLock::new();
     static ABSOLUTES: OnceLock<Regex> = OnceLock::new();
     static UNIVERSALS: OnceLock<Regex> = OnceLock::new();
+    static EACH_OTHER: OnceLock<Regex> = OnceLock::new();
     static EXAMPLES: OnceLock<Regex> = OnceLock::new();
     static EXPLAINERS: OnceLock<Regex> = OnceLock::new();
     static HEDGES: OnceLock<Regex> = OnceLock::new();
@@ -1102,12 +1105,8 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
         text = idiom.replace_all(&text, " ").into_owned();
     }
     let universals = regex(&UNIVERSALS, r"(?i)\b(?:every|each)\b");
-    let each_other = regex(&UNIVERSALS, r"(?i)\beach\s+other\b");
-    let universal_count = universals.find_iter(&text).count()
-        - each_other
-            .find_iter(&text)
-            .filter(|m| m.as_str().split_whitespace().count() == 2)
-            .count();
+    let each_other = regex(&EACH_OTHER, r"(?i)\beach\s+other\b");
+    let universal_count = universals.find_iter(&text).count() - each_other.find_iter(&text).count();
     let absolutes = count_re(
         &text,
         regex(
@@ -1134,14 +1133,14 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
         r"(?i)\b(?:may|might|could|perhaps|possibly|probably|likely|usually|typically|often|sometimes|generally|roughly|approximately|nearly|almost|appears?\s+to|seems?\s+to|tends?\s+to|in\s+most\s+cases|in\s+some\s+cases)\b",
     )
     .find_iter(&text)
-    .map(|m| m.as_str().to_lowercase())
+    .map(|m| one_line(&m.as_str().to_lowercase()))
     .collect();
     let conditions: Vec<String> = regex(
         &CONDITIONS,
         r"(?i)\b(?:unless|only\s+(?:if|when|after|before|once|while)|as\s+long\s+as|so\s+long\s+as|provided\s+that|otherwise|except\s+(?:when|if))\b",
     )
     .find_iter(&text)
-    .map(|m| m.as_str().to_lowercase())
+    .map(|m| one_line(&m.as_str().to_lowercase()))
     .collect();
     Tone {
         absolutes,
@@ -1999,3 +1998,66 @@ pub(crate) fn fact_text(prose: &str) -> String {
 }
 
 // A block's raw text with code spans blanked, as `facts.mjs` uses for inline code.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_other_is_not_a_universal() {
+        assert_eq!(tone_of("They help each other every day.").absolutes, 1);
+        assert_eq!(tone_of("They help each other.").absolutes, 0);
+    }
+
+    #[test]
+    fn percent_numbered_placeholder_without_a_name_suffix_still_counts() {
+        assert_eq!(placeholders_of("Hello %1!", true), ["%1"]);
+        assert_eq!(placeholders_of("a %1!a!b! b", true), ["%1"]);
+        assert_eq!(placeholders_of("a %1!x y! b", true), ["%1"]);
+        assert_eq!(placeholders_of("a %1!x! b", true), ["%1!x!"]);
+        assert_eq!(placeholders_of("a %12!abc! b", true), ["%12!abc!"]);
+    }
+
+    #[test]
+    fn printf_plain_types_allow_a_letter_after_them() {
+        assert_eq!(placeholders_of("a %dpx b", false), ["%d"]);
+        assert_eq!(placeholders_of("a %dx%d b", false), ["%d", "%d"]);
+        assert_eq!(placeholders_of("a %sKB b", false), ["%s"]);
+    }
+
+    #[test]
+    fn printf_length_modifiers_still_reject_a_trailing_letter() {
+        assert!(placeholders_of("a %lldx b", false).is_empty());
+    }
+
+    #[test]
+    fn numbers_backtrack_like_the_upstream_regex() {
+        assert_eq!(numbers_of("2.5em", false), ["2"]);
+        assert_eq!(numbers_of("2020,the", false), ["2020"]);
+        assert_eq!(numbers_of("1,2.5em", false), ["12"]);
+        assert!(numbers_of("1,234em", false).is_empty());
+    }
+
+    #[test]
+    fn percent_words_match_case_insensitively() {
+        assert_eq!(numbers_of("50 Percent", false), ["50%"]);
+        assert_eq!(numbers_of("50 per cent", false), ["50%"]);
+    }
+
+    #[test]
+    fn entities_strip_a_trailing_punctuation_run() {
+        assert_eq!(entities_of("I met Alice,\" said Bob."), ["Alice", "Bob"]);
+    }
+
+    #[test]
+    fn entities_accept_possessive_names_but_not_camel_case() {
+        assert_eq!(entities_of("I met Alice's car today."), ["Alice"]);
+        assert!(entities_of("I like JavaScript a lot.").is_empty());
+    }
+
+    #[test]
+    fn tone_collapses_whitespace_inside_hedges_and_conditions() {
+        assert_eq!(tone_of("It seems\nto work.").hedge_words, ["seems to"]);
+        assert_eq!(tone_of("Only\nif you try.").conditions, ["only if"]);
+    }
+}

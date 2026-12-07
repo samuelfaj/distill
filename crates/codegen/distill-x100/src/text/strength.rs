@@ -212,8 +212,7 @@ fn is_month(text: &str, start: usize, word: &str) -> bool {
     {
         return true;
     }
-    let before_start = start.saturating_sub(16);
-    let before: String = text[before_start..start]
+    let before: String = text[..start]
         .chars()
         .rev()
         .take(16)
@@ -433,4 +432,22 @@ pub(crate) fn swapped_modals(was: &[Modal], now: &[Modal]) -> Option<(String, St
         quoted(was.iter().map(|modal| modal.word.as_str()).collect()),
         quoted(now.iter().map(|modal| modal.word.as_str()).collect()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rule_words_of;
+
+    #[test]
+    fn month_after_multibyte_window_does_not_panic() {
+        let words = rule_words_of("Café latte is hot. May contain milk.");
+        assert_eq!(words.modals.len(), 1);
+        assert_eq!(words.modals[0].name, "permitted");
+    }
+
+    #[test]
+    fn month_after_multibyte_window_still_reads_as_a_date() {
+        let words = rule_words_of("Résumé review since May would work.");
+        assert!(words.modals.is_empty());
+    }
 }

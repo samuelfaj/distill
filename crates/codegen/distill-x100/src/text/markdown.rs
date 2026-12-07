@@ -357,7 +357,7 @@ fn parse_icu(inner: &str) -> Option<Icu> {
 
 fn parse_branches(source: &str) -> Vec<(String, String)> {
     static SELECTOR: OnceLock<Regex> = OnceLock::new();
-    let selector = re(&SELECTOR, r"\s*([^\s{}]+)\s*");
+    let selector = re(&SELECTOR, r"^\s*([^\s{}]+)\s*");
     let mut branches = Vec::new();
     let mut at = 0usize;
     while at < source.len() {
@@ -445,8 +445,12 @@ pub(crate) fn visible_text(text: &str, plain: &str, branches: bool) -> String {
 pub fn mask_placeholders(text: &str) -> String {
     static TAG: OnceLock<Regex> = OnceLock::new();
     static BBCODE: OnceLock<Regex> = OnceLock::new();
+    static STRING_MARKUP: OnceLock<Regex> = OnceLock::new();
     static SPACE: OnceLock<Regex> = OnceLock::new();
     let text = visible_text(text, "X", true);
+    let tokens = super::facts::placeholder_matches(&text, true);
+    let text = super::facts::replace_matches(&text, &tokens, "X");
+    let text = re(&STRING_MARKUP, super::facts::string_markup_source()).replace_all(&text, "");
     let text = re(&TAG, r"</?[A-Za-z][^<>]*>").replace_all(&text, "");
     let text = re(&BBCODE, r"(?i)\[/?(?:b|i|u|color[^\[\]]*)\]").replace_all(&text, "");
     re(&SPACE, r"\s+").replace_all(&text, " ").trim().to_owned()
@@ -561,7 +565,7 @@ fn fence_opener(line: &str, list_indent: Option<usize>) -> Option<Fence> {
     }
     let loose = list_indent.is_some() && !quoted;
     let limit = if loose {
-        list_indent.unwrap_or(0) + 3
+        list_indent.unwrap_or(0).saturating_add(3)
     } else {
         3
     };
@@ -599,7 +603,9 @@ pub(crate) fn delimiter_row(line: &str) -> bool {
 }
 
 pub(crate) fn cell_texts(line: &str) -> Vec<String> {
-    let trimmed = line.trim().trim_start_matches('|').trim_end_matches('|');
+    let trimmed = line.trim();
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = trimmed.strip_suffix('|').unwrap_or(trimmed);
     let mut cells = Vec::new();
     let mut current = String::new();
     let chars = trimmed.chars().peekable();
@@ -642,7 +648,7 @@ pub(crate) fn table_row_flags(lines: &[String]) -> Vec<bool> {
             }
             continue;
         }
-        if let Some(open) = fence_opener(line, None) {
+        if let Some(open) = fence_opener(line, Some(usize::MAX)) {
             fence = Some(open);
             in_table = false;
             continue;
@@ -1209,4 +1215,41 @@ fn finish_block(block: Current, bold_count_re: &Regex) -> Block {
     };
     finished = with_spans(finished, &sentences);
     finished
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mask_placeholders, table_row_flags};
+
+    #[test]
+    fn mask_placeholders_masks_string_tokens_and_strips_markup() {
+        assert_eq!(mask_placeholders("Hi %(name)s"), "Hi X");
+        assert_eq!(mask_placeholders("Hi [[x]]"), "Hi X");
+        assert_eq!(mask_placeholders("Hi §a"), "Hi");
+        assert_eq!(mask_placeholders("Hi |cFFFFFFFF"), "Hi");
+    }
+
+    #[test]
+    fn an_indented_fence_hides_pipe_rows_from_tables() {
+        let lines: Vec<String> = ["    ```", "    | a | b |", "    ```"]
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect();
+        assert_eq!(table_row_flags(&lines), [false, false, false]);
+    }
+
+    #[test]
+    fn icu_branches_must_start_at_the_selector_position() {
+        let groups = super::groups_of("{n, plural, one {x} {y}}");
+        let icu = groups[0].icu.as_ref().unwrap();
+        assert_eq!(icu.branches, [("one".to_owned(), "x".to_owned())]);
+        let groups = super::groups_of("{n, plural, {x} one {y}}");
+        assert!(groups[0].icu.as_ref().unwrap().branches.is_empty());
+    }
+
+    #[test]
+    fn cells_strip_only_one_edge_pipe() {
+        assert_eq!(super::cell_texts("|| a | b |"), ["", " a ", " b "]);
+        assert_eq!(super::cell_texts("| a | b |"), [" a ", " b "]);
+    }
 }

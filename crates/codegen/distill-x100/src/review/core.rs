@@ -200,7 +200,7 @@ pub fn reason_problem(decision: &str, reason: &str) -> Option<String> {
         "reject" => 25,
         _ => 15,
     };
-    if reason.chars().count() < minimum {
+    if reason.encode_utf16().count() < minimum {
         return Some(format!(
             "needs a reason of at least {minimum} characters. Got \"{reason}\""
         ));
@@ -1029,6 +1029,12 @@ mod tests {
             "{}",
             reason_problem("reject", "documented on purpose in README.MD").unwrap_or_default()
         );
+    }
+
+    #[test]
+    fn a_reason_length_is_measured_in_utf16_units_as_upstream_does() {
+        // 14 chars but 15 UTF-16 units, so upstream accepts this accept reason.
+        assert!(reason_problem("accept", "a1b2c3d fixed😀").is_none());
     }
 
     #[test]

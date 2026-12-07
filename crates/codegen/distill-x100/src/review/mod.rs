@@ -998,6 +998,21 @@ mod tests {
     }
 
     #[test]
+    fn hours_far_past_the_calendar_do_not_abort_the_command() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x")).expect("state");
+        fs::write(project.path().join(".100x/helpers.jsonl"), "").expect("ledger");
+        let (code, out, _) = run_in(
+            project.path(),
+            global.path(),
+            &["review-verify", "--requested", "m", "--hours", "1e12"],
+        );
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("unknown"), "{out}");
+    }
+
+    #[test]
     fn review_verify_setup_says_distill_records_its_own_helpers() {
         let project = tempfile::tempdir().expect("project");
         let global = tempfile::tempdir().expect("global");

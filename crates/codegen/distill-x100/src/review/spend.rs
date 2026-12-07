@@ -58,7 +58,7 @@ pub fn spent_ledger(root: &Path) -> Spent {
         seconds: all.iter().map(|row| number(row, "seconds")).sum(),
         unreported: all
             .iter()
-            .filter(|row| row.get("tokens").is_none_or(Value::is_null))
+            .filter(|row| row.get("tokens").is_some_and(Value::is_null))
             .count(),
     }
 }
@@ -122,16 +122,22 @@ fn grouped(tokens: f64) -> String {
     if tokens >= 1e6 {
         return format!("{:.1}M", tokens / 1e6);
     }
-    let whole = tokens as i64;
-    let digits = whole.abs().to_string();
-    let mut out = String::new();
-    for (at, ch) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            out.push(',');
+    let sign = if tokens.is_sign_negative() { "-" } else { "" };
+    let text = format!("{:.3}", tokens.abs());
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let mut digits = String::new();
+    for (at, ch) in whole.chars().enumerate() {
+        if at > 0 && (whole.len() - at).is_multiple_of(3) {
+            digits.push(',');
         }
-        out.push(ch);
+        digits.push(ch);
     }
-    if whole < 0 { format!("-{out}") } else { out }
+    if fraction.is_empty() {
+        format!("{sign}{digits}")
+    } else {
+        format!("{sign}{digits}.{fraction}")
+    }
 }
 
 fn time(seconds: f64) -> String {
@@ -270,5 +276,21 @@ mod tests {
             "source": "distill"
         })]);
         assert_eq!(helper_runs_since(temp.path(), None), 1);
+    }
+
+    #[test]
+    fn a_fractional_total_keeps_the_fraction_and_only_a_null_token_count_is_unreported() {
+        let temp = project(&[
+            json!({"at": "2026-11-21T10:00:00Z", "model": "alpha", "tokens": 1234.5, "seconds": 60}),
+            json!({"at": "2026-11-21T10:01:00Z", "model": "alpha", "seconds": 30}),
+            json!({"at": "2026-11-21T10:02:00Z", "model": "alpha", "tokens": null, "seconds": 1}),
+        ]);
+        let total = spent_ledger(temp.path());
+        assert_eq!(total.unreported, 1);
+        let line = spend_line(temp.path(), temp.path())
+            .expect("line")
+            .expect("spend line");
+        assert!(line.contains("1,234.5 tokens"), "{line}");
+        assert!(line.contains("1 helper reported no token count"), "{line}");
     }
 }

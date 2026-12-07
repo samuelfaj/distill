@@ -34,7 +34,9 @@ pub fn recent_helpers(root: &Path, hours: f64, now: DateTime<Utc>) -> Vec<Helper
         return Vec::new();
     };
     let text = String::from_utf8_lossy(&bytes);
-    let cutoff = now - chrono::Duration::milliseconds((hours * 3_600_000.0) as i64);
+    let cutoff = chrono::Duration::try_milliseconds((hours * 3_600_000.0) as i64)
+        .and_then(|span| now.checked_sub_signed(span))
+        .unwrap_or(DateTime::<Utc>::MIN_UTC);
     let mut helpers: Vec<HelperStart> = text
         .lines()
         .filter_map(|line| {

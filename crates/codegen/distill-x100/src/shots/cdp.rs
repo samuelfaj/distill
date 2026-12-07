@@ -10,19 +10,26 @@ use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
 use tungstenite::Message;
+use tungstenite::protocol::WebSocketConfig;
 
-use crate::Fail;
+use crate::{Fail, signals};
 
 const ACTION_TIMEOUT_MS: u64 = 10_000;
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 const STOPPED_ANSWERING: &str = "the browser stopped answering";
+/// The error a page returns once its viewport deadline passed, so the matrix
+/// can name the viewport and the limit the way upstream does.
+pub const VIEWPORT_STOPPED: &str =
+    "the page stopped answering before the viewport deadline";
 
 /// How a launched browser should treat sound.
 #[derive(Debug, Clone, Copy, Default)]
@@ -32,12 +39,14 @@ pub struct LaunchOptions {
 
 /// One browser process and its DevTools connection.
 pub struct Browser {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     profile: PathBuf,
     socket: tungstenite::WebSocket<TcpStream>,
     next_id: u64,
     events: Vec<Event>,
     requests: HashMap<String, String>,
+    dead: bool,
+    _cleanup: signals::Guard,
 }
 
 /// A protocol event kept for the caller, with the session it belongs to.
@@ -86,6 +95,9 @@ impl Browser {
             "--autoplay-policy=user-gesture-required",
         ]);
         command.arg(format!("--user-data-dir={}", profile.display()));
+        if running_as_root() {
+            command.arg("--no-sandbox");
+        }
         if !options.sound {
             command.arg("--mute-audio");
         }
@@ -93,8 +105,8 @@ impl Browser {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = match command.spawn() {
-            Ok(child) => child,
+        let child = match command.spawn() {
+            Ok(child) => Arc::new(Mutex::new(child)),
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&profile);
                 return Err(Fail::new(format!(
@@ -103,18 +115,33 @@ impl Browser {
                 )));
             }
         };
-        match connect(&mut child, &profile) {
-            Ok(socket) => Ok(Self {
-                child,
-                profile,
-                socket,
-                next_id: 1,
-                events: Vec::new(),
-                requests: HashMap::new(),
-            }),
+        match connect(&child, &profile) {
+            Ok(socket) => {
+                let cleanup_child = Arc::clone(&child);
+                let cleanup_profile = profile.clone();
+                let cleanup = signals::on_interrupt(move || {
+                    if let Ok(mut child) = cleanup_child.lock() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    let _ = std::fs::remove_dir_all(&cleanup_profile);
+                });
+                Ok(Self {
+                    child,
+                    profile,
+                    socket,
+                    next_id: 1,
+                    events: Vec::new(),
+                    requests: HashMap::new(),
+                    dead: false,
+                    _cleanup: cleanup,
+                })
+            }
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                if let Ok(mut child) = child.lock() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
                 let _ = std::fs::remove_dir_all(&profile);
                 Err(error)
             }
@@ -128,10 +155,26 @@ impl Browser {
         params: Value,
         session_id: Option<&str>,
     ) -> Result<Value, Fail> {
+        self.call_with_timeout(method, params, session_id, CALL_TIMEOUT)
+    }
+
+    fn call_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Value, Fail> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(id, method, &params, session_id)?;
-        self.await_response(id, CALL_TIMEOUT)
+        self.await_response(id, timeout)
+    }
+
+    /// False once the connection failed; the matrix relaunches the browser
+    /// once, as upstream checks `isConnected`.
+    pub fn is_connected(&self) -> bool {
+        !self.dead
     }
 
     /// Waits for one event and removes it from the queue.
@@ -167,13 +210,48 @@ impl Browser {
         taken
     }
 
-    /// Opens a tab and enables the page, runtime and network domains.
+    /// Opens a tab in a fresh browser context and enables the page, runtime,
+    /// network and log domains. The context is disposed when the page drops.
     pub fn new_page(&mut self) -> Result<Page<'_>, Fail> {
-        let target = self.call("Target.createTarget", json!({"url": "about:blank"}), None)?;
+        let context = self.call("Target.createBrowserContext", Value::Null, None)?;
+        let context_id = context
+            .get("browserContextId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Fail::new("the browser did not create a context"))?
+            .to_owned();
+        match self.open_page(&context_id) {
+            Ok((target_id, session_id)) => Ok(Page {
+                browser: self,
+                session_id,
+                target_id,
+                context_id,
+                deadline: None,
+                dpr: 1.0,
+                mobile: false,
+                touch: false,
+            }),
+            Err(error) => {
+                let _ = self.call(
+                    "Target.disposeBrowserContext",
+                    json!({"browserContextId": context_id}),
+                    None,
+                );
+                Err(error)
+            }
+        }
+    }
+
+    fn open_page(&mut self, context_id: &str) -> Result<(String, String), Fail> {
+        let target = self.call(
+            "Target.createTarget",
+            json!({"url": "about:blank", "browserContextId": context_id}),
+            None,
+        )?;
         let target_id = target
             .get("targetId")
             .and_then(Value::as_str)
-            .ok_or_else(|| Fail::new("the browser did not create a tab"))?;
+            .ok_or_else(|| Fail::new("the browser did not create a tab"))?
+            .to_owned();
         let attached = self.call(
             "Target.attachToTarget",
             json!({"targetId": target_id, "flatten": true}),
@@ -187,18 +265,13 @@ impl Browser {
         self.call("Page.enable", Value::Null, Some(&session_id))?;
         self.call("Runtime.enable", Value::Null, Some(&session_id))?;
         self.call("Network.enable", Value::Null, Some(&session_id))?;
+        self.call("Log.enable", Value::Null, Some(&session_id))?;
         self.call(
             "Page.setLifecycleEventsEnabled",
             json!({"enabled": true}),
             Some(&session_id),
         )?;
-        Ok(Page {
-            browser: self,
-            session_id,
-            dpr: 1.0,
-            mobile: false,
-            touch: false,
-        })
+        Ok((target_id, session_id))
     }
 
     fn send(
@@ -218,9 +291,13 @@ impl Browser {
             message.insert("sessionId".to_owned(), Value::from(session));
         }
         let text = Value::Object(message).to_string();
-        self.socket
-            .send(Message::text(text))
-            .map_err(|error| Fail::new(error.to_string()))
+        match self.socket.send(Message::text(text)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.dead = true;
+                Err(Fail::new(error.to_string()))
+            }
+        }
     }
 
     fn await_response(&mut self, id: u64, timeout: Duration) -> Result<Value, Fail> {
@@ -261,6 +338,7 @@ impl Browser {
                     });
                 }
                 Ok(Message::Close(_)) => {
+                    self.dead = true;
                     return Err(Fail::new("the browser closed the connection"));
                 }
                 Ok(
@@ -268,7 +346,10 @@ impl Browser {
                 ) => {}
                 Err(tungstenite::Error::Io(error))
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-                Err(error) => return Err(Fail::new(error.to_string())),
+                Err(error) => {
+                    self.dead = true;
+                    return Err(Fail::new(error.to_string()));
+                }
             }
         }
     }
@@ -293,10 +374,23 @@ impl Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         let _ = self.socket.close(None);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         let _ = std::fs::remove_dir_all(&self.profile);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata("/proc/self").is_ok_and(|metadata| metadata.uid() == 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn running_as_root() -> bool {
+    false
 }
 
 fn classify_frame(value: Value, requests: &mut HashMap<String, String>) -> Frame {
@@ -371,7 +465,7 @@ fn fresh_profile() -> Result<PathBuf, Fail> {
     Err(Fail::new("could not make a temporary browser profile"))
 }
 
-fn connect(child: &mut Child, profile: &Path) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
+fn connect(child: &Mutex<Child>, profile: &Path) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
     let active = profile.join("DevToolsActivePort");
     let deadline = Instant::now() + LAUNCH_TIMEOUT;
     loop {
@@ -380,7 +474,11 @@ fn connect(child: &mut Child, profile: &Path) -> Result<tungstenite::WebSocket<T
         {
             return connect_websocket(port, &path);
         }
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = child
+            .lock()
+            .map_err(|_| Fail::new("the browser process lock was poisoned"))?
+            .try_wait()?
+        {
             return Err(Fail::new(format!(
                 "the browser exited before it was ready ({status})"
             )));
@@ -394,13 +492,23 @@ fn connect(child: &mut Child, profile: &Path) -> Result<tungstenite::WebSocket<T
     }
 }
 
+/// A screenshot of a full page at dpr 3 is larger than tungstenite's default
+/// 16 MiB frame and 64 MiB message limits, so the driver sets no limit.
+fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(None)
+        .max_frame_size(None)
+}
+
 fn connect_websocket(port: u16, path: &str) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
     let stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let url = format!("ws://127.0.0.1:{port}{path}");
-    let (socket, _) = tungstenite::client::client(url.as_str(), stream)
-        .map_err(|error| Fail::new(format!("could not connect to the browser: {error}")))?;
+    let (socket, _) =
+        tungstenite::client::client_with_config(url.as_str(), stream, Some(websocket_config()))
+            .map_err(|error| Fail::new(format!("could not connect to the browser: {error}")))?;
     socket.get_ref().set_read_timeout(Some(READ_TIMEOUT))?;
     Ok(socket)
 }
@@ -409,18 +517,47 @@ fn connect_websocket(port: u16, path: &str) -> Result<tungstenite::WebSocket<Tcp
 pub struct Page<'a> {
     browser: &'a mut Browser,
     session_id: String,
+    target_id: String,
+    context_id: String,
+    deadline: Option<Instant>,
     dpr: f64,
     mobile: bool,
     touch: bool,
 }
 
-impl Page<'_> {
+impl<'a> Page<'a> {
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
 
+    /// Caps every command of this page at `deadline`, so a page whose main
+    /// thread stopped answering cannot hold the whole run.
+    pub fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
+    }
+
+    pub fn deadline_passed(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        self.deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+    }
+
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Fail> {
-        self.browser.call(method, params, Some(&self.session_id))
+        let timeout = match self.remaining() {
+            Some(remaining) if remaining.is_zero() => return Err(Fail::new(VIEWPORT_STOPPED)),
+            Some(remaining) => remaining.min(CALL_TIMEOUT),
+            None => CALL_TIMEOUT,
+        };
+        self.browser.call_with_timeout(
+            method,
+            params,
+            Some(&self.session_id),
+            timeout,
+        )
     }
 
     /// Emulates one screen size, its pixel density and touch support.
@@ -829,6 +966,21 @@ impl Page<'_> {
         }
         self.call("Input.dispatchKeyEvent", params)?;
         Ok(())
+    }
+}
+
+impl Drop for Page<'_> {
+    fn drop(&mut self) {
+        let _ = self.browser.call(
+            "Target.closeTarget",
+            json!({"targetId": self.target_id}),
+            None,
+        );
+        let _ = self.browser.call(
+            "Target.disposeBrowserContext",
+            json!({"browserContextId": self.context_id}),
+            None,
+        );
     }
 }
 

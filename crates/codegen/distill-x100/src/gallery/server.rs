@@ -628,13 +628,29 @@ impl Controller {
     }
 
     pub fn stop_all(&self) {
-        let ids: Vec<String> = {
-            let children = self.children.lock().expect("children");
-            self.closing.store(true, Ordering::SeqCst);
-            children.keys().cloned().collect()
-        };
-        for id in ids {
-            self.stop(&id);
+        self.closing.store(true, Ordering::SeqCst);
+        // A run that was between its `Starting` insert and its `Held` insert
+        // when this sweep passed has spawned its child after the sweep. It ends
+        // that child once it sees `closing`, so wait for the slot to resolve and
+        // sweep again; a slot stuck for a minute is not worth a hung shutdown.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (ids, starting) = {
+                let children = self.children.lock().expect("children");
+                (
+                    children.keys().cloned().collect::<Vec<_>>(),
+                    children
+                        .values()
+                        .any(|slot| matches!(slot, Slot::Starting { .. })),
+                )
+            };
+            for id in ids {
+                self.stop(&id);
+            }
+            if !starting || Instant::now() >= deadline {
+                return;
+            }
+            sleep(10);
         }
     }
 
@@ -1588,6 +1604,55 @@ mod tests {
         );
         assert!(controller.stop("run1"));
         assert!(!process_alive(pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_all_waits_for_a_run_that_was_still_starting_and_stops_it() {
+        let controller = Arc::new(Controller::new());
+        controller.children.lock().expect("children").insert(
+            "run1".to_owned(),
+            Slot::Starting {
+                url: "http://localhost:3000".to_owned(),
+                port: Some(3000),
+            },
+        );
+        let starter = {
+            let controller = Arc::clone(&controller);
+            thread::spawn(move || {
+                // The run spawns and records its child after the first sweep.
+                sleep(50);
+                let child = spawn_shell(
+                    "sleep 60",
+                    ShellOptions {
+                        detached: true,
+                        ..Default::default()
+                    },
+                )
+                .expect("spawn");
+                let pid = child.id();
+                controller.children.lock().expect("children").insert(
+                    "run1".to_owned(),
+                    Slot::Held(Held {
+                        child,
+                        url: String::new(),
+                        port: None,
+                    }),
+                );
+                pid
+            })
+        };
+        controller.stop_all();
+        let pid = starter.join().expect("starter");
+        assert!(!process_alive(pid));
+        assert!(
+            controller
+                .children
+                .lock()
+                .expect("children")
+                .get("run1")
+                .is_none()
+        );
     }
 
     #[test]

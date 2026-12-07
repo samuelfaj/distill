@@ -124,19 +124,18 @@ pub fn lint_source(source: &str, options: &LintOptions) -> Result<Report, String
     Ok(report)
 }
 
-fn build_units(
-    source: &str,
-    format: &str,
-    options: &LintOptions,
-) -> Result<Vec<Block>, String> {
+fn build_units(source: &str, format: &str, options: &LintOptions) -> Result<Vec<Block>, String> {
     if super::structured::is_entry_format(format) {
-        let entries = super::structured::parse_structured(source, format, options.column.as_deref())?;
+        let entries =
+            super::structured::parse_structured(source, format, options.column.as_deref())?;
         let chosen = if options.all_strings {
             entries
         } else {
             entries
                 .into_iter()
-                .filter(|entry| !entry.locked && super::json_source::looks_translatable(&entry.text))
+                .filter(|entry| {
+                    !entry.locked && super::json_source::looks_translatable(&entry.text)
+                })
                 .collect()
         };
         return Ok(chosen
@@ -598,6 +597,46 @@ mod tests {
             include_str!("fixtures/padded.demo"),
             include_str!("fixtures/padded.json"),
             &options("docs", "padded.demo"),
+        );
+    }
+
+    fn structured(source: &str, expected: &str, file: &str) {
+        let report = lint_source(
+            source,
+            &LintOptions {
+                file: Some(file.to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("lint");
+        let actual = serde_json::to_string_pretty(&report).expect("json");
+        assert_eq!(actual, expected.trim_end());
+    }
+
+    #[test]
+    fn fixture_structured_json_matches_upstream() {
+        structured(
+            include_str!("fixtures/structured_ui.json"),
+            include_str!("fixtures/structured_ui_report.json"),
+            "structured_ui.json",
+        );
+    }
+
+    #[test]
+    fn fixture_structured_csv_matches_upstream() {
+        structured(
+            include_str!("fixtures/structured_strings.csv"),
+            include_str!("fixtures/structured_strings_report.json"),
+            "structured_strings.csv",
+        );
+    }
+
+    #[test]
+    fn fixture_structured_android_matches_upstream() {
+        structured(
+            include_str!("fixtures/structured_android.xml"),
+            include_str!("fixtures/structured_android_report.json"),
+            "structured_android.xml",
         );
     }
 

@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use super::csv;
-use super::json_source::{self, JsonString};
+use super::json_source;
 use super::xml;
 
 #[derive(Clone, Debug)]
@@ -99,12 +99,7 @@ fn json_entries(source: &str) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
-const PROPERTY_ESCAPES: &[(char, &str)] = &[
-    ('n', "\n"),
-    ('t', "\t"),
-    ('r', "\r"),
-    ('f', "\u{c}"),
-];
+const PROPERTY_ESCAPES: &[(char, &str)] = &[('n', "\n"), ('t', "\t"), ('r', "\r"), ('f', "\u{c}")];
 
 fn decode_property(text: &str) -> String {
     static ESCAPE: OnceLock<Regex> = OnceLock::new();
@@ -166,9 +161,8 @@ fn encode_property(value: &str, unicode: bool) -> String {
 fn property_entries(source: &str) -> Vec<Entry> {
     static LINE: OnceLock<Regex> = OnceLock::new();
     static UNICODE: OnceLock<Regex> = OnceLock::new();
-    let pattern = LINE.get_or_init(|| {
-        Regex::new(r"^\s*((?:\\.|[^=:\s\\])+)(?:\s*[=:]\s*|\s+)(.*)$").unwrap()
-    });
+    let pattern = LINE
+        .get_or_init(|| Regex::new(r"^\s*((?:\\.|[^=:\s\\])+)(?:\s*[=:]\s*|\s+)(.*)$").unwrap());
     let unicode = UNICODE
         .get_or_init(|| Regex::new(r"\\u[0-9a-fA-F]{4}").unwrap())
         .is_match(source);
@@ -389,7 +383,7 @@ pub(crate) fn parse_structured(
                 })
                 .collect();
             unique_keys(&mut entries);
-    Ok(entries)
+            Ok(entries)
         }
         "xml" => {
             let mut entries: Vec<Entry> = xml::android_entries(source)?
@@ -406,7 +400,7 @@ pub(crate) fn parse_structured(
                 })
                 .collect();
             unique_keys(&mut entries);
-    Ok(entries)
+            Ok(entries)
         }
         other => Err(format!("Unknown structured format \"{other}\"")),
     }
@@ -424,7 +418,10 @@ pub(crate) fn skeleton_of(source: &str, entries: &[Entry]) -> String {
     if at <= source.len() {
         rest.push_str(&source[at..]);
     }
-    rest.replace("\r\n", "\n").replace('\r', "\n").trim_end().to_owned()
+    rest.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_end()
+        .to_owned()
 }
 
 pub(crate) fn apply_structured(
@@ -480,15 +477,12 @@ mod tests {
     #[test]
     fn applying_keeps_the_rest_of_the_file() {
         let source = "{\n  \"a\": \"Hello there\"\n}\n";
-        let out = apply_structured(
-            source,
-            "json",
-            &[("a".to_owned(), "Hi!".to_owned())],
-            None,
-        )
-        .unwrap();
+        let out =
+            apply_structured(source, "json", &[("a".to_owned(), "Hi!".to_owned())], None).unwrap();
         assert_eq!(out, "{\n  \"a\": \"Hi!\"\n}\n");
-        assert!(apply_structured(source, "json", &[("z".to_owned(), "x".to_owned())], None).is_err());
+        assert!(
+            apply_structured(source, "json", &[("z".to_owned(), "x".to_owned())], None).is_err()
+        );
     }
 
     #[test]

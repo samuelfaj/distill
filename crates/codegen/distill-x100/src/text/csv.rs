@@ -5,7 +5,8 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-const KEY_HEADER: &str = r"(?i)^(?:keys?|ids?|names?|terms?|identifiers?|string[ _-]?ids?|tokens?|resname|tag)$";
+const KEY_HEADER: &str =
+    r"(?i)^(?:keys?|ids?|names?|terms?|identifiers?|string[ _-]?ids?|tokens?|resname|tag)$";
 const SHOWN_COLUMNS: usize = 12;
 
 struct Cell {
@@ -70,10 +71,7 @@ fn parse_rows(source: &str, delimiter: u8) -> Result<Vec<Vec<Cell>>, String> {
                 i += 1;
                 loop {
                     let Some(close) = source[i..].find('"').map(|at| i + at) else {
-                        return Err(format!(
-                            "Unterminated quoted field at line {}",
-                            cell.line
-                        ));
+                        return Err(format!("Unterminated quoted field at line {}", cell.line));
                     };
                     cell.value.push_str(&source[i..close]);
                     if bytes.get(close + 1) == Some(&b'"') {
@@ -101,10 +99,7 @@ fn parse_rows(source: &str, delimiter: u8) -> Result<Vec<Vec<Cell>>, String> {
                     ));
                 }
             } else {
-                while i < length
-                    && bytes[i] != delimiter
-                    && bytes[i] != b'\n'
-                    && bytes[i] != b'\r'
+                while i < length && bytes[i] != delimiter && bytes[i] != b'\n' && bytes[i] != b'\r'
                 {
                     i += 1;
                 }
@@ -188,16 +183,14 @@ fn text_column(header: &[String], requested: Option<&str>) -> Result<usize, Stri
     {
         let wanted = requested.trim();
         let lower = wanted.to_lowercase();
-        let mut found = header
-            .iter()
-            .position(|name| name.to_lowercase() == lower);
-        if found.is_none() && wanted.chars().all(|c| c.is_ascii_digit()) {
-            if let Ok(number) = wanted.parse::<usize>()
-                && number >= 1
-                && number <= header.len()
-            {
-                found = Some(number - 1);
-            }
+        let mut found = header.iter().position(|name| name.to_lowercase() == lower);
+        if found.is_none()
+            && wanted.chars().all(|c| c.is_ascii_digit())
+            && let Ok(number) = wanted.parse::<usize>()
+            && number >= 1
+            && number <= header.len()
+        {
+            found = Some(number - 1);
         }
         return found.ok_or_else(|| {
             format!(
@@ -255,7 +248,10 @@ pub(crate) fn entries(source: &str, column: Option<&str>) -> Result<Vec<CsvEntry
     if rows.len() < 2 {
         return Ok(Vec::new());
     }
-    let header: Vec<String> = rows[0].iter().map(|cell| cell.value.trim().to_owned()).collect();
+    let header: Vec<String> = rows[0]
+        .iter()
+        .map(|cell| cell.value.trim().to_owned())
+        .collect();
     let text = text_column(&header, column)?;
     let key_at = key_column(&header, text);
     let mut entries = Vec::new();
@@ -290,7 +286,11 @@ mod tests {
 
     #[test]
     fn english_column_is_guessed_and_rows_are_keyed() {
-        let entries = entries("key,en,fr\nhello,\"Hi, there\",Salut\nbye,Bye,Au revoir\n", None).unwrap();
+        let entries = entries(
+            "key,en,fr\nhello,\"Hi, there\",Salut\nbye,Bye,Au revoir\n",
+            None,
+        )
+        .unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].key, "hello");
         assert_eq!(entries[0].value, "Hi, there");
@@ -301,7 +301,10 @@ mod tests {
     fn column_can_be_named_or_numbered() {
         let source = "id,label,text\n1,Press,Press the button\n";
         assert_eq!(entries(source, Some("label")).unwrap()[0].value, "Press");
-        assert_eq!(entries(source, Some("3")).unwrap()[0].value, "Press the button");
+        assert_eq!(
+            entries(source, Some("3")).unwrap()[0].value,
+            "Press the button"
+        );
         assert!(entries(source, Some("nope")).is_err());
     }
 

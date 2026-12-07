@@ -294,7 +294,12 @@ fn android_entry(frame: &Frame, parent: Option<&Frame>, inner_end: usize) -> Opt
         };
         format!("{name}[{selector}]")
     };
-    let translatable = |frame: &Frame| frame.attrs.get("translatable").is_some_and(|v| v == "false");
+    let translatable = |frame: &Frame| {
+        frame
+            .attrs
+            .get("translatable")
+            .is_some_and(|v| v == "false")
+    };
     Some(RawEntry {
         key,
         start: frame.inner,
@@ -326,16 +331,12 @@ impl Scanner<'_> {
                 continue;
             }
             if !valid_reference(&text[index + 1..]) {
-                return Err(XmlError::new(
-                    "A bare \"&\" (write &amp;)",
-                    from + index,
-                ));
+                return Err(XmlError::new("A bare \"&\" (write &amp;)", from + index));
             }
         }
         static REFERENCE: OnceLock<Regex> = OnceLock::new();
-        let reference = REFERENCE.get_or_init(|| {
-            Regex::new(r"&(?:([A-Za-z_][\w.-]*)|#(x[0-9A-Fa-f]+|\d+));").unwrap()
-        });
+        let reference = REFERENCE
+            .get_or_init(|| Regex::new(r"&(?:([A-Za-z_][\w.-]*)|#(x[0-9A-Fa-f]+|\d+));").unwrap());
         for caps in reference.captures_iter(text) {
             if let Some(numeric) = caps.get(2) {
                 let code = if numeric.as_str().starts_with('x') {
@@ -373,7 +374,10 @@ impl Scanner<'_> {
         let chunk = &self.source[from..to];
         if self.stack.is_empty() {
             if let Some(offset) = chunk.find(|c: char| !c.is_whitespace()) {
-                return Err(XmlError::new("Text outside the root element", from + offset));
+                return Err(XmlError::new(
+                    "Text outside the root element",
+                    from + offset,
+                ));
             }
             return Ok(());
         }
@@ -395,6 +399,13 @@ impl Scanner<'_> {
         static CONTROL: OnceLock<Regex> = OnceLock::new();
         static DECLARATION: OnceLock<Regex> = OnceLock::new();
         static DOCTYPE_ENTITY: OnceLock<Regex> = OnceLock::new();
+        let declaration_re = DECLARATION.get_or_init(|| {
+            Regex::new(
+                r#"^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]*"|'1\.[0-9]*')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][\w.-]*"|'[A-Za-z][\w.-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>$"#,
+            )
+            .unwrap()
+        });
+        let entity = DOCTYPE_ENTITY.get_or_init(|| Regex::new(r"<!ENTITY\s+([^\s%]+)").unwrap());
         let source = self.source;
         let control = CONTROL.get_or_init(|| {
             Regex::new("[\u{0}-\u{8}\u{b}\u{c}\u{e}-\u{1f}\u{fffe}\u{ffff}]").unwrap()
@@ -429,7 +440,10 @@ impl Scanner<'_> {
                 i = close + 3;
             } else if source[open..].starts_with("<![CDATA[") {
                 if self.stack.is_empty() {
-                    return Err(XmlError::new("A CDATA section outside the root element", open));
+                    return Err(XmlError::new(
+                        "A CDATA section outside the root element",
+                        open,
+                    ));
                 }
                 let Some(close) = source[open + 9..].find("]]>").map(|at| open + 9 + at) else {
                     return Err(XmlError::new("A CDATA section is never closed", open));
@@ -451,14 +465,11 @@ impl Scanner<'_> {
                     ));
                 }
                 let Some(close) = source[name_end..].find("?>").map(|at| name_end + at) else {
-                    return Err(XmlError::new("A processing instruction is never closed", open));
+                    return Err(XmlError::new(
+                        "A processing instruction is never closed",
+                        open,
+                    ));
                 };
-                let declaration_re = DECLARATION.get_or_init(|| {
-                    Regex::new(
-                        r#"^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]*"|'1\.[0-9]*')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][\w.-]*"|'[A-Za-z][\w.-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>$"#,
-                    )
-                    .unwrap()
-                });
                 if declaration && !declaration_re.is_match(&source[open..close + 2]) {
                     return Err(XmlError::new(
                         "The XML declaration is malformed. Write <?xml version=\"1.0\" encoding=\"utf-8\"?>",
@@ -472,9 +483,6 @@ impl Scanner<'_> {
                 if doctype.contains("PUBLIC") || doctype.contains("SYSTEM") {
                     self.any_entity = true;
                 }
-                let entity = DOCTYPE_ENTITY.get_or_init(|| {
-                    Regex::new(r"<!ENTITY\s+([^\s%]+)").unwrap()
-                });
                 for caps in entity.captures_iter(doctype) {
                     self.allowed.push(caps.get(1).unwrap().as_str().to_owned());
                 }
@@ -492,10 +500,7 @@ impl Scanner<'_> {
                     ));
                 }
                 let Some(top) = self.stack.pop() else {
-                    return Err(XmlError::new(
-                        format!("</{name}> has no opening tag"),
-                        open,
-                    ));
+                    return Err(XmlError::new(format!("</{name}> has no opening tag"), open));
                 };
                 if top.name != name {
                     return Err(XmlError::new(
@@ -558,10 +563,7 @@ impl Scanner<'_> {
                         _ => {}
                     }
                     if end >= length {
-                        return Err(XmlError::new(
-                            format!("<{name}> is never closed"),
-                            open,
-                        ));
+                        return Err(XmlError::new(format!("<{name}> is never closed"), open));
                     }
                     if end == gap_start {
                         return Err(XmlError::new(
@@ -750,7 +752,6 @@ pub(crate) struct AndroidProblem {
 
 pub(crate) struct XmlInspection {
     pub error: Option<(String, usize)>,
-    pub root: Option<String>,
     pub android: Vec<AndroidProblem>,
 }
 
@@ -766,11 +767,10 @@ pub(crate) struct AndroidEntry {
 
 pub(crate) fn inspect_xml(source: &str) -> XmlInspection {
     match scan(source) {
-        Ok((root, android, _)) => {
+        Ok((_root, android, _)) => {
             let starts = line_starts(source);
             XmlInspection {
                 error: None,
-                root: Some(root),
                 android: android
                     .into_iter()
                     .map(|problem| AndroidProblem {
@@ -783,7 +783,6 @@ pub(crate) fn inspect_xml(source: &str) -> XmlInspection {
         }
         Err(error) => XmlInspection {
             error: Some((error.message, line_at(&line_starts(source), error.at))),
-            root: None,
             android: Vec::new(),
         },
     }
@@ -818,12 +817,18 @@ pub(crate) fn android_entries(source: &str) -> Result<Vec<AndroidEntry>, String>
 pub(crate) fn is_android_resources(source: &str, file: Option<&str>) -> bool {
     static PATH: OnceLock<Regex> = OnceLock::new();
     static HINT: OnceLock<Regex> = OnceLock::new();
-    let path = PATH.get_or_init(|| Regex::new(r"(?:^|[\\/])values(?:-[\w+-]+)?[\\/][^\\/]+$").unwrap());
+    let path =
+        PATH.get_or_init(|| Regex::new(r"(?:^|[\\/])values(?:-[\w+-]+)?[\\/][^\\/]+$").unwrap());
     if file.is_some_and(|file| path.is_match(file)) {
         return true;
     }
-    HINT.get_or_init(|| Regex::new(r#"xmlns:(?:xliff|tools)=|<plurals\b|<string-array\b|\btranslatable="|@string/|\\'"#).unwrap())
-        .is_match(source)
+    HINT.get_or_init(|| {
+        Regex::new(
+            r#"xmlns:(?:xliff|tools)=|<plurals\b|<string-array\b|\btranslatable="|@string/|\\'"#,
+        )
+        .unwrap()
+    })
+    .is_match(source)
 }
 
 #[cfg(test)]
@@ -851,7 +856,14 @@ mod tests {
         let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
         assert_eq!(
             keys,
-            vec!["hello", "farewell", "apples[one]", "apples[other]", "colors[0]", "colors[1]"]
+            vec![
+                "hello",
+                "farewell",
+                "apples[one]",
+                "apples[other]",
+                "colors[0]",
+                "colors[1]"
+            ]
         );
         assert_eq!(entries[0].value, "Hello there");
         assert_eq!(entries[0].text, "Hello there");
@@ -869,7 +881,8 @@ mod tests {
 
     #[test]
     fn an_unescaped_apostrophe_is_reported() {
-        let inspection = inspect_xml("<resources><string name=\"a\">It's here</string></resources>");
+        let inspection =
+            inspect_xml("<resources><string name=\"a\">It's here</string></resources>");
         assert!(inspection.error.is_none());
         assert_eq!(inspection.android.len(), 1);
         assert_eq!(inspection.android[0].problem, "apostrophe");

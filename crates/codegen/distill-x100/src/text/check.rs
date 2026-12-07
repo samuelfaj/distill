@@ -20,8 +20,8 @@ use super::model::{Finding, Report};
 use super::moved::moved_facts;
 use super::profiles::infer_profile;
 use super::report::counted;
+use super::structured::{is_entry_format, kv_comments, parse_structured};
 use super::text::{is_latin_script, js_number, round};
-use super::structured::{is_entry_format, kv_comments, parse_structured, skeleton_of};
 use super::voice::{Collector, Voice, add_voice, compare_voice};
 
 const WRAPPER_RULES: &[&str] = &["chatbot-residue", "template-leftover"];
@@ -1244,7 +1244,13 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
         } else {
             compare_prose(&was, &now, english, &mut c);
         }
-        compare_xml(before, after, &mut c, options.file.as_deref(), format == "xml");
+        compare_xml(
+            before,
+            after,
+            &mut c,
+            options.file.as_deref(),
+            format == "xml",
+        );
     }
     if strings.is_some() && english {
         let before_voice = c.voice_before;
@@ -1264,18 +1270,20 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
         let was_report = lint_source(&was, &lint_options);
         let now_report = lint_source(&now, &lint_options);
         if let (Ok(was_report), Ok(now_report)) = (was_report, now_report) {
-        wrapper_error(&was, &now, &context, &mut c).ok();
-        lint_warnings(
-            &was_report,
-            &now_report,
-            &context,
-            &mut c,
-            english,
-            max_growth,
-        )
-        .ok();
-        let sentence_report: Option<SentenceReport> =
-            if format == "prose" && !identical && !after.trim().is_empty() && is_latin_script(&was)
+            wrapper_error(&was, &now, &context, &mut c).ok();
+            lint_warnings(
+                &was_report,
+                &now_report,
+                &context,
+                &mut c,
+                english,
+                max_growth,
+            )
+            .ok();
+            let sentence_report: Option<SentenceReport> = if format == "prose"
+                && !identical
+                && !after.trim().is_empty()
+                && is_latin_script(&was)
             {
                 Some(compare_sentences(
                     &was,
@@ -1286,62 +1294,62 @@ pub(crate) fn check_rewrite(before: &str, after: &str, options: &CheckOptions) -
             } else {
                 None
             };
-        let sentences_stats = sentence_report.as_ref().and_then(|sentences| {
-            moved_facts(sentences, &mut c, &was, &now, options.file.as_deref());
-            if english {
-                Some(sentence_changes(
-                    sentences,
-                    &was_report.findings,
-                    &profile,
-                    &level,
-                    &mut c,
-                ))
+            let sentences_stats = sentence_report.as_ref().and_then(|sentences| {
+                moved_facts(sentences, &mut c, &was, &now, options.file.as_deref());
+                if english {
+                    Some(sentence_changes(
+                        sentences,
+                        &was_report.findings,
+                        &profile,
+                        &level,
+                        &mut c,
+                    ))
+                } else {
+                    None
+                }
+            });
+            let growth = if was_report.metrics.words.0 != 0.0 {
+                now_report.metrics.words.0 / was_report.metrics.words.0
             } else {
-                None
-            }
-        });
-        let growth = if was_report.metrics.words.0 != 0.0 {
-            now_report.metrics.words.0 / was_report.metrics.words.0
-        } else {
-            1.0
-        };
-        stats = Some(Stats {
-            changes: Changes {
-                tells: tell_changes(&was_report, &now_report),
-                sentences: sentences_stats,
-                facts: c.facts.clone(),
-                strings: strings.map(|(total, changed)| StringsChanges {
-                    total,
-                    changed,
-                    shorter: c.lengths.0,
-                    longer: c.lengths.1,
-                }),
-            },
-            words: Words {
-                before: was_report.metrics.words.0 as usize,
-                after: now_report.metrics.words.0 as usize,
-                growth: round(growth, 2).into(),
-            },
-            slop: ScorePair {
-                before: was_report.scores.slop.0.into(),
-                after: now_report.scores.slop.0.into(),
-                before_band: was_report.scores.slop_band.clone(),
-                after_band: now_report.scores.slop_band.clone(),
-            },
-            clarity: ScorePair {
-                before: was_report.scores.clarity.0.into(),
-                after: now_report.scores.clarity.0.into(),
-                before_band: was_report.scores.clarity_band.clone(),
-                after_band: now_report.scores.clarity_band.clone(),
-            },
-            burstiness: BurstPair {
-                before: was_report.metrics.burstiness.0.into(),
-                after: now_report.metrics.burstiness.0.into(),
-                before_band: burstiness_band(&was_report),
-                after_band: burstiness_band(&now_report),
-            },
-            strings: strings.map(|(total, changed)| StringsStats { total, changed }),
-        });
+                1.0
+            };
+            stats = Some(Stats {
+                changes: Changes {
+                    tells: tell_changes(&was_report, &now_report),
+                    sentences: sentences_stats,
+                    facts: c.facts.clone(),
+                    strings: strings.map(|(total, changed)| StringsChanges {
+                        total,
+                        changed,
+                        shorter: c.lengths.0,
+                        longer: c.lengths.1,
+                    }),
+                },
+                words: Words {
+                    before: was_report.metrics.words.0 as usize,
+                    after: now_report.metrics.words.0 as usize,
+                    growth: round(growth, 2).into(),
+                },
+                slop: ScorePair {
+                    before: was_report.scores.slop.0.into(),
+                    after: now_report.scores.slop.0.into(),
+                    before_band: was_report.scores.slop_band.clone(),
+                    after_band: now_report.scores.slop_band.clone(),
+                },
+                clarity: ScorePair {
+                    before: was_report.scores.clarity.0.into(),
+                    after: now_report.scores.clarity.0.into(),
+                    before_band: was_report.scores.clarity_band.clone(),
+                    after_band: now_report.scores.clarity_band.clone(),
+                },
+                burstiness: BurstPair {
+                    before: was_report.metrics.burstiness.0.into(),
+                    after: now_report.metrics.burstiness.0.into(),
+                    before_band: burstiness_band(&was_report),
+                    after_band: burstiness_band(&now_report),
+                },
+                strings: strings.map(|(total, changed)| StringsStats { total, changed }),
+            });
         }
     }
     CheckResult {
@@ -1367,7 +1375,6 @@ fn non_empty_lines(source: &str) -> Vec<(usize, String)> {
         .filter(|(_, text)| !text.trim().is_empty())
         .collect()
 }
-
 
 struct StructuredView {
     key: String,
@@ -1438,7 +1445,9 @@ fn json_skeleton(source: &str) -> Result<String, String> {
         cursor = string.end;
     }
     out.push_str(&source[cursor..]);
-    Ok(regex(&SPACE, r"[\s\u{feff}]+").replace_all(&out, "").into_owned())
+    Ok(regex(&SPACE, r"[\s\u{feff}]+")
+        .replace_all(&out, "")
+        .into_owned())
 }
 
 fn skeleton_of_views(source: &str, views: &[StructuredView]) -> String {
@@ -1500,11 +1509,17 @@ fn compare_structured(
         if before_skeleton != after_skeleton {
             c.error(
                 "structure-changed",
-                "keys, numbers, booleans, nesting or order changed outside the string values".to_owned(),
+                "keys, numbers, booleans, nesting or order changed outside the string values"
+                    .to_owned(),
             );
         }
     }
-    if format == "csv" && skeleton_of_views(before, &was) != skeleton_of_views(after, &now) {
+    let csv_skeleton = |source: &str, column: Option<&str>| {
+        parse_structured(source, "csv", column)
+            .map(|entries| super::structured::skeleton_of(source, &entries))
+            .unwrap_or_default()
+    };
+    if format == "csv" && csv_skeleton(before, column) != csv_skeleton(after, column) {
         c.error(
             "structure-changed",
             "a header, key, delimiter, row or cell outside the text column changed".to_owned(),
@@ -1599,7 +1614,10 @@ fn compare_xml(
     file: Option<&str>,
     syntax_reported: bool,
 ) {
-    let trimmed = before.strip_prefix('\u{feff}').unwrap_or(before).trim_start();
+    let trimmed = before
+        .strip_prefix('\u{feff}')
+        .unwrap_or(before)
+        .trim_start();
     if !trimmed.starts_with('<') {
         return;
     }
@@ -1620,9 +1638,8 @@ fn compare_xml(
     if !super::xml::is_android_resources(before, file) {
         return;
     }
-    let key_of = |problem: &super::xml::AndroidProblem| {
-        format!("{}\n{}", problem.problem, problem.string)
-    };
+    let key_of =
+        |problem: &super::xml::AndroidProblem| format!("{}\n{}", problem.problem, problem.string);
     let mut known: HashMap<String, usize> = HashMap::new();
     for problem in &was.android {
         *known.entry(key_of(problem)).or_insert(0) += 1;
@@ -1640,7 +1657,7 @@ fn compare_xml(
             problem.string.clone()
         };
         let message = format!(
-            "line {}: {}: \"{}\"" ,
+            "line {}: {}: \"{}\"",
             problem.line,
             super::xml::android_problem_message(problem.problem),
             shown

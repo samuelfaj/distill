@@ -22,7 +22,6 @@ pub(crate) struct ListedString {
     pub key: String,
     pub value: String,
     pub text: String,
-    pub line: usize,
 }
 
 pub(crate) struct Listed {
@@ -37,7 +36,9 @@ pub(crate) fn strings_format(file: &str, requested: Option<&str>, source: &str) 
     {
         return requested.to_owned();
     }
-    structured_format(Some(file), source).unwrap_or("lines").to_owned()
+    structured_format(Some(file), source)
+        .unwrap_or("lines")
+        .to_owned()
 }
 
 pub(crate) fn markup_document(file: &str) -> bool {
@@ -56,7 +57,6 @@ fn line_entries(source: &str) -> Vec<ListedString> {
                 key: format!("line {}", index + 1),
                 text: value.clone(),
                 value,
-                line: index + 1,
             }
         })
         .filter(|entry| !entry.value.trim().is_empty())
@@ -82,12 +82,13 @@ pub(crate) fn list_strings(
     let total = entries.len();
     let editable: Vec<ListedString> = entries
         .into_iter()
-        .filter(|entry| all_strings || (!entry.locked && json_source::looks_translatable(&entry.text)))
+        .filter(|entry| {
+            all_strings || (!entry.locked && json_source::looks_translatable(&entry.text))
+        })
         .map(|entry| ListedString {
             key: entry.key,
             value: entry.value,
             text: entry.text,
-            line: entry.line,
         })
         .collect();
     let note = if format == "json" && editable.is_empty() {

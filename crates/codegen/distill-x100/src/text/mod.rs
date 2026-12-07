@@ -143,6 +143,9 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         "begin" => run_begin(ctx, rest),
         "finish" => run_finish(ctx, rest),
         "restore" => run_restore(ctx, rest),
+        "strings" => strings_cmd::run_strings(ctx, rest),
+        "apply" => apply::run_apply(ctx, rest),
+        "audit" => audit::run_audit(ctx, rest),
         "--help" | "-h" | "help" => {
             ctx.say(USAGE);
             Ok(0)

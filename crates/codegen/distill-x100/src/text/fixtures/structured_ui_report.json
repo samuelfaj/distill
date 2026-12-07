@@ -1,0 +1,61 @@
+{
+  "file": "structured_ui.json",
+  "format": "json",
+  "profile": "ui",
+  "profileInferred": true,
+  "level": "standard",
+  "english": true,
+  "leftOut": 0,
+  "metrics": {
+    "words": 38,
+    "sentences": 6,
+    "meanSentence": 6.3,
+    "stdevSentence": 2.9,
+    "burstiness": 0.45,
+    "grade": 3.3,
+    "ease": 82.4
+  },
+  "scores": {
+    "slop": 5,
+    "slopBand": "light",
+    "clarity": 0,
+    "clarityBand": "clear"
+  },
+  "totals": {
+    "slopWeight": 1.5,
+    "clarityWeight": 0,
+    "findings": 1
+  },
+  "byRule": [
+    {
+      "rule": "ui-fluff",
+      "kind": "slop",
+      "count": 1,
+      "weight": 1.5
+    }
+  ],
+  "findings": [
+    {
+      "rule": "ui-fluff",
+      "kind": "slop",
+      "group": "ui",
+      "line": 4,
+      "quote": "Start your journey today",
+      "weight": 1.5,
+      "match": "Start your journey",
+      "key": "home.subtitle"
+    }
+  ],
+  "worst": [
+    {
+      "line": 4,
+      "key": "home.subtitle",
+      "weight": 1.5,
+      "rules": [
+        "ui-fluff"
+      ]
+    }
+  ],
+  "sourceKind": "code",
+  "guessedUi": null
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Home screen -->
+    <string name="home_title">Welcome to our wonderful application, where you can do so many things</string>
+    <string name="home_subtitle">Start your journey today</string>
+    <string name="farewell" translatable="false">Bye</string>
+    <plurals name="cart_items">
+        <item quantity="one">One item is waiting in your cart</item>
+        <item quantity="other">Many items are waiting in your cart</item>
+    </plurals>
+</resources>

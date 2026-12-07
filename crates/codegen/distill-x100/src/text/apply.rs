@@ -27,9 +27,7 @@ fn usage(message: impl Into<String>) -> Fail {
 
 fn read_text(path: &str) -> Result<(String, Encoding), Fail> {
     let name = if path == "-" { "stdin" } else { path };
-    if path != "-"
-        && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
-    {
+    if path != "-" && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(usage(format!(
             "{name} is a folder. Name one file, or use \"100x text begin {name}\" and \"100x text finish\" to check every file in it"
         )));
@@ -116,7 +114,8 @@ fn apply_edits(
             .and_then(|caps| caps.get(1))
             .and_then(|digits| digits.as_str().parse::<usize>().ok())
             .map(|line| line.saturating_sub(1));
-        let Some(index) = index.filter(|index| *index < lines.len() && !lines[*index].trim().is_empty())
+        let Some(index) =
+            index.filter(|index| *index < lines.len() && !lines[*index].trim().is_empty())
         else {
             return Err(format!("No string at key \"{key}\""));
         };
@@ -199,8 +198,8 @@ pub(crate) fn run_apply(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Fail::from(error)
         }
     })?;
-    let edits: Value = serde_json::from_str(&raw)
-        .map_err(|_| usage(format!("{edits_path} is not valid JSON")))?;
+    let edits: Value =
+        serde_json::from_str(&raw).map_err(|_| usage(format!("{edits_path} is not valid JSON")))?;
     let Value::Object(object) = &edits else {
         return Err(usage(
             "the edits file must be a JSON object that maps key to new text",

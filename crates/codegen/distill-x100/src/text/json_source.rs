@@ -235,7 +235,10 @@ impl<'a> Parser<'a> {
     fn read_value(&mut self, path: &[Part], strings: &mut Vec<JsonString>) -> Result<(), String> {
         self.skip_space()?;
         if path.len() > MAX_DEPTH {
-            return self.fail(&format!("Nested more than {MAX_DEPTH} levels deep"), self.pos);
+            return self.fail(
+                &format!("Nested more than {MAX_DEPTH} levels deep"),
+                self.pos,
+            );
         }
         match self.peek() {
             Some(b'"') => {
@@ -360,10 +363,7 @@ pub(crate) fn path_key(path: &[Part]) -> String {
 }
 
 pub(crate) fn entry_key(entry: &JsonString) -> String {
-    entry
-        .name
-        .clone()
-        .unwrap_or_else(|| path_key(&entry.path))
+    entry.name.clone().unwrap_or_else(|| path_key(&entry.path))
 }
 
 fn non_prose(value: &str) -> bool {

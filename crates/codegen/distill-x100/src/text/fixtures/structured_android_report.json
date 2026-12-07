@@ -1,0 +1,61 @@
+{
+  "file": "structured_android.xml",
+  "format": "xml",
+  "profile": "ui",
+  "profileInferred": true,
+  "level": "standard",
+  "english": true,
+  "leftOut": 0,
+  "metrics": {
+    "words": 30,
+    "sentences": 4,
+    "meanSentence": 7.5,
+    "stdevSentence": 2.9,
+    "burstiness": 0.38,
+    "grade": 4.6,
+    "ease": 75.1
+  },
+  "scores": {
+    "slop": 5,
+    "slopBand": "light",
+    "clarity": 0,
+    "clarityBand": "clear"
+  },
+  "totals": {
+    "slopWeight": 1.5,
+    "clarityWeight": 0,
+    "findings": 1
+  },
+  "byRule": [
+    {
+      "rule": "ui-fluff",
+      "kind": "slop",
+      "count": 1,
+      "weight": 1.5
+    }
+  ],
+  "findings": [
+    {
+      "rule": "ui-fluff",
+      "kind": "slop",
+      "group": "ui",
+      "line": 5,
+      "quote": "Start your journey today",
+      "weight": 1.5,
+      "match": "Start your journey",
+      "key": "home_subtitle"
+    }
+  ],
+  "worst": [
+    {
+      "line": 5,
+      "key": "home_subtitle",
+      "weight": 1.5,
+      "rules": [
+        "ui-fluff"
+      ]
+    }
+  ],
+  "sourceKind": null,
+  "guessedUi": null
+}

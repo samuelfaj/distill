@@ -2,7 +2,6 @@
 //! `100x text audit`: inconsistent capitalization, punctuation and wording
 //! (upstream `lib/audit.mjs` and `runAudit`).
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -29,7 +28,10 @@ const FORMAT_NAMES: &[&str] = &["auto", "prose", "lines", "json", "kv", "csv", "
 
 const FAMILIES: &[(&str, &[&str])] = &[
     ("leave the app", &["quit", "exit", "leave"]),
-    ("settings", &["settings", "options", "preferences", "configuration"]),
+    (
+        "settings",
+        &["settings", "options", "preferences", "configuration"],
+    ),
     ("remove", &["delete", "remove", "erase", "discard"]),
     ("dismiss", &["cancel", "dismiss", "abort", "never mind"]),
     ("confirm", &["ok", "okay", "confirm", "accept", "got it"]),
@@ -42,7 +44,10 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("input verb", &["click", "tap", "press", "hit"]),
     ("email", &["email", "e-mail"]),
     ("turn on", &["enable", "turn on", "activate", "switch on"]),
-    ("turn off", &["disable", "turn off", "deactivate", "switch off"]),
+    (
+        "turn off",
+        &["disable", "turn off", "deactivate", "switch off"],
+    ),
     (
         "user name",
         &["username", "user name", "nickname", "display name"],
@@ -113,13 +118,6 @@ struct Prepared {
     text: String,
     words: Vec<String>,
     label: bool,
-}
-
-fn replace_all(text: &str, pattern: &str, replacement: &str) -> String {
-    Regex::new(pattern)
-        .unwrap()
-        .replace_all(text, replacement)
-        .into_owned()
 }
 
 fn mask_for_audit(value: &str) -> String {
@@ -221,7 +219,7 @@ fn trim_unit(word: &str) -> String {
 
 fn all_x_word_digit(word: &str) -> bool {
     word.chars()
-        .all(|c| c == 'X' || c.is_ascii_digit() || c == '_' || !(c.is_alphanumeric() || c == '_'))
+        .all(|c| c == 'X' || c.is_ascii_digit() || c == '_' || !c.is_alphanumeric())
 }
 
 fn acronym_shape(word: &str) -> bool {
@@ -237,10 +235,7 @@ fn capitalization(words: &[String]) -> Option<&'static str> {
     let paren = PAREN.get_or_init(|| Regex::new(r"\([^)]*\)").unwrap());
     let outside = paren.replace_all(&joined, " ");
     let list: Vec<String> = {
-        let split: Vec<String> = outside
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
+        let split: Vec<String> = outside.split_whitespace().map(str::to_owned).collect();
         if split.is_empty() {
             words.to_vec()
         } else {
@@ -356,8 +351,15 @@ fn minority(
     }
     found.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
     let majority = found[0].0.clone();
-    let counts = found.iter().map(|(kind, list)| (kind.clone(), list.len())).collect();
-    let members = found.iter().skip(1).flat_map(|(_, list)| list.clone()).collect();
+    let counts = found
+        .iter()
+        .map(|(kind, list)| (kind.clone(), list.len()))
+        .collect();
+    let members = found
+        .iter()
+        .skip(1)
+        .flat_map(|(_, list)| list.clone())
+        .collect();
     Some(Minority {
         majority,
         counts,
@@ -386,7 +388,11 @@ fn unique_by_key(items: Vec<Example>) -> Vec<Example> {
     out
 }
 
-fn tally(prepared: &[Prepared], items: &[usize], pick: impl Fn(&Prepared) -> Option<String>) -> Vec<(String, usize)> {
+fn tally(
+    prepared: &[Prepared],
+    items: &[usize],
+    pick: impl Fn(&Prepared) -> Option<String>,
+) -> Vec<(String, usize)> {
     let mut counts: Vec<(String, usize)> = Vec::new();
     for index in items {
         let Some(value) = pick(&prepared[*index]) else {
@@ -402,7 +408,9 @@ fn tally(prepared: &[Prepared], items: &[usize], pick: impl Fn(&Prepared) -> Opt
 }
 
 fn endings_of(prepared: &[Prepared], items: &[usize]) -> Map<String, Value> {
-    counts_to_json(&tally(prepared, items, |entry| Some(ending(&entry.text).to_owned())))
+    counts_to_json(&tally(prepared, items, |entry| {
+        Some(ending(&entry.text).to_owned())
+    }))
 }
 
 fn placeholder_style(token: &str) -> Option<&'static str> {
@@ -425,8 +433,7 @@ fn placeholder_style(token: &str) -> Option<&'static str> {
     if token.len() > 2 && token.starts_with('%') && token.ends_with('%') {
         return Some("percent pairs %x%");
     }
-    if token.starts_with('%') {
-        let rest = &token[1..];
+    if let Some(rest) = token.strip_prefix('%') {
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         if !digits.is_empty() && digits.len() <= 2 {
             return Some("numbered %1");
@@ -436,9 +443,14 @@ fn placeholder_style(token: &str) -> Option<&'static str> {
     if token.len() > 2 && token.starts_with('$') && token.ends_with('$') {
         return Some("dollar pairs $X$");
     }
-    if token.starts_with("\\V") || token.starts_with("\\N") || token.starts_with("\\P")
-        || token.starts_with("\\v") || token.starts_with("\\n") || token.starts_with("\\p")
-        || token.starts_with("\\G") || token.starts_with("\\g")
+    if token.starts_with("\\V")
+        || token.starts_with("\\N")
+        || token.starts_with("\\P")
+        || token.starts_with("\\v")
+        || token.starts_with("\\n")
+        || token.starts_with("\\p")
+        || token.starts_with("\\G")
+        || token.starts_with("\\g")
     {
         return Some("RPG Maker codes \\V[1]");
     }
@@ -630,7 +642,8 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
                     "{} messages start with a lowercase letter",
                     lower_starts.len()
                 ),
-                advice: "Start sentences with a capital unless it is a deliberate style.".to_owned(),
+                advice: "Start sentences with a capital unless it is a deliberate style."
+                    .to_owned(),
                 examples: sample(&prepared, &lower_starts),
             });
         }
@@ -648,8 +661,9 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
                     shouting.len(),
                     messages.len()
                 ),
-                advice: "Keep \"!\" for real celebration. Errors and neutral status never take one."
-                    .to_owned(),
+                advice:
+                    "Keep \"!\" for real celebration. Errors and neutral status never take one."
+                        .to_owned(),
                 examples: sample(&prepared, &shouting),
             });
         }
@@ -668,8 +682,9 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
                     polite.len(),
                     messages.len()
                 ),
-                advice: "Use \"please\" only where you ask for a real effort or apologize for a delay."
-                    .to_owned(),
+                advice:
+                    "Use \"please\" only where you ask for a real effort or apologize for a delay."
+                        .to_owned(),
                 examples: sample(&prepared, &polite),
             });
         }
@@ -679,8 +694,7 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
             .copied()
             .filter(|index| {
                 let entry = &prepared[*index];
-                (entry.label && entry.text.chars().count() > 30)
-                    || entry.text.chars().count() > 160
+                (entry.label && entry.text.chars().count() > 30) || entry.text.chars().count() > 160
             })
             .collect();
         overlong.sort_by(|a, b| {
@@ -723,7 +737,10 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
             .into_iter()
             .map(|(_, list)| list)
             .filter(|list| {
-                let mut texts: Vec<&str> = list.iter().map(|index| prepared[*index].text.as_str()).collect();
+                let mut texts: Vec<&str> = list
+                    .iter()
+                    .map(|index| prepared[*index].text.as_str())
+                    .collect();
                 texts.sort_unstable();
                 texts.dedup();
                 texts.len() > 1
@@ -765,7 +782,11 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
             advice: "Use one. The single character \"…\" is the typographic choice.".to_owned(),
             examples: sample(
                 &prepared,
-                if dots.len() <= chars.len() { &dots } else { &chars },
+                if dots.len() <= chars.len() {
+                    &dots
+                } else {
+                    &chars
+                },
             ),
         });
     }
@@ -850,7 +871,10 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
     if !prose {
         let we = WE.get_or_init(|| Regex::new(r"(?i)\b(?:we|our|us|we're|we've)\b").unwrap());
         let you = YOU.get_or_init(|| Regex::new(r"(?i)\b(?:you|your|you're|you've)\b").unwrap());
-        let we_count = prepared.iter().filter(|entry| we.is_match(&entry.text)).count();
+        let we_count = prepared
+            .iter()
+            .filter(|entry| we.is_match(&entry.text))
+            .count();
         let you_count = prepared
             .iter()
             .filter(|entry| you.is_match(&entry.text))
@@ -922,16 +946,13 @@ fn format_audit(report: &Report, file: &str) -> String {
             .to_owned(),
         );
     }
+    static SPACE: OnceLock<Regex> = OnceLock::new();
+    let space = SPACE.get_or_init(|| Regex::new(r"\s+").unwrap());
     for finding in &report.findings {
         lines.push(format!("  - {}", finding.title));
         lines.push(format!("      {}", finding.advice));
         for example in &finding.examples {
-            static SPACE: OnceLock<Regex> = OnceLock::new();
-            let value = SPACE
-                .get_or_init(|| Regex::new(r"\s+").unwrap())
-                .replace_all(&example.value, " ")
-                .trim()
-                .to_owned();
+            let value = space.replace_all(&example.value, " ").trim().to_owned();
             lines.push(format!("      {}: \"{value}\"", example.key));
         }
     }
@@ -974,11 +995,7 @@ pub(crate) fn run_audit(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ctx.say(AUDIT_HELP);
         return Ok(0);
     }
-    const OPTIONS: &[args::Opt] = &[
-        ("format", true),
-        ("column", true),
-        ("json", false),
-    ];
+    const OPTIONS: &[args::Opt] = &[("format", true), ("column", true), ("json", false)];
     let parsed = args::parse(argv, OPTIONS, true)?;
     if parsed.positionals.len() != 1 {
         return Err(Fail::code(2, "audit needs one file"));
@@ -1003,12 +1020,17 @@ pub(crate) fn run_audit(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             .map(|block| (format!("line {}", block.locate(0)), block.text))
             .collect()
     } else {
-        list_strings(&source, &format, parsed.flag("all-strings"), parsed.value("column"))
-            .map_err(|message| Fail::code(2, format!("{file}: {message}")))?
-            .editable
-            .into_iter()
-            .map(|entry| (entry.key, entry.text))
-            .collect()
+        list_strings(
+            &source,
+            &format,
+            parsed.flag("all-strings"),
+            parsed.value("column"),
+        )
+        .map_err(|message| Fail::code(2, format!("{file}: {message}")))?
+        .editable
+        .into_iter()
+        .map(|entry| (entry.key, entry.text))
+        .collect()
     };
     let report = audit_entries(&entries, format == "prose");
     if parsed.flag("json") {
@@ -1042,7 +1064,12 @@ mod tests {
             ]),
             false,
         );
-        assert!(report.findings.iter().any(|finding| finding.id == "label-case"));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.id == "label-case")
+        );
     }
 
     #[test]
@@ -1055,7 +1082,12 @@ mod tests {
             ]),
             false,
         );
-        assert!(report.findings.iter().any(|finding| finding.id == "terminology"));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.id == "terminology")
+        );
     }
 
     #[test]
@@ -1069,6 +1101,11 @@ mod tests {
         );
         assert!(report.labels.is_none());
         assert!(report.voice.is_none());
-        assert!(report.findings.iter().any(|finding| finding.id == "terminology"));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.id == "terminology")
+        );
     }
 }

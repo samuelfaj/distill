@@ -201,9 +201,7 @@ fn ancestors(path: &str) -> Vec<String> {
 
 /// A path written relative to `base`, with `.` and `..` resolved.
 fn resolve(base: &str, path: &str) -> String {
-    let full = if path.starts_with('/') {
-        path.to_owned()
-    } else if base.is_empty() {
+    let full = if path.starts_with('/') || base.is_empty() {
         path.to_owned()
     } else {
         format!("{base}/{path}")

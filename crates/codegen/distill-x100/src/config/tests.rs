@@ -564,6 +564,26 @@ fn the_fallback_reviewer_has_its_own_options_and_is_null_until_set() {
 }
 
 #[test]
+fn a_lock_does_not_fill_in_a_fallback_that_has_no_model() {
+    let sandbox = Box::new();
+    sandbox.run(&[
+        "config",
+        "set",
+        "helper.only",
+        "muse-wonder-1.0 reasoning_effort=max",
+        "--global",
+    ]);
+    assert_eq!(
+        json(&sandbox.run(&["config", "target", "fallback"]).1),
+        Value::Null
+    );
+    assert_eq!(
+        json(&sandbox.run(&["config", "target", "review"]).1)["model"],
+        "muse-wonder-1.0"
+    );
+}
+
+#[test]
 fn role_refuses_a_missing_model_an_unknown_role_a_bad_option_both_scopes_and_a_cleared_reviewer() {
     let sandbox = Box::new();
     let run = |args: &[&str]| {

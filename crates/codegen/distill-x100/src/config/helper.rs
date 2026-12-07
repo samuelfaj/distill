@@ -560,8 +560,12 @@ pub(crate) fn helper_target(config: &Value, role: &str, what: &str) -> Result<Op
         }
         _ => None,
     };
-    if target.is_null() && only.is_some() && role == "review" {
-        target = json!({});
+    if target.is_null() {
+        if only.is_some() && role == "review" {
+            target = json!({});
+        } else {
+            return Ok(None);
+        }
     }
     check_target(Some(&target), what, only, role)
 }

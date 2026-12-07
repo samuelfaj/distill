@@ -428,6 +428,10 @@ pub(crate) fn finish(
             .get("format")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let entry_column = entry
+            .get("column")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let check =
             check_rewrite(
                 &original,
@@ -444,6 +448,7 @@ pub(crate) fn finish(
                             .or(entry_format)
                             .unwrap_or_else(|| "auto".to_owned()),
                     ),
+                    column: options.column.clone().or(entry_column),
                     file: Some(path.clone()),
                     ..Default::default()
                 },
@@ -730,6 +735,26 @@ pub(crate) fn format_finish(report: &FinishReport, max: usize, strict: bool) -> 
 #[cfg(test)]
 mod tests {
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn finish_uses_the_column_begin_saved() {
+        let temp = tempfile::tempdir().expect("temp");
+        std::fs::write(
+            temp.path().join("a.csv"),
+            "k,id\nrow,Hello there.\n",
+        )
+        .expect("write");
+        let (code, _, err) = run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "begin", "a.csv", "--column", "id"],
+        );
+        assert_eq!(code, 0, "stderr: {err}");
+        std::fs::write(temp.path().join("a.csv"), "k,id\nrow,Hello there!\n").expect("edit");
+        let (code, out, err) = run_in(temp.path(), temp.path(), &["text", "finish"]);
+        assert_eq!(code, 0, "stdout: {out} stderr: {err}");
+        assert!(out.contains("PASS"), "{out}");
+    }
 
     #[test]
     fn a_snapshot_name_takes_ascii_word_characters_only() {

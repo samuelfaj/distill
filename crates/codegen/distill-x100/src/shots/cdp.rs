@@ -1487,6 +1487,13 @@ mod tests {
     }
 
     #[test]
+    fn the_socket_accepts_screenshots_beyond_tungstenites_default_limits() {
+        let config = websocket_config();
+        assert_eq!(config.max_frame_size, None);
+        assert_eq!(config.max_message_size, None);
+    }
+
+    #[test]
     fn typed_punctuation_uses_the_key_code_chrome_expects() {
         let spec = key_spec("%").expect("percent");
         assert_eq!(spec.code, "Digit5");

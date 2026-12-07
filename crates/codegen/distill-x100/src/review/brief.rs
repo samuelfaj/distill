@@ -117,8 +117,15 @@ fn demote(markdown: &str, levels: usize) -> String {
 }
 
 fn clip(text: &str, length: usize) -> String {
-    if text.chars().count() > length {
-        let kept: String = text.chars().take(length.saturating_sub(1)).collect();
+    if text.chars().map(char::len_utf16).sum::<usize>() > length {
+        let mut units = 0;
+        let kept: String = text
+            .chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= length.saturating_sub(1)
+            })
+            .collect();
         format!("{kept}\u{2026}")
     } else {
         text.to_owned()
@@ -695,6 +702,11 @@ mod tests {
     fn a_title_is_clipped_to_one_line() {
         assert_eq!(one_line("a\n  b\tc"), "a b c");
         assert_eq!(clip("abcdef", 4), "abc\u{2026}");
+    }
+
+    #[test]
+    fn a_title_is_clipped_by_utf16_units() {
+        assert_eq!(clip("a😀b😀", 4), "a😀\u{2026}");
     }
 
     #[test]

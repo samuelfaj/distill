@@ -359,8 +359,16 @@ impl TurnReviewState {
         &self.reviewer_models
     }
 
-    pub(crate) fn record_reviewers(&mut self, models: Vec<String>) {
-        self.reviewer_models = models;
+    /// Keeps the models of the review that really judged; an unavailable run
+    /// never read the patch, so it must not replace the Judge line models.
+    pub(crate) fn record_judged_reviewers(
+        &mut self,
+        verdict: &TurnReviewVerdict,
+        models: Vec<String>,
+    ) {
+        if !matches!(verdict, TurnReviewVerdict::Unavailable { .. }) {
+            self.reviewer_models = models;
+        }
     }
 
     pub(crate) fn rework_rounds(&self) -> u32 {

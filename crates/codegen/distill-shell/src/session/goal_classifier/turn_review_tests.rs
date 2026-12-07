@@ -214,6 +214,21 @@ fn a_judge_counts_only_when_its_verdict_is_not_unavailable() {
     assert_eq!(s.judged_reviews(), 1);
 }
 
+/// A later run that could not review must not claim the Judge line models.
+#[test]
+fn an_unavailable_review_keeps_the_models_that_judged() {
+    let mut s = state();
+    s.record_judged_reviewers(&TurnReviewVerdict::NotRefuted, vec!["judge/key".to_owned()]);
+    assert_eq!(s.reviewer_models(), ["judge/key"]);
+    s.record_judged_reviewers(
+        &TurnReviewVerdict::Unavailable {
+            reason: "no subagent coordinator to run the review".to_owned(),
+        },
+        vec!["other/key".to_owned()],
+    );
+    assert_eq!(s.reviewer_models(), ["judge/key"]);
+}
+
 /// Fresh gaps each round get at most two rework rounds, then the turn ends
 /// UNVERIFIED with the last gaps; no panel is spent on gaps that keep moving.
 #[test]

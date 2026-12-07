@@ -1328,6 +1328,21 @@ mod tests {
     }
 
     #[test]
+    fn a_request_head_that_is_not_utf8_gets_400() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        let mut request = format!(
+            "GET /t/{}/api/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Word: ",
+            server.token, server.port
+        )
+        .into_bytes();
+        request.extend_from_slice(&[0xff, 0xfe]);
+        request.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(status(&raw(server.port, &request)), 400);
+        server.close();
+    }
+
+    #[test]
     fn a_raw_utf8_percent_path_decodes_without_panicking_the_server() {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut server = server(temp.path());
@@ -1377,6 +1392,37 @@ mod tests {
             )
             .expect("send");
         // The blank line never comes; the deadline turns that into 408.
+        let mut reply = Vec::new();
+        let _ = stream.read_to_end(&mut reply);
+        assert_eq!(status(&reply), 408);
+        server.close();
+    }
+
+    #[test]
+    fn a_head_that_drips_bytes_one_at_a_time_still_meets_the_deadline() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .expect("timeout");
+        stream
+            .write_all(
+                format!(
+                    "GET /t/{}/api/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Drip: ",
+                    server.token, server.port
+                )
+                .as_bytes(),
+            )
+            .expect("send");
+        // One byte a second never lets a single read time out; the whole head must.
+        for _ in 0..15 {
+            if stream.write_all(b"a").is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Write);
         let mut reply = Vec::new();
         let _ = stream.read_to_end(&mut reply);
         assert_eq!(status(&reply), 408);
@@ -1671,6 +1717,9 @@ mod tests {
     fn bracketed_ipv6_urls_keep_their_brackets_and_port() {
         assert_eq!(url_port("http://[::1]/"), Some(80));
         assert_eq!(url_port("http://[::1]:3000/t/x/"), Some(3000));
+        // `Number('0') || 80` upstream: zero means the scheme default.
+        assert_eq!(url_port("http://localhost:0/"), Some(80));
+        assert_eq!(url_port("https://localhost:0/"), Some(443));
         assert_eq!(set_url_port("http://[::1]/", 3001), "http://[::1]:3001/");
         assert_eq!(
             url_parts("http://[::1]:3000/t/x/"),

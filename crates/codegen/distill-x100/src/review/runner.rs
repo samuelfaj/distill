@@ -25,6 +25,13 @@ fn option_name(id: &str) -> String {
     format!("X100_OPT_{id}")
 }
 
+fn option_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 fn task_plan(root: &Path, config: &Value) -> review::TaskPlan {
     let total = review::rounds::planned_rounds(root, config.get("review").unwrap_or(&Value::Null));
     let status = review::rounds::round_status(root, total);
@@ -86,20 +93,12 @@ pub fn review_env(
     );
     let effort = non_null("effort")
         .or_else(|| non_null("reasoning_effort"))
-        .map(|value| match value {
-            Value::String(text) => text.clone(),
-            other => other.to_string(),
-        })
+        .map(option_text)
         .unwrap_or_default();
     env.insert("X100_EFFORT".to_owned(), effort);
     if let Some(options) = options {
         for (id, value) in options {
-            let text = match value {
-                Value::String(text) => text.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            };
-            env.insert(option_name(id), text);
+            env.insert(option_name(id), option_text(value));
         }
     }
     let (task, brief, findings) = match &info {
@@ -392,6 +391,12 @@ mod tests {
             let env = review_env(temp.path(), &config, false, None).expect("env");
             assert_eq!(env["X100_EFFORT"], wanted, "options {config}");
         }
+    }
+
+    #[test]
+    fn a_null_option_is_string_null_like_javascript() {
+        assert_eq!(option_text(&Value::Null), "null");
+        assert_eq!(option_text(&json!(true)), "true");
     }
 
     #[test]

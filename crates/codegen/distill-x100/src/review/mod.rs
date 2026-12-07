@@ -724,16 +724,20 @@ pub fn run_review_verify(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     }
     let loaded = crate::config::load(&root, &ctx.global)?;
     let requested = match parsed.value("requested") {
-        Some(requested) if !requested.trim().is_empty() => requested.to_owned(),
-        _ => loaded
+        Some(requested) => requested.to_owned(),
+        None => loaded
             .effective
             .get("review")
             .and_then(|review| review.get("model"))
             .and_then(serde_json::Value::as_str)
-            .filter(|model| !model.is_empty())
-            .ok_or_else(|| crate::Fail::new("Say which model you asked for with --requested <model>. There is no judge model in config to default to."))?
+            .unwrap_or("")
             .to_owned(),
     };
+    if requested.is_empty() {
+        return Err(crate::Fail::new(
+            "Say which model you asked for with --requested <model>. There is no judge model in config to default to.",
+        ));
+    }
     let task_has = parsed
         .value("task-has")
         .map(str::to_owned)
@@ -939,6 +943,25 @@ mod tests {
     use serde_json::json;
 
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn an_empty_requested_model_is_an_error_even_when_config_names_one() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x")).expect("state");
+        fs::write(
+            project.path().join(".100x/config.json"),
+            r#"{"review":{"model":"judge-model"}}"#,
+        )
+        .expect("config");
+        let (code, _, err) = run_in(
+            project.path(),
+            global.path(),
+            &["review-verify", "--requested", ""],
+        );
+        assert_ne!(code, 0, "{err}");
+        assert!(err.contains("Say which model you asked for"), "{err}");
+    }
 
     #[test]
     fn a_status_says_code_zero_for_an_empty_exit_file_and_nan_for_garbage() {

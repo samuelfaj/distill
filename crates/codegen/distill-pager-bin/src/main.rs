@@ -2010,11 +2010,18 @@ fn install_x100_resources() {
 
 fn main() {
     distill_version::set_full_version(env!("VERSION_WITH_COMMIT"));
-    let argv: Vec<String> = std::env::args().collect();
-    if let Some(sub) = argv.get(1)
-        && matches!(sub.as_str(), "x100" | "100x")
+    // `args_os` never panics on a non-UTF-8 argument; only the 100x
+    // subcommand converts its arguments, and only after matching it.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(sub) = argv.get(1).map(std::ffi::OsString::as_os_str)
+        && (sub == std::ffi::OsStr::new("x100") || sub == std::ffi::OsStr::new("100x"))
     {
-        std::process::exit(run_x100(argv.get(2..).unwrap_or_default()));
+        let rest: Vec<String> = argv
+            .iter()
+            .skip(2)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(run_x100(&rest));
     }
     distill_telemetry::startup::mark_process_start();
     if let Some(code) = distill_pager::app::mermaid_worker::maybe_run_render_subprocess() {

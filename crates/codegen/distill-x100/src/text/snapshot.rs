@@ -89,13 +89,20 @@ fn leaves(from: &Path, to: &Path) -> bool {
     to.strip_prefix(from).is_err()
 }
 
+enum EntryError {
+    Damaged(Fail),
+    Failed(Fail),
+}
+
 fn open_entry(
     cwd: &Path,
     name: &str,
     entry: &Value,
     allow_outside: bool,
-) -> Result<(PathBuf, PathBuf, String), Fail> {
-    let folder = snapshot_root(cwd, name)?.join("files");
+) -> Result<(PathBuf, PathBuf, String), EntryError> {
+    let folder = snapshot_root(cwd, name)
+        .map_err(EntryError::Failed)?
+        .join("files");
     let stored = entry
         .get("stored")
         .and_then(Value::as_str)
@@ -107,9 +114,9 @@ fn open_entry(
     let saved = normalize(&folder.join(stored));
     let target = normalize(&cwd.join(file));
     if leaves(&folder, &saved) {
-        return Err(snapshot_error(format!(
+        return Err(EntryError::Damaged(snapshot_error(format!(
             "snapshot \"{name}\" is damaged: the saved copy \"{stored}\" points outside .unslop/{name}/files. Delete the .unslop/{name} folder and run \"100x text begin\" again"
-        )));
+        ))));
     }
     let outside = leaves(cwd, &target);
     let linked = !outside
@@ -120,26 +127,27 @@ fn open_entry(
             .unwrap()
             .starts_with(dunce::canonicalize(cwd).unwrap());
     if !allow_outside && (outside || linked) {
-        return Err(snapshot_error(format!(
+        return Err(EntryError::Damaged(snapshot_error(format!(
             "\"{file}\" is outside the working folder{}. If you ran \"100x text begin\" on a file there, add --allow-outside",
             if outside { "" } else { " (a link leads there)" }
-        )));
+        ))));
     }
     if !saved.exists() {
-        return Err(snapshot_error(format!(
+        return Err(EntryError::Damaged(snapshot_error(format!(
             "snapshot \"{name}\" is damaged: the saved copy of \"{file}\" is missing. Delete the .unslop/{name} folder and run \"100x text begin\" again"
-        )));
+        ))));
     }
-    let (original, encoding) = super::read_text(&saved.to_string_lossy())?;
+    let (original, encoding) =
+        super::read_text(&saved.to_string_lossy()).map_err(EntryError::Failed)?;
     let digest = sha1_hex(&counted_bytes(&original, encoding));
     let expected = entry
         .get("sha1")
         .and_then(Value::as_str)
         .unwrap_or_default();
     if digest != expected {
-        return Err(snapshot_error(format!(
+        return Err(EntryError::Damaged(snapshot_error(format!(
             "the saved copy of \"{file}\" changed after \"100x text begin\", so it cannot be trusted. Delete the .unslop/{name} folder and run \"100x text begin\" again"
-        )));
+        ))));
     }
     Ok((saved, target, original))
 }
@@ -392,7 +400,8 @@ pub(crate) fn finish(
             .to_owned();
         let opened = match open_entry(cwd, name, entry, allow_outside) {
             Ok(opened) => opened,
-            Err(fail) => {
+            Err(EntryError::Failed(fail)) => return Err(fail),
+            Err(EntryError::Damaged(fail)) => {
                 results.push(FinishEntry {
                     path,
                     status: "FAIL",
@@ -528,7 +537,9 @@ pub(crate) fn restore(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            open_entry(cwd, name, entry, allow_outside)?,
+            open_entry(cwd, name, entry, allow_outside).map_err(|error| match error {
+                EntryError::Damaged(fail) | EntryError::Failed(fail) => fail,
+            })?,
         ));
     }
     for (path, (saved, file, _)) in &opened {
@@ -788,6 +799,18 @@ mod tests {
         let mut with_mark = vec![0xef, 0xbb, 0xbf];
         with_mark.extend_from_slice(text.as_bytes());
         assert_eq!(entry["sha1"], json!(sha1_hex(&with_mark)));
+    }
+
+    #[test]
+    fn finish_exits_two_when_a_saved_copy_is_not_utf8() {
+        let temp = tempfile::tempdir().expect("temp");
+        std::fs::write(temp.path().join("a.txt"), "Hello there.\n").expect("write");
+        let (code, _, err) = run_in(temp.path(), temp.path(), &["text", "begin", "a.txt"]);
+        assert_eq!(code, 0, "stderr: {err}");
+        std::fs::write(temp.path().join(".unslop/main/files/a.txt"), [0x80, 0x81]).expect("damage");
+        let (code, out, err) = run_in(temp.path(), temp.path(), &["text", "finish"]);
+        assert_eq!(code, 2, "stdout: {out} stderr: {err}");
+        assert!(err.contains("is not valid UTF-8"), "stderr: {err}");
     }
 
     #[test]

@@ -251,6 +251,13 @@ fn node_found() -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Whether a planted defect may be checked for a parse error before it runs:
+/// node must exist and some target must be one upstream checks, or the note
+/// about a missing node would claim something that never happened.
+fn syntax_is_checked(targets: &[String]) -> bool {
+    node_found() && targets.iter().any(|file| plan::is_syntax_checked(file))
+}
+
 fn without_slashes(folder: &str) -> &str {
     folder.trim_end_matches(['/', '\\'])
 }
@@ -703,7 +710,7 @@ pub fn measure(
         return Ok(result);
     }
     let limit = limit_of(first.seconds, options.timeout_sec);
-    let syntax_checked = node_found();
+    let syntax_checked = syntax_is_checked(&targets);
     if !syntax_checked {
         let _ = std::io::stderr().write_all(format!("{NO_NODE}\n").as_bytes());
     }
@@ -1442,6 +1449,14 @@ mod tests {
                 .map(|error| error.message.as_str()),
             Some("boom")
         );
+    }
+
+    #[test]
+    fn a_target_node_cannot_parse_is_not_offered_to_it() {
+        assert!(!syntax_is_checked(&["a.py".to_owned(), "a.ts".to_owned()]));
+        if node_found() {
+            assert!(syntax_is_checked(&["a.mjs".to_owned()]));
+        }
     }
 
     #[test]

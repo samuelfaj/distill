@@ -414,14 +414,31 @@ pub fn free_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
+/// `Number(text)` as port.mjs reads it, then the whole-number range it checks.
+fn parse_count(text: &str) -> Option<usize> {
+    let text = text.trim();
+    let number = if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u64::from_str_radix(digits, 16).ok()? as f64
+    } else if let Some(digits) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
+        u64::from_str_radix(digits, 8).ok()? as f64
+    } else if let Some(digits) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
+        u64::from_str_radix(digits, 2).ok()? as f64
+    } else {
+        text.parse::<f64>()
+            .ok()
+            .filter(|number| number.is_finite())?
+    };
+    if number.fract() != 0.0 || !(1.0..=50.0).contains(&number) {
+        return None;
+    }
+    Some(number as usize)
+}
+
 fn run_port(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let parsed = args::parse(argv, &[("count", true)], false)?;
     let count = match parsed.value("count") {
         None => 1,
-        Some(text) => text
-            .parse::<usize>()
-            .ok()
-            .filter(|count| (1..=50).contains(count))
+        Some(text) => parse_count(text)
             .ok_or_else(|| Fail::new("--count takes a whole number from 1 to 50."))?,
     };
     let mut ports = Vec::new();
@@ -639,6 +656,36 @@ pub(crate) mod tests {
         let (code, out, _) = run_in(temp.path(), temp.path(), &["port", "--count", "3"]);
         assert_eq!(code, 0);
         assert_eq!(out.lines().count(), 3);
+    }
+
+    #[test]
+    fn port_count_reads_a_number_as_javascript_number_does() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        for (text, wanted) in [
+            ("1e1", 10),
+            ("3.0", 3),
+            ("0x3", 3),
+            (" 3 ", 3),
+            ("0b11", 3),
+            ("0o7", 7),
+            ("+3", 3),
+            ("3.", 3),
+        ] {
+            let (code, out, err) = run_in(temp.path(), temp.path(), &["port", "--count", text]);
+            assert_eq!(code, 0, "{text}: {err}");
+            assert_eq!(out.lines().count(), wanted, "{text}");
+        }
+        for text in ["3.5", "0", "51", "", "1_0", "Infinity", "0x"] {
+            let (code, _, err) = run_in(temp.path(), temp.path(), &["port", "--count", text]);
+            assert_eq!(code, 1, "{text}: {err}");
+            assert!(
+                err.contains("--count takes a whole number from 1 to 50."),
+                "{text}: {err}"
+            );
+        }
+        let (code, _, err) = run_in(temp.path(), temp.path(), &["port", "--count=-3"]);
+        assert_eq!(code, 1, "-3: {err}");
+        assert!(err.contains("--count takes a whole number from 1 to 50."));
     }
 
     #[test]

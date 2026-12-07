@@ -147,10 +147,18 @@ impl AtomicExecutionMode {
     }
 
     /// Inherit live user choices without sharing Auto decisions with siblings.
+    /// A root pinned to 100x seeds Auto with the UltraCode row it mirrors, so a
+    /// switch to Auto reaches a child that inherited 100x.
     pub fn inherited(&self) -> Self {
+        let mode = self.load();
+        let auto_mode = if mode.auto_selectable() {
+            mode
+        } else {
+            ExecutionMode::Ultracode
+        };
         Self {
             selection: self.selection.clone(),
-            auto_mode: AtomicU8::new(self.load() as u8),
+            auto_mode: AtomicU8::new(auto_mode as u8),
         }
     }
 
@@ -911,5 +919,17 @@ mod tests {
         assert_eq!(child.choice(), ExecutionModeChoice::Auto);
         assert!(child.pick_auto(ExecutionMode::Ultrafast));
         assert_eq!(root.load(), ExecutionMode::Ultracode);
+    }
+
+    /// 100x is not an Auto choice; a child that inherited it must follow the
+    /// root's later switch to Auto instead of staying pinned to 100x.
+    #[test]
+    fn a_child_of_a_100x_root_follows_the_switch_to_auto() {
+        let root = AtomicExecutionMode::new(ExecutionMode::X100);
+        let child = root.inherited();
+        assert_eq!(child.load(), ExecutionMode::X100);
+        root.store_auto(ExecutionMode::Ultracode);
+        assert_eq!(root.load(), ExecutionMode::Ultracode);
+        assert_eq!(child.load(), ExecutionMode::Ultracode);
     }
 }

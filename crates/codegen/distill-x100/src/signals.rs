@@ -3,7 +3,9 @@
 //! SIGHUP) or panics, as the upstream tool's `process.on('SIGINT')` handlers
 //! do: kill the children a command started and remove its temporary folders.
 //! The workspace builds with `panic = "abort"`, so `Drop` alone never runs
-//! on a panic; the panic hook runs the same cleanups first.
+//! on a panic; under abort the panic hook runs the same cleanups first. Under
+//! unwind (test builds) a panic ends only its own thread and `Drop` runs, so
+//! no hook is installed: it would kill the children of every other thread.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,15 +54,19 @@ fn run_all() {
 
 fn install() {
     INSTALL.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            run_all();
-            previous(info);
-        }));
+        #[cfg(panic = "abort")]
+        {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                run_all();
+                previous(info);
+            }));
+        }
         #[cfg(unix)]
         {
             use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-            if let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP]) {
+            if let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP])
+            {
                 std::thread::spawn(move || {
                     if let Some(signal) = signals.forever().next() {
                         run_all();

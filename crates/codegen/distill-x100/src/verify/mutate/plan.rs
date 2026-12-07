@@ -437,7 +437,7 @@ mod tests {
             "--max must be a whole number from 1. Got \"0\"."
         );
         assert_eq!(
-            refused(&["--seed", "-1"]),
+            refused(&["--seed=-1"]),
             "--seed must be a whole number from 0. Got \"-1\"."
         );
         assert_eq!(
@@ -469,7 +469,7 @@ mod tests {
             Some(100.0)
         );
         assert_eq!(
-            refused(&["--min", "-1"]),
+            refused(&["--min=-1"]),
             "--min is a percent from 0 to 100. Got \"-1\"."
         );
         assert_eq!(

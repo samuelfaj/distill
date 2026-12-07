@@ -619,9 +619,7 @@ pub fn run_init(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             .get("watchdog")
             .and_then(|value| match value {
                 Value::String(text) if !text.is_empty() => Some(text.clone()),
-                Value::Number(number) => {
-                    (number.as_f64() != Some(0.0)).then(|| number.to_string())
-                }
+                Value::Number(number) => (number.as_f64() != Some(0.0)).then(|| number.to_string()),
                 Value::Bool(true) => Some("true".to_owned()),
                 _ => None,
             })

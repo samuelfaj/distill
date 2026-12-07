@@ -55,6 +55,25 @@ fn sleep_within(duration: Duration, deadline: Option<Instant>) -> Result<(), Fai
     Ok(())
 }
 
+fn time_left_at(
+    deadline: Instant,
+    page_deadline: Option<Instant>,
+    now: Instant,
+) -> Result<Duration, Fail> {
+    let left = deadline.saturating_duration_since(now);
+    match page_deadline {
+        Some(page) => {
+            let page_left = page.saturating_duration_since(now);
+            if page_left.is_zero() {
+                Err(Fail::new(VIEWPORT_STOPPED))
+            } else {
+                Ok(page_left.min(left))
+            }
+        }
+        None => Ok(left),
+    }
+}
+
 /// A failed HTTP response, with the URL cut as upstream does.
 fn http_problem(status: u64, url: &str) -> PageProblem {
     PageProblem {
@@ -618,14 +637,8 @@ impl<'a> Page<'a> {
         sleep_within(duration, self.deadline)
     }
 
-    /// Caps an event wait at what is left of the viewport deadline.
-    fn wait_timeout(&self, timeout_ms: u64) -> Result<Duration, Fail> {
-        let timeout = Duration::from_millis(timeout_ms);
-        match self.remaining() {
-            Some(remaining) if remaining.is_zero() => Err(Fail::new(VIEWPORT_STOPPED)),
-            Some(remaining) => Ok(remaining.min(timeout)),
-            None => Ok(timeout),
-        }
+    fn timeout_until(&self, deadline: Instant) -> Result<Duration, Fail> {
+        time_left_at(deadline, self.deadline, Instant::now())
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Fail> {
@@ -685,12 +698,19 @@ impl<'a> Page<'a> {
         Ok(())
     }
 
-    /// Navigates and waits for the load event.
+    /// Navigates and waits for the load event within one timeout.
     pub fn goto(&mut self, url: &str, timeout_ms: u64) -> Result<(), Fail> {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         let session = self.session_id.clone();
         self.browser
             .discard_events("Page.loadEventFired", Some(&session));
-        let response = self.call("Page.navigate", json!({"url": url}))?;
+        let navigate_timeout = self.timeout_until(deadline)?;
+        let response = self.browser.call_with_timeout(
+            "Page.navigate",
+            json!({"url": url}),
+            Some(&self.session_id),
+            navigate_timeout,
+        )?;
         if let Some(error) = response.get("errorText").and_then(Value::as_str) {
             return Err(Fail::new(error.to_owned()));
         }
@@ -698,7 +718,7 @@ impl<'a> Page<'a> {
         if response.get("loaderId").and_then(Value::as_str).is_none() {
             return Ok(());
         }
-        let wait = self.wait_timeout(timeout_ms)?;
+        let wait = self.timeout_until(deadline)?;
         self.browser
             .wait_event("Page.loadEventFired", Some(&session), wait)
             .map(|_| ())
@@ -1612,6 +1632,35 @@ mod tests {
             "exception": {"description": "Error: boom\n    at file:///page.html:1:1"}
         }});
         assert_eq!(exception_text(&params), "boom");
+    }
+
+    #[test]
+    fn a_goto_has_one_deadline_for_navigate_and_load() {
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(20);
+        assert_eq!(
+            time_left_at(deadline, None, started).expect("fresh budget"),
+            Duration::from_secs(20)
+        );
+        assert_eq!(
+            time_left_at(deadline, None, started + Duration::from_secs(19)).expect("shared budget"),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            time_left_at(
+                deadline,
+                Some(started + Duration::from_millis(500)),
+                started
+            )
+            .expect("viewport budget"),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            time_left_at(deadline, Some(started), started)
+                .expect_err("expired viewport budget")
+                .message,
+            VIEWPORT_STOPPED
+        );
     }
 
     #[test]

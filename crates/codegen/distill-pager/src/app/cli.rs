@@ -185,6 +185,13 @@ See ~/.grok/README.md for more information.
         #[arg(long)]
         json: bool,
     },
+    /// Run the built-in 100x command, the tool of the 100x pipeline (`distill x100 help`)
+    #[command(name = "x100", visible_alias = "100x", disable_help_flag = true)]
+    X100 {
+        /// The 100x command line, such as `verify status`
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Generate shell completion scripts (bash, zsh, fish, powershell, ...)
     Completions {
         /// Target shell
@@ -592,11 +599,11 @@ pub struct PagerArgs {
     /// Enable session-scoped UltraSave before a headless prompt; preserves explicit effort.
     #[clap(long, conflicts_with_all = ["ultracode", "ultrafast"])]
     pub ultrasave: bool,
-    /// Execution mode for a headless prompt: auto (default), normal, ultrafast, ultracode, or ultrasave.
+    /// Execution mode for a headless prompt: auto (default), normal, ultrafast, ultracode, ultrasave, or 100x.
     #[clap(
         long,
         value_name = "MODE",
-        value_parser = ["auto", "normal", "ultrafast", "ultracode", "ultrasave"],
+        value_parser = ["auto", "normal", "ultrafast", "ultracode", "ultrasave", "100x"],
         conflicts_with_all = ["ultracode", "ultrafast", "ultrasave"],
     )]
     pub mode: Option<String>,

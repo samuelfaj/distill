@@ -3084,6 +3084,12 @@ impl SessionActor {
                 format!("{body}{notices}")
             }
         };
+        // 100x mode: the proof notice for the files this call wrote. A script
+        // gets the tool's own text, so the notice reaches only the model.
+        let prompt_text = match self.x100_write_notice(&result.output) {
+            Some(proof) if !self.script_calls.is_script_call(call_id) => format!("{prompt_text}{proof}"),
+            _ => prompt_text,
+        };
         let prompt_text = if capture_failures.is_empty() { prompt_text } else {
             format!("{prompt_text}\n[Session output search capture incomplete: {}]", capture_failures.join("; "))
         };

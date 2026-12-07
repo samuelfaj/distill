@@ -156,6 +156,15 @@ fn finish(status: TurnStatus, gaps: Option<&str>) -> NextStep {
     NextStep::Finish {
         status,
         gaps: gaps.map(str::to_owned),
+        reviewed: true,
+    }
+}
+
+fn finish_unreviewed(status: TurnStatus, gaps: Option<&str>) -> NextStep {
+    NextStep::Finish {
+        status,
+        gaps: gaps.map(str::to_owned),
+        reviewed: false,
     }
 }
 
@@ -190,8 +199,46 @@ fn an_unavailable_review_is_unverified() {
     );
     assert_eq!(
         step,
-        finish(TurnStatus::Unverified("the review could not run: sampler_error".into()), None)
+        finish_unreviewed(
+            TurnStatus::Unverified("the review could not run: sampler_error".into()),
+            None
+        )
     );
+    assert_eq!(s.judged_reviews(), 0, "an unavailable reviewer judged nothing");
+}
+
+/// Only a verdict that read the patch makes the turn "reviewed".
+#[test]
+fn a_judge_counts_only_when_its_verdict_is_not_unavailable() {
+    let mut s = state();
+    s.before_review();
+    s.after_review(
+        TurnReviewVerdict::Unavailable {
+            reason: "no subagent coordinator to run the review".into(),
+        },
+        None,
+    );
+    assert_eq!(s.judged_reviews(), 0);
+
+    let mut s = state();
+    s.before_review();
+    s.after_review(TurnReviewVerdict::NotRefuted, None);
+    assert_eq!(s.judged_reviews(), 1);
+}
+
+/// A later run that could not review must not claim the Judge line models.
+#[test]
+fn an_unavailable_review_keeps_the_models_that_judged() {
+    let mut s = state();
+    s.record_judged_reviewers(&TurnReviewVerdict::NotRefuted, vec!["judge/key".to_owned()]);
+    assert_eq!(s.reviewer_models(), ["judge/key"]);
+    s.record_judged_reviewers(
+        &TurnReviewVerdict::Unavailable {
+            reason: "no subagent coordinator to run the review".to_owned(),
+        },
+        vec!["other/key".to_owned()],
+    );
+    assert_eq!(s.reviewer_models(), ["judge/key"]);
 }
 
 /// Fresh gaps each round get at most two rework rounds, then the turn ends
@@ -219,6 +266,56 @@ fn rework_is_bounded_to_two_rounds() {
     );
     assert!(!s.panel_used());
     assert_eq!(s.reviews(), 3);
+}
+
+/// A proof-gate finish after a refuted review keeps the reviewer's gaps, and
+/// names no judge: no review decided this finish.
+#[test]
+fn a_proof_gate_finish_keeps_the_refutations_gaps_and_names_no_judge() {
+    let mut s = state();
+    s.before_review();
+    assert!(matches!(
+        s.after_review(refuted("a"), None),
+        NextStep::Rework { .. }
+    ));
+    assert_eq!(s.proof_rework(), Some(1));
+    assert_eq!(s.proof_rework(), Some(2));
+    assert_eq!(s.proof_rework(), None);
+    assert_eq!(
+        s.finish_with_gaps(
+            "the proof ledger does not cover the changed code",
+            "- uncovered".to_owned()
+        ),
+        finish_unreviewed(
+            TurnStatus::Unverified("the proof ledger does not cover the changed code".into()),
+            Some("- uncovered\n\n- gap a")
+        )
+    );
+}
+
+/// A review that cannot run after a refutation keeps the refutation's gaps,
+/// and the judged review that read the patch keeps the Judge line.
+#[test]
+fn an_unavailable_review_after_a_refutation_keeps_the_gaps() {
+    let mut s = state();
+    s.before_review();
+    assert!(matches!(
+        s.after_review(refuted("a"), None),
+        NextStep::Rework { .. }
+    ));
+    s.before_review();
+    assert_eq!(
+        s.after_review(
+            TurnReviewVerdict::Unavailable {
+                reason: "the review could not run: sampler_error".into(),
+            },
+            None,
+        ),
+        finish(
+            TurnStatus::Unverified("the review could not run: sampler_error".into()),
+            Some("- gap a")
+        )
+    );
 }
 
 /// The same gaps twice in a row go to one three-reviewer panel, whose verdict
@@ -367,6 +464,7 @@ fn turn_patch() -> TurnPatch {
             changed_files: vec!["src/a.rs".into()],
         },
         may_include_earlier: false,
+        toplevel: std::path::PathBuf::from("/repo"),
     }
 }
 
@@ -461,4 +559,64 @@ async fn fail_open_outcomes_are_unavailable() {
         );
         assert!(events[0].contains("unavailable"), "{events:?}");
     }
+}
+
+// ── 100x ──────────────────────────────────────────────────────────────
+
+/// The proof gate has its own two rework rounds, so a turn with ledger gaps
+/// does not use up the reviewer's rounds or reach the panel.
+#[test]
+fn the_proof_gate_has_two_rounds_of_its_own() {
+    let mut state = TurnReviewState::begin("p", TurnSnapshot::NoRepository);
+    assert_eq!(state.proof_rework(), Some(1));
+    assert_eq!(state.proof_rework(), Some(2));
+    assert_eq!(state.proof_rework(), None);
+    assert_eq!(state.rework_rounds(), 0);
+    assert!(!state.panel_used());
+    let step = state.finish_with_gaps("proof gaps open", "- NO RULE src/a.rs".to_owned());
+    assert_eq!(
+        step,
+        NextStep::Finish {
+            status: TurnStatus::Unverified("proof gaps open".to_owned()),
+            gaps: Some("- NO RULE src/a.rs".to_owned()),
+            reviewed: false,
+        }
+    );
+    assert!(proof_reminder(1, "- NO RULE src/a.rs").contains("proof round 1 of 2"));
+}
+
+/// The run driver counts its continuations per prompt and stops at the cap.
+#[test]
+fn the_run_driver_stops_at_its_cap_and_on_another_prompt() {
+    let mut state = TurnReviewState::begin("p", TurnSnapshot::NoRepository);
+    assert_eq!(state.next_x100_continuation("other", 3), None);
+    assert_eq!(state.next_x100_continuation("p", 2), Some(1));
+    assert_eq!(state.next_x100_continuation("p", 2), Some(2));
+    assert_eq!(state.next_x100_continuation("p", 2), None);
+}
+
+/// The proof and judge lines follow the status line.
+#[test]
+fn extra_lines_follow_the_status_line() {
+    let text = final_text_with(
+        &TurnStatus::Reviewed,
+        None,
+        &["Proof: 1 rule holds (1 exhaustive).".to_owned()],
+        true,
+    );
+    assert!(text.ends_with("Verification: REVIEWED\nProof: 1 rule holds (1 exhaustive)."));
+}
+
+/// 100x keeps the work going with its run driver, not `/goal`, so proof gaps
+/// there must not point at `/goal`.
+#[test]
+fn proof_gaps_in_100x_do_not_suggest_a_goal() {
+    let text = final_text_with(
+        &TurnStatus::Unverified("the proof ledger does not cover the changed code".into()),
+        Some("- src/a.rs has no rule"),
+        &["Proof: no rule covers src/a.rs.".to_owned()],
+        false,
+    );
+    assert!(text.contains("Open review gaps:"));
+    assert!(!text.contains("/goal"), "{text}");
 }

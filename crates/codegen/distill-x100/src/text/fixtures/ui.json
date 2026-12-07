@@ -1,0 +1,176 @@
+{
+  "file": "ui.txt",
+  "format": "lines",
+  "profile": "ui",
+  "profileInferred": false,
+  "level": "standard",
+  "english": true,
+  "leftOut": 0,
+  "metrics": {
+    "words": 41,
+    "sentences": 9,
+    "meanSentence": 4.6,
+    "stdevSentence": 1.8,
+    "burstiness": 0.4,
+    "grade": 4.9,
+    "ease": 68.1
+  },
+  "scores": {
+    "slop": 37.5,
+    "slopBand": "severe",
+    "clarity": 0,
+    "clarityBand": "clear"
+  },
+  "totals": {
+    "slopWeight": 11.25,
+    "clarityWeight": 0,
+    "findings": 8
+  },
+  "byRule": [
+    {
+      "rule": "ui-vague-error",
+      "kind": "slop",
+      "count": 3,
+      "weight": 4.5
+    },
+    {
+      "rule": "ui-fluff",
+      "kind": "slop",
+      "count": 3,
+      "weight": 4
+    },
+    {
+      "rule": "stock-vocabulary",
+      "kind": "slop",
+      "count": 1,
+      "weight": 2
+    },
+    {
+      "rule": "sales-language",
+      "kind": "slop",
+      "count": 1,
+      "weight": 0.75
+    }
+  ],
+  "findings": [
+    {
+      "rule": "ui-fluff",
+      "kind": "slop",
+      "group": "ui",
+      "line": 1,
+      "quote": "Embark on your journey",
+      "weight": 1.5,
+      "match": "Embark on your journey"
+    },
+    {
+      "rule": "stock-vocabulary",
+      "kind": "slop",
+      "group": "inflation",
+      "line": 2,
+      "quote": "Unleash the power of your imagination",
+      "weight": 2,
+      "match": "unleash"
+    },
+    {
+      "rule": "ui-vague-error",
+      "kind": "slop",
+      "group": "ui",
+      "line": 3,
+      "quote": "Something went wrong",
+      "weight": 1.5,
+      "match": "Something went wrong"
+    },
+    {
+      "rule": "ui-vague-error",
+      "kind": "slop",
+      "group": "ui",
+      "line": 4,
+      "quote": "An unexpected error occurred.",
+      "weight": 1.5,
+      "match": "An unexpected error occurred"
+    },
+    {
+      "rule": "ui-vague-error",
+      "kind": "slop",
+      "group": "ui",
+      "line": 4,
+      "quote": "Please try again later.",
+      "weight": 1.5,
+      "match": "Please try again later"
+    },
+    {
+      "rule": "ui-fluff",
+      "kind": "slop",
+      "group": "ui",
+      "line": 6,
+      "quote": "Meet the talented team behind the app",
+      "weight": 1,
+      "match": "Meet the talented"
+    },
+    {
+      "rule": "sales-language",
+      "kind": "slop",
+      "group": "inflation",
+      "line": 7,
+      "quote": "Take your workflow to the next level",
+      "weight": 0.75,
+      "match": "Take your workflow to the next level"
+    },
+    {
+      "rule": "ui-fluff",
+      "kind": "slop",
+      "group": "ui",
+      "line": 7,
+      "quote": "Take your workflow to the next level",
+      "weight": 1.5,
+      "match": "Take your workflow to the next level"
+    }
+  ],
+  "worst": [
+    {
+      "line": 4,
+      "weight": 3,
+      "rules": [
+        "ui-vague-error"
+      ]
+    },
+    {
+      "line": 7,
+      "weight": 2.25,
+      "rules": [
+        "sales-language",
+        "ui-fluff"
+      ]
+    },
+    {
+      "line": 2,
+      "weight": 2,
+      "rules": [
+        "stock-vocabulary"
+      ]
+    },
+    {
+      "line": 1,
+      "weight": 1.5,
+      "rules": [
+        "ui-fluff"
+      ]
+    },
+    {
+      "line": 3,
+      "weight": 1.5,
+      "rules": [
+        "ui-vague-error"
+      ]
+    },
+    {
+      "line": 6,
+      "weight": 1,
+      "rules": [
+        "ui-fluff"
+      ]
+    }
+  ],
+  "sourceKind": null,
+  "guessedUi": null
+}

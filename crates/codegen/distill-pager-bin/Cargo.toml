@@ -54,6 +54,7 @@ distill-tty-utils = { workspace = true }
 distill-active-sessions = { workspace = true }
 distill-config = { workspace = true }
 distill-tool-types = { workspace = true }
+distill-x100 = { workspace = true }
 distill-sandbox = { path = "../distill-sandbox", default-features = false }
 distill-extra-ca = { workspace = true }
 

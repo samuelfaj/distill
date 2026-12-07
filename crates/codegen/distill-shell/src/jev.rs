@@ -2067,12 +2067,7 @@ pub(crate) fn emit_mode_switched(
     trigger: distill_session_events::ModeSwitchTrigger,
 ) {
     use distill_tool_types::ExecutionMode;
-    let id = |mode| match mode {
-        ExecutionMode::Normal => "normal",
-        ExecutionMode::Ultrafast => "ultrafast",
-        ExecutionMode::Ultracode => "ultracode",
-        ExecutionMode::Ultrasave => "ultrasave",
-    };
+    let id = |mode: ExecutionMode| mode.id();
     if from != to {
         emit_outcome_event(session_id, |round| {
             distill_session_events::Event::ModeSwitched {

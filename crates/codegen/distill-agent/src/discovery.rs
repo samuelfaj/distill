@@ -166,6 +166,16 @@ fn merge_subagents(
         .collect()
 }
 
+/// The 100x folder: `$X100_HOME` when set and non-empty, else `<distill_home>/x100`.
+/// Without a distill home it falls back to [`distill_x100::paths::global_dir`], which resolves the same way.
+pub(crate) fn x100_global_dir(distill_home: Option<&Path>) -> PathBuf {
+    if std::env::var_os("X100_HOME").is_some_and(|dir| !dir.is_empty()) {
+        // `global_dir` makes a relative `$X100_HOME` absolute.
+        return distill_x100::paths::global_dir();
+    }
+    distill_home.map_or_else(distill_x100::paths::global_dir, |home| home.join("x100"))
+}
+
 /// Discover agent definitions from the filesystem. Deduplicates by name; higher priority wins.
 /// Order: project `.grok/agents/` (cwd up to repo root), user `~/.grok`, compat `~/.claude`, then bundled.
 /// `.grok` dirs resolve from `distill_home` plus legacy `~/.grok` when `GROK_HOME` points elsewhere.
@@ -193,6 +203,12 @@ pub(crate) fn user_agent_dirs(
     if let Some(g) = distill_home {
         dirs.push((g.join("bundled").join("agents"), AgentScope::Bundled));
     }
+    // The 100x agents (x100-judge), extracted from the binary at start-up
+    // into the 100x folder, which follows the distill home unless `$X100_HOME` overrides it.
+    dirs.push((
+        x100_global_dir(distill_home).join("agents"),
+        AgentScope::Bundled,
+    ));
     if let Some(l) = &legacy_grok {
         dirs.push((l.join("bundled").join("agents"), AgentScope::Bundled));
     }
@@ -258,7 +274,12 @@ fn by_name_with_home(
 /// Project-level `.grok/agents/` has highest priority, then falls back to built-ins, user-level, and finally bundled definitions.
 pub fn by_name_in_cwd(name: &str, cwd: &Path) -> Option<AgentDefinition> {
     let grok = distill_config::user_distill_home();
-    by_name_in_cwd_with_home(name, cwd, distill_dirs::home_dir().as_deref(), grok.as_deref())
+    by_name_in_cwd_with_home(
+        name,
+        cwd,
+        distill_dirs::home_dir().as_deref(),
+        grok.as_deref(),
+    )
 }
 
 fn by_name_in_cwd_with_home(
@@ -736,6 +757,47 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
+    fn the_100x_agents_are_found_without_a_distill_home() {
+        unsafe { std::env::set_var("X100_HOME", "/tmp/100x-discovery-test") };
+        let paths: Vec<_> = user_agent_dirs(None, None)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        unsafe { std::env::remove_var("X100_HOME") };
+        assert!(
+            paths.contains(&Path::new("/tmp/100x-discovery-test").join("agents")),
+            "{paths:?}"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn temporary_distill_home_does_not_see_the_global_100x_agents() {
+        let prior = std::env::var_os("X100_HOME");
+        unsafe { std::env::remove_var("X100_HOME") };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let distill_home = tmp.path().join("distill-home");
+        let paths: Vec<_> = user_agent_dirs(None, Some(&distill_home))
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        let global_agents = distill_x100::paths::global_dir().join("agents");
+
+        match prior {
+            Some(value) => unsafe { std::env::set_var("X100_HOME", value) },
+            None => unsafe { std::env::remove_var("X100_HOME") },
+        }
+
+        assert!(
+            paths.contains(&distill_home.join("x100").join("agents")),
+            "{paths:?}"
+        );
+        assert!(!paths.contains(&global_agents), "{paths:?}");
+    }
+
+    #[test]
     fn user_agent_dirs_includes_legacy_grok_when_distill_home_differs() {
         let home = Path::new("/home/u");
         let grok = Path::new("/custom/grokhome");
@@ -807,7 +869,7 @@ mod tests {
         write_agent_file(&agents_dir, "test-agent.md", "test-agent", "A test");
         write_agent_file(&agents_dir, "another.md", "another", "Another");
 
-        let defs = discover_with_home(tmp.path(), None, None);
+        let defs = discover_with_home(tmp.path(), None, Some(tmp.path()));
         assert_eq!(defs.len(), 2);
         let names: Vec<_> = defs.iter().map(|d| d.name.as_str()).collect();
         assert!(names.contains(&"test-agent"));
@@ -824,7 +886,7 @@ mod tests {
         fs::write(agents_dir.join("readme.txt"), "not an agent").unwrap();
         fs::write(agents_dir.join("config.yaml"), "key: value").unwrap();
 
-        let defs = discover_with_home(tmp.path(), None, None);
+        let defs = discover_with_home(tmp.path(), None, Some(tmp.path()));
         assert_eq!(defs.len(), 1);
         assert_eq!(defs.first().map(|d| d.name.as_str()), Some("valid"));
     }
@@ -838,7 +900,7 @@ mod tests {
         write_agent_file(&agents_dir, "good.md", "good", "Good agent");
         fs::write(agents_dir.join("bad.md"), "just text, no frontmatter").unwrap();
 
-        let defs = discover_with_home(tmp.path(), None, None);
+        let defs = discover_with_home(tmp.path(), None, Some(tmp.path()));
         assert_eq!(defs.len(), 1);
         assert_eq!(defs.first().map(|d| d.name.as_str()), Some("good"));
     }
@@ -978,12 +1040,7 @@ mod tests {
         fs::create_dir_all(&agents_dir).unwrap();
 
         // Create a project-level "distill" that shadows the built-in
-        write_agent_file(
-            &agents_dir,
-            "distill.md",
-            "distill",
-            "Custom distill",
-        );
+        write_agent_file(&agents_dir, "distill.md", "distill", "Custom distill");
 
         let def = by_name_in_cwd("distill", tmp.path());
         assert!(def.is_some());
@@ -1040,13 +1097,14 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_returns_3_builtins_when_no_user_agents() {
+    fn test_merge_returns_4_builtins_when_no_user_agents() {
         let entries = merge_subagents(vec![], &HashMap::new());
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert!(names.contains(&"general-purpose"));
         assert!(names.contains(&"explore"));
         assert!(names.contains(&"plan"));
+        assert!(names.contains(&"code-reviewer"));
         for entry in &entries {
             assert!(
                 matches!(&entry.source, SubagentSource::Builtin(_)),
@@ -1061,7 +1119,7 @@ mod tests {
     fn test_merge_filters_toggled_off_builtins() {
         let toggle = HashMap::from([("plan".to_string(), false)]);
         let entries = merge_subagents(vec![], &toggle);
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert!(names.contains(&"general-purpose"));
         assert!(names.contains(&"explore"));
@@ -1071,13 +1129,13 @@ mod tests {
     #[test]
     fn test_merge_includes_user_defined_agents() {
         let discovered = vec![synthetic_agent(
-            "code-reviewer",
+            "reviewer",
             "Reviews code",
             AgentScope::Project,
         )];
         let entries = merge_subagents(discovered, &HashMap::new());
-        assert_eq!(entries.len(), 4);
-        let cr = entries.iter().find(|e| e.name == "code-reviewer").unwrap();
+        assert_eq!(entries.len(), 5);
+        let cr = entries.iter().find(|e| e.name == "reviewer").unwrap();
         assert_eq!(cr.description, "Reviews code");
         assert_eq!(
             cr.source,
@@ -1091,14 +1149,14 @@ mod tests {
     #[test]
     fn test_merge_filters_toggled_off_user_agents() {
         let discovered = vec![synthetic_agent(
-            "code-reviewer",
+            "custom-reviewer",
             "Reviews code",
             AgentScope::Project,
         )];
-        let toggle = HashMap::from([("code-reviewer".to_string(), false)]);
+        let toggle = HashMap::from([("custom-reviewer".to_string(), false)]);
         let entries = merge_subagents(discovered, &toggle);
-        assert_eq!(entries.len(), 3);
-        assert!(entries.iter().all(|e| e.name != "code-reviewer"));
+        assert_eq!(entries.len(), 4);
+        assert!(entries.iter().all(|e| e.name != "custom-reviewer"));
     }
 
     #[test]
@@ -1109,7 +1167,7 @@ mod tests {
             AgentScope::Project,
         )];
         let entries = merge_subagents(discovered, &HashMap::new());
-        assert_eq!(entries.len(), 3); // The project agent replaced the built-in instead of appending
+        assert_eq!(entries.len(), 4); // The project agent replaced the built-in instead of appending
         let explore = entries.iter().find(|e| e.name == "explore").unwrap();
         assert_eq!(explore.description, "Custom explore agent");
         assert_eq!(
@@ -1146,7 +1204,7 @@ mod tests {
             AgentScope::User,
         )];
         let entries = merge_subagents(discovered, &HashMap::new());
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         let explore = entries.iter().find(|e| e.name == "explore").unwrap();
         assert!(
             matches!(
@@ -1180,17 +1238,18 @@ mod tests {
             AgentScope::User,
         )];
         let entries = merge_subagents(discovered, &HashMap::new());
-        assert_eq!(entries.len(), 4);
+        assert_eq!(entries.len(), 5);
         // Verify ordering: built-ins first, then user
-        let [e0, e1, e2, e3] = entries.as_slice() else {
-            panic!("expected four entries: {entries:?}");
+        let [e0, e1, e2, e3, e4] = entries.as_slice() else {
+            panic!("expected five entries: {entries:?}");
         };
         assert!(matches!(&e0.source, SubagentSource::Builtin(_)));
         assert!(matches!(&e1.source, SubagentSource::Builtin(_)));
         assert!(matches!(&e2.source, SubagentSource::Builtin(_)));
-        assert_eq!(e3.name, "migration-helper");
+        assert!(matches!(&e3.source, SubagentSource::Builtin(_)));
+        assert_eq!(e4.name, "migration-helper");
         assert_eq!(
-            e3.source,
+            e4.source,
             SubagentSource::UserDefined {
                 scope: AgentScope::User
             }
@@ -1205,12 +1264,12 @@ mod tests {
             AgentScope::Bundled,
         )];
         let entries = merge_subagents(discovered, &HashMap::new());
-        let Some(e3) = entries.get(3) else {
-            panic!("expected four entries: {entries:?}");
+        let Some(e4) = entries.get(4) else {
+            panic!("expected five entries: {entries:?}");
         };
-        assert_eq!(e3.name, "bundled-helper");
+        assert_eq!(e4.name, "bundled-helper");
         assert_eq!(
-            e3.source,
+            e4.source,
             SubagentSource::UserDefined {
                 scope: AgentScope::Bundled
             }
@@ -1223,6 +1282,7 @@ mod tests {
             ("general-purpose".to_string(), false),
             ("explore".to_string(), false),
             ("plan".to_string(), false),
+            ("code-reviewer".to_string(), false),
         ]);
         let entries = merge_subagents(vec![], &toggle);
         assert!(entries.is_empty(), "all toggled off should return empty");
@@ -1234,7 +1294,7 @@ mod tests {
         // So if a user's explore.md is invalid, discover() won't include it, and the built-in explore remains
         let discovered = vec![]; // no valid user agents discovered
         let entries = merge_subagents(discovered, &HashMap::new());
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         let explore = entries.iter().find(|e| e.name == "explore").unwrap();
         assert!(matches!(
             &explore.source,
@@ -1289,12 +1349,18 @@ mod tests {
             "A test subagent",
         );
 
-        let entries = all_subagents_with_home(tmp.path(), &HashMap::new(), None, None);
-        assert_eq!(entries.len(), 4);
+        let entries = all_subagents_with_home(tmp.path(), &HashMap::new(), None, Some(tmp.path()));
+        assert_eq!(entries.len(), 5);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["general-purpose", "explore", "plan", "test-agent"]
+            vec![
+                "general-purpose",
+                "explore",
+                "plan",
+                "code-reviewer",
+                "test-agent"
+            ]
         );
     }
 
@@ -1539,8 +1605,11 @@ mod tests {
         );
 
         let toggle = HashMap::from([("test-agent".to_string(), false)]);
-        let entries = all_subagents_with_home(tmp.path(), &toggle, None, None);
+        let entries = all_subagents_with_home(tmp.path(), &toggle, None, Some(tmp.path()));
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["general-purpose", "explore", "plan"]);
+        assert_eq!(
+            names,
+            vec!["general-purpose", "explore", "plan", "code-reviewer"]
+        );
     }
 }

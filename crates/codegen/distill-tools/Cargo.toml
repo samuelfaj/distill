@@ -60,6 +60,7 @@ serde_path_to_error = { workspace = true }
 sha2 = { workspace = true }
 distill-tool-runtime = { workspace = true }
 distill-tool-types = { workspace = true }
+distill-x100 = { workspace = true }
 distill-tool-protocol = { workspace = true }
 distill-computer-hub-core = { workspace = true }
 distill-computer-hub-sdk = { workspace = true }

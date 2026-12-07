@@ -3032,10 +3032,16 @@ impl SessionActor {
     /// session whose effective mode is UltraCode, and no /goal is active (a
     /// goal has its own verification stage).
     fn ultracode_turn_review_applies(&self) -> bool {
-        crate::session::goal_classifier::turn_review::contract_v2_configured()
-            && !self.startup_hints.is_subagent
-            && self.execution_mode.load() == distill_tool_types::ExecutionMode::Ultracode
-            && !self.goal_tracker.lock().is_active()
+        use distill_tool_types::ExecutionMode;
+        let mode_applies = match self.execution_mode.load() {
+            ExecutionMode::Ultracode => {
+                crate::session::goal_classifier::turn_review::contract_v2_configured()
+            }
+            // 100x's own row: the proof gate, then the review.
+            ExecutionMode::X100 => true,
+            _ => false,
+        };
+        mode_applies && !self.startup_hints.is_subagent && !self.goal_tracker.lock().is_active()
     }
 
     /// Under Auto with `b8_up_only` a turn may climb to UltraCode after its
@@ -3078,12 +3084,14 @@ impl SessionActor {
     /// the turn end, with the status line appended when it was reviewed.
     pub(super) async fn ultracode_turn_review(&self, prompt_id: &str) -> Option<String> {
         use crate::session::goal_classifier::turn_review::{
-            NextStep, has_non_prose, rework_reminder,
+            NextStep, has_non_prose, proof_reminder, rework_reminder,
         };
         use crate::session::goal_classifier::turn_snapshot::{TurnSnapshot, capture_turn_patch};
         if !self.ultracode_turn_review_applies() {
             return None;
         }
+        let x100 = self.execution_mode.load() == distill_tool_types::ExecutionMode::X100;
+        let mut changed_files: Vec<std::path::PathBuf> = Vec::new();
         let snapshot = self
             .jev_ledger
             .borrow()
@@ -3091,19 +3099,64 @@ impl SessionActor {
             .open_snapshot(prompt_id)
             .cloned()?;
         let root = self.tool_context.cwd.as_path().to_path_buf();
+        let owns_turn =
+            x100 && self.x100_run_owns_turn(self.jev_ledger.borrow().ultracode_review.started_at());
         let step = if snapshot == TurnSnapshot::NoRepository {
+            if owns_turn {
+                return None;
+            }
             self.jev_ledger
                 .borrow_mut()
                 .ultracode_review
                 .finish_unreviewed("no repository")
         } else {
             match capture_turn_patch(&root, &snapshot).await {
-                Err(error) => self
-                    .jev_ledger
-                    .borrow_mut()
-                    .ultracode_review
-                    .finish_unreviewed(&format!("turn patch unavailable: {error}")),
+                Err(error) => {
+                    if owns_turn {
+                        return None;
+                    }
+                    self.jev_ledger
+                        .borrow_mut()
+                        .ultracode_review
+                        .finish_unreviewed(&format!("turn patch unavailable: {error}"))
+                }
                 Ok(patch) if !has_non_prose(&patch.changes.changed_files) => return None,
+                Ok(patch) if x100 => {
+                    // The patch's paths are relative to the git top level it
+                    // was taken from, which may be above the session cwd.
+                    changed_files = patch
+                        .changes
+                        .changed_files
+                        .iter()
+                        .map(|file| patch.toplevel.join(file))
+                        .collect();
+                    match self.x100_proof_gaps(&root, &changed_files) {
+                        Some(gaps) => {
+                            let round = self.jev_ledger.borrow_mut().ultracode_review.proof_rework();
+                            match round {
+                                Some(round) => {
+                                    crate::jev::record_policy(
+                                        distill_tool_types::ExecutionMode::X100,
+                                        "proof_gate:rework",
+                                    );
+                                    return Some(proof_reminder(
+                                        round,
+                                        &crate::session::goal_classifier::neutralize_reminder_tags(gaps),
+                                    ));
+                                }
+                                // A run's finish output ends the turn, so nothing is appended.
+                                None if owns_turn => return None,
+                                None => self.jev_ledger.borrow_mut().ultracode_review.finish_with_gaps(
+                                    "the proof ledger does not cover the changed code",
+                                    gaps,
+                                ),
+                            }
+                        }
+                        // While a 100x run owns the turn its judge rounds review the work.
+                        None if owns_turn => return None,
+                        None => self.ultracode_review_round(&root, &patch).await,
+                    }
+                }
                 Ok(patch) => self.ultracode_review_round(&root, &patch).await,
             }
         };
@@ -3116,8 +3169,20 @@ impl SessionActor {
                     &crate::session::goal_classifier::neutralize_reminder_tags(gaps),
                 ))
             }
-            NextStep::Finish { status, gaps } => {
-                self.finish_ultracode_review(&status, gaps.as_deref()).await;
+            NextStep::Finish {
+                status,
+                gaps,
+                reviewed,
+            } => {
+                let extra = if x100 {
+                    let reviewers =
+                        self.jev_ledger.borrow().ultracode_review.reviewer_models().to_vec();
+                    self.x100_status_lines(&root, &changed_files, reviewed, &reviewers)
+                        .await
+                } else {
+                    Vec::new()
+                };
+                self.finish_ultracode_review(&status, gaps.as_deref(), &extra).await;
                 None
             }
             // `ultracode_review_round` runs the panel itself.
@@ -3237,7 +3302,22 @@ impl SessionActor {
             .clone();
         let task_tool_name = self.resolve_goal_tool_names().await.task;
         let inherit_tool_names = self.resolve_inherit_role_tool_names().await;
-        let (skeptic_overrides, tool_names) = if self.goal_use_current_model_only || escalation {
+        let x100_judge = (!escalation
+            && self.mode_policy().runtime.judge == distill_tool_types::JudgeModel::OtherThanSession)
+            .then(|| self.x100_judge_model(&model_id))
+            .flatten();
+        let (skeptic_overrides, tool_names) = if let Some(judge) = x100_judge {
+            let assignment = expand_skeptic_assignment(
+                &[],
+                &[crate::util::config::GoalRoleModel {
+                    model: judge,
+                    agent_type: "general-purpose".to_owned(),
+                }],
+                skeptic_count as usize,
+            );
+            self.resolve_skeptic_panel(&assignment, skeptic_count, &event_tx, &inherit_tool_names)
+                .await
+        } else if self.goal_use_current_model_only || escalation {
             (
                 vec![
                     crate::session::goal_planner::RoleSpawnOverride::default();
@@ -3254,6 +3334,19 @@ impl SessionActor {
             self.resolve_skeptic_panel(&assignment, skeptic_count, &event_tx, &inherit_tool_names)
                 .await
         };
+        // The Judge line names the model each spawned reviewer really ran on;
+        // a fell-open override runs on the session model.
+        let reviewer_models = (!escalation).then(|| {
+            skeptic_overrides
+                .iter()
+                .map(|override_| {
+                    override_
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| model_id.clone())
+                })
+                .collect::<Vec<_>>()
+        });
         let spawner: std::sync::Arc<dyn crate::session::goal_classifier::GoalClassifierSpawner> =
             std::sync::Arc::new(ChannelSpawner {
                 event_tx,
@@ -3300,6 +3393,12 @@ impl SessionActor {
             },
         )
         .await;
+        if let Some(models) = reviewer_models {
+            self.jev_ledger
+                .borrow_mut()
+                .ultracode_review
+                .record_judged_reviewers(&verdict, models);
+        }
         self.chat_state_handle.flush_harness_trace_turn();
         verdict
     }
@@ -3327,8 +3426,9 @@ impl SessionActor {
         &self,
         status: &crate::session::goal_classifier::turn_review::TurnStatus,
         gaps: Option<&str>,
+        extra: &[String],
     ) {
-        use crate::session::goal_classifier::turn_review::{TurnStatus, final_text};
+        use crate::session::goal_classifier::turn_review::{TurnStatus, final_text_with};
         let (reviews, rework_rounds, panel_used, gate_ms, verifier_id) = {
             let ledger = self.jev_ledger.borrow();
             let state = &ledger.ultracode_review;
@@ -3353,12 +3453,17 @@ impl SessionActor {
                 gate_ms,
             });
         crate::jev::record_policy(
-            distill_tool_types::ExecutionMode::Ultracode,
+            self.execution_mode.load(),
             &format!("review_verdict:{}", status.label()),
         );
         self.send_update(
             acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(acp::ContentBlock::Text(
-                acp::TextContent::new(final_text(status, gaps)),
+                acp::TextContent::new(final_text_with(
+                    status,
+                    gaps,
+                    extra,
+                    self.execution_mode.load() != distill_tool_types::ExecutionMode::X100,
+                )),
             ))),
             None,
         )

@@ -327,6 +327,7 @@ fn usage_drain_outcome_policy_matches_freeze_and_cancel() {
     let fg_reply = SubagentOutstandingReply {
         live_ids: vec!["s1".into()],
         background_live: false,
+        session_background_live: false,
         subagent_usage_not_applied: false,
     };
     let fg = UsageDrainOutcome::from_outstanding_reply(Some(&fg_reply));
@@ -337,6 +338,7 @@ fn usage_drain_outcome_policy_matches_freeze_and_cancel() {
     let sticky_reply = SubagentOutstandingReply {
         live_ids: vec![],
         background_live: false,
+        session_background_live: false,
         subagent_usage_not_applied: true,
     };
     let sticky = UsageDrainOutcome::from_outstanding_reply(Some(&sticky_reply));
@@ -350,6 +352,7 @@ fn usage_drain_outcome_policy_matches_freeze_and_cancel() {
     let bg_reply = SubagentOutstandingReply {
         live_ids: vec![],
         background_live: true,
+        session_background_live: true,
         subagent_usage_not_applied: false,
     };
     let bg = UsageDrainOutcome::from_outstanding_reply(Some(&bg_reply));
@@ -361,6 +364,7 @@ fn usage_drain_outcome_policy_matches_freeze_and_cancel() {
     let clean_reply = SubagentOutstandingReply {
         live_ids: vec![],
         background_live: false,
+        session_background_live: false,
         subagent_usage_not_applied: false,
     };
     let clean = UsageDrainOutcome::from_outstanding_reply(Some(&clean_reply));
@@ -627,6 +631,7 @@ async fn freeze_timeout_marks_report_and_both_ledgers() {
                 SubagentOutstandingReply {
                     live_ids: vec!["wedged".into()],
                     background_live: false,
+                    session_background_live: false,
                     subagent_usage_not_applied: false,
                 },
             ]));
@@ -665,6 +670,7 @@ async fn freeze_background_only_flags_report_not_ledgers() {
                 SubagentOutstandingReply {
                     live_ids: vec![],
                     background_live: true,
+                    session_background_live: true,
                     subagent_usage_not_applied: false,
                 },
             ]));
@@ -722,6 +728,7 @@ async fn finalize_background_only_flags_report_not_ledgers() {
                 UsageDrainOutcome::from_outstanding_reply(Some(&SubagentOutstandingReply {
                     live_ids: vec![],
                     background_live: true,
+                    session_background_live: true,
                     subagent_usage_not_applied: false,
                 }));
             assert!(!outcome.fail_closed);
@@ -864,6 +871,7 @@ async fn freeze_sticky_only_flags_report_not_ledgers() {
                 SubagentOutstandingReply {
                     live_ids: vec![],
                     background_live: false,
+                    session_background_live: false,
                     subagent_usage_not_applied: true,
                 },
             ]));
@@ -920,6 +928,7 @@ async fn freeze_completes_when_fold_lands_mid_drain() {
                 SubagentOutstandingReply {
                     live_ids: vec!["finishing".into()],
                     background_live: false,
+                    session_background_live: false,
                     subagent_usage_not_applied: false,
                 },
                 SubagentOutstandingReply::default(),
@@ -1018,6 +1027,7 @@ async fn drain_timeout_forfeits_background_and_sticky() {
                         let _ = req.respond_to.send(SubagentOutstandingReply {
                             live_ids: Vec::new(),
                             background_live: true,
+                            session_background_live: true,
                             subagent_usage_not_applied: true,
                         });
                     }

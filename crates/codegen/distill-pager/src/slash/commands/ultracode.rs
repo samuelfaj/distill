@@ -9,23 +9,24 @@ use distill_tool_types::{ExecutionModeChoice, ExecutionModeOperation};
 
 pub struct ModeCommand;
 
-const MODE_ARGS: [(&str, ExecutionModeChoice, &str); 5] = [
+const MODE_ARGS: [(&str, ExecutionModeChoice, &str); 6] = [
     ("auto", ExecutionModeChoice::Auto, "Jev adapts the mode to each action"),
     ("normal", ExecutionModeChoice::Normal, "Standard execution"),
     ("ultrafast", ExecutionModeChoice::Ultrafast, "Direct execution and parallel independent work"),
     ("ultracode", ExecutionModeChoice::Ultracode, "Careful reasoning, refactoring and complex logic"),
     ("ultrasave", ExecutionModeChoice::Ultrasave, "Prioritize token economy"),
+    ("100x", ExecutionModeChoice::X100, "The 100x pipeline: proof ledger, judge on another model, run to finish"),
 ];
 
 impl SlashCommand for ModeCommand {
     slash_meta! {
         name: "mode",
-        description: "Select execution mode: auto (Jev adapts per action), normal, ultrafast, ultracode, ultrasave",
-        usage: "/mode <auto|normal|ultrafast|ultracode|ultrasave>",
+        description: "Select execution mode: auto (Jev adapts per action), normal, ultrafast, ultracode, ultrasave, 100x",
+        usage: "/mode <auto|normal|ultrafast|ultracode|ultrasave|100x>",
         takes_args: true,
         args_required: true,
         session_scoped: true,
-        arg_placeholder: "<auto|normal|ultrafast|ultracode|ultrasave>",
+        arg_placeholder: "<auto|normal|ultrafast|ultracode|ultrasave|100x>",
     }
 
     fn suggest_args(&self, _ctx: &AppCtx, _args_query: &str) -> Option<Vec<ArgItem>> {
@@ -83,6 +84,8 @@ mod tests {
             ("ultracode", Ultracode),
             ("ultrasave", Ultrasave),
             (" UltraSave ", Ultrasave),
+            ("100x", X100),
+            (" 100X ", X100),
         ] {
             let CommandResult::Action(Action::SetExecutionMode { mode, operation }) = run(arg)
             else {
@@ -99,12 +102,12 @@ mod tests {
             let CommandResult::Error(message) = run(arg) else {
                 panic!("expected an error for {arg:?}");
             };
-            assert!(message.contains("/mode <auto|normal|ultrafast|ultracode|ultrasave>"));
+            assert!(message.contains("/mode <auto|normal|ultrafast|ultracode|ultrasave|100x>"));
         }
     }
 
     #[test]
-    fn mode_is_registered_and_offers_all_five_choices() {
+    fn mode_is_registered_and_offers_all_six_choices() {
         let registry = CommandRegistry::new(builtin_commands());
         assert!(registry.get("ultracode").is_none());
         assert!(registry.get("ultrafast").is_none());
@@ -126,6 +129,6 @@ mod tests {
         };
         let items = ModeCommand.suggest_args(&ctx, "").expect("arg items");
         let names: Vec<_> = items.iter().map(|item| item.insert_text.as_str()).collect();
-        assert_eq!(names, ["auto", "normal", "ultrafast", "ultracode", "ultrasave"]);
+        assert_eq!(names, ["auto", "normal", "ultrafast", "ultracode", "ultrasave", "100x"]);
     }
 }

@@ -4,6 +4,20 @@ PART I — PER-PACKAGE ENTRIES
 ================================================================================
 
 --------------------------------------------------------------------------------
+100x-engineer-skill 0.1.6
+--------------------------------------------------------------------------------
+Source:  https://github.com/DeadInternetStudios/100x-engineer-skill (commit c14a9a6d9400f3e09e4595332f3e416475c60837)
+License: MIT
+
+Copyright notice:
+  Copyright (c) 2026 Dead Internet Studios
+
+License text: see Part II — MIT
+
+Additional requirements / notices:
+  The skills, references and assets in crates/codegen/distill-x100/upstream are copied unmodified and embedded in the binary. The Rust command in crates/codegen/distill-x100/src reimplements the upstream Node tool. The upstream NOTICE.md (pstack, MIT, Copyright (c) 2026 Lauren Tan) ships beside the copy.
+
+--------------------------------------------------------------------------------
 addr2line 0.25.1
 --------------------------------------------------------------------------------
 Source:  https://github.com/gimli-rs/addr2line

@@ -37,6 +37,7 @@ pub(super) fn v2_directive(mode: distill_tool_types::ExecutionMode, is_subagent:
         ExecutionMode::Ultrafast => ULTRAFAST_V2_DIRECTIVE.to_owned(),
         ExecutionMode::Ultrasave => ULTRASAVE_V2_DIRECTIVE.to_owned(),
         ExecutionMode::Normal => NORMAL_DIRECTIVE.to_owned(),
+        ExecutionMode::X100 => super::x100::directive(is_subagent),
     }
 }
 
@@ -138,6 +139,10 @@ impl SessionActor {
                 owned.as_str()
             }
             ExecutionMode::Ultrasave => ULTRASAVE_DIRECTIVE,
+            ExecutionMode::X100 => {
+                owned = super::x100::directive(self.startup_hints.is_subagent);
+                owned.as_str()
+            }
         };
         // Without a spawn tool the override cannot be honored, and the same
         // reminder may say so: stating it there would be false.

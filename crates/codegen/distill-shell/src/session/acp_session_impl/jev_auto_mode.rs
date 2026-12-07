@@ -171,12 +171,7 @@ const MODES: [ExecutionMode; 4] = [
 ];
 
 fn mode_id(mode: ExecutionMode) -> &'static str {
-    match mode {
-        ExecutionMode::Normal => "normal",
-        ExecutionMode::Ultrafast => "ultrafast",
-        ExecutionMode::Ultracode => "ultracode",
-        ExecutionMode::Ultrasave => "ultrasave",
-    }
+    mode.id()
 }
 
 fn mode_criterion(mode: ExecutionMode) -> &'static str {
@@ -193,6 +188,8 @@ fn mode_criterion(mode: ExecutionMode) -> &'static str {
         ExecutionMode::Ultracode => {
             "UltraCode: extra care and deeper reasoning for an explicit request for care, refactoring that must preserve behavior and invariants, substantial or uncertain logic, subtle diagnosis, or risky design and correctness judgments. These can require UltraCode even in one file. Routine work from a complete, understood specification does not need this mode merely because it involves code or tests. Delegation is optional and only useful for independent parts."
         }
+        // Auto never offers 100x (`MODES` leaves it out); only the user selects it.
+        ExecutionMode::X100 => "100x: the full 100x pipeline, selected by the user only.",
     }
 }
 
@@ -233,7 +230,8 @@ fn mode_criterion_v2(mode: ExecutionMode) -> Criterion {
                 "split a module's logic into two files",
             ],
         },
-        ExecutionMode::Ultracode => Criterion {
+        // Auto never offers 100x (`MODES` leaves it out); asked anyway, it reads as UltraCode.
+        ExecutionMode::Ultracode | ExecutionMode::X100 => Criterion {
             is_for: "Changes where a wrong result is expensive: hidden invariants, data migrations, concurrency, or a public contract that other code relies on.",
             not_for: "Routine edits with a complete specification, quick answers, or work that is long but mechanical.",
             examples: [
@@ -909,7 +907,7 @@ impl SessionActor {
         let next = match current {
             ExecutionMode::Ultrasave | ExecutionMode::Ultrafast => ExecutionMode::Normal,
             ExecutionMode::Normal => ExecutionMode::Ultracode,
-            ExecutionMode::Ultracode => return None,
+            ExecutionMode::Ultracode | ExecutionMode::X100 => return None,
         };
         if !self.publish_auto_mode(next, "escalated after a harness signal") {
             return None;

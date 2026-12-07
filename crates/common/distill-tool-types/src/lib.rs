@@ -49,6 +49,7 @@ mod execution_mode;
 pub use execution_mode::{
     AtomicExecutionMode, ColdReturn, ContextPolicy, EffortCadence, EffortLean, EffortLevel,
     EffortPolicy, EscalationLadder, ExecutionMode, ExecutionModeChoice, ExecutionModeOperation,
-    JEV_CHOICE_QUANTILE, JEV_DEADLINE_MS, JevWaitPolicy, ModePolicy, PrefixPolicy, RuntimePolicy,
-    SilentEffort, SubagentDepth, TierRouting, TurnEndVerification, V2Modes,
+    JEV_CHOICE_QUANTILE, JEV_DEADLINE_MS, JevWaitPolicy, JudgeModel, ModePolicy, PrefixPolicy,
+    ProofPolicy, RuntimePolicy, SilentEffort, SubagentDepth, TierRouting, TurnEndVerification,
+    V2Modes,
 };

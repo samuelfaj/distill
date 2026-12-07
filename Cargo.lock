@@ -3047,6 +3047,7 @@ dependencies = [
  "distill-tool-types",
  "distill-tools",
  "distill-tty-utils",
+ "distill-x100",
  "dunce",
  "fs2",
  "git2",
@@ -4026,6 +4027,7 @@ dependencies = [
  "distill-update",
  "distill-version",
  "distill-workspace",
+ "distill-x100",
  "dunce",
  "libc",
  "obfstr",
@@ -4477,6 +4479,7 @@ dependencies = [
  "distill-version",
  "distill-workflow",
  "distill-workspace",
+ "distill-x100",
  "dunce",
  "filetime",
  "flate2",
@@ -4845,6 +4848,7 @@ dependencies = [
  "distill-tty-utils",
  "distill-version",
  "distill-workspace-types",
+ "distill-x100",
  "dunce",
  "educe",
  "encoding_rs",
@@ -5181,6 +5185,29 @@ dependencies = [
  "serde_json",
  "strum 0.27.2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "distill-x100"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "distill-dirs",
+ "dunce",
+ "flate2",
+ "hmac",
+ "image",
+ "libc",
+ "pretty_assertions",
+ "rand 0.9.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "signal-hook 0.3.18",
+ "tempfile",
+ "tungstenite",
 ]
 
 [[package]]

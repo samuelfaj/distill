@@ -77,6 +77,7 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
             | Command::Update { .. }
             | Command::Version { .. }
             | Command::Completions { .. }
+            | Command::X100 { .. }
             | Command::Worktree(_)
             | Command::DiskUsage(_)
             | Command::Workspace(_),
@@ -118,6 +119,7 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
             | Command::Update { .. }
             | Command::Version { .. }
             | Command::Completions { .. }
+            | Command::X100 { .. }
             | Command::DiskUsage(_)
             | Command::Workspace(_),
         ) => false,
@@ -1984,8 +1986,68 @@ fn dispatch_doctor_if_requested(args: &PagerArgs) -> bool {
     }
     true
 }
+/// `distill x100 ...` (or `distill 100x ...`): the 100x command, run before
+/// anything else starts so it stays as quick as a standalone tool.
+fn run_x100(args: &[String]) -> i32 {
+    let exe = std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "distill".to_owned());
+    distill_x100::cli::set_self_command(vec![exe, "x100".to_owned()]);
+    distill_x100::cli::main(args)
+}
+
+/// Extracts the 100x skills and agents for discovery and writes the `100x`
+/// shim the agent's shell finds on PATH. Both only write when the embedded
+/// content or the executable changed. A failure leaves 100x without its
+/// skills, which `distill x100 doctor` reports.
+fn install_x100_resources() {
+    let global = distill_x100::paths::global_dir();
+    let _ = distill_x100::embedded::extract(&global);
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = distill_x100::harness::install_shim(&global, &exe);
+    }
+}
+
+/// The absolute form of a relative `X100_HOME`; `None` when the value is
+/// unset, empty or already absolute.
+fn x100_home_absolute(value: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    let value = value.filter(|value| !value.is_empty())?;
+    let path = std::path::PathBuf::from(value);
+    if path.is_absolute() {
+        return None;
+    }
+    Some(std::path::absolute(&path).unwrap_or(path))
+}
+
+/// Resolves a relative `X100_HOME` once, before anything can change the
+/// process folder, and writes the absolute form back. The 100x harness puts
+/// `<X100_HOME>/bin` on PATH and names files there, so a relative value would
+/// follow a later `--cwd` or `SetWorkingDir`.
+fn keep_x100_home_absolute() {
+    let Some(absolute) = x100_home_absolute(std::env::var_os("X100_HOME")) else {
+        return;
+    };
+    // SAFETY: this runs first in `main`, before any other thread exists, so no
+    // other thread can read or write the process environment concurrently.
+    unsafe { std::env::set_var("X100_HOME", absolute) };
+}
+
 fn main() {
+    keep_x100_home_absolute();
     distill_version::set_full_version(env!("VERSION_WITH_COMMIT"));
+    // `args_os` never panics on a non-UTF-8 argument; only the 100x
+    // subcommand converts its arguments, and only after matching it.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(sub) = argv.get(1).map(std::ffi::OsString::as_os_str)
+        && (sub == std::ffi::OsStr::new("x100") || sub == std::ffi::OsStr::new("100x"))
+    {
+        let rest: Vec<String> = argv
+            .iter()
+            .skip(2)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(run_x100(&rest));
+    }
     distill_telemetry::startup::mark_process_start();
     if let Some(code) = distill_pager::app::mermaid_worker::maybe_run_render_subprocess() {
         std::process::exit(code);
@@ -2000,6 +2062,7 @@ fn main() {
     if dispatch_version_if_requested(&args) || dispatch_doctor_if_requested(&args) {
         return;
     }
+    install_x100_resources();
     distill_pager_minimal::install();
     #[cfg(all(feature = "jemalloc", unix))]
     distill_pager::memory_release::install_release_hook(purge_jemalloc_retained_pages);
@@ -2482,6 +2545,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 distill_pager::completions_cmd::run(shell);
                 return Ok(());
             }
+            Command::X100 { args } => std::process::exit(run_x100(&args)),
             Command::Dashboard => {
                 args.command = Some(Command::Dashboard);
                 flag_dashboard_at_startup_if_requested(&mut args)?;
@@ -2882,6 +2946,17 @@ async fn signal_leaders_to_relaunch(installed_version: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relative_x100_home_value_is_made_absolute_once() {
+        let absolute = x100_home_absolute(Some("rel/x100".into())).expect("absolute");
+        assert!(absolute.is_absolute(), "{}", absolute.display());
+        assert!(absolute.ends_with("rel/x100"), "{}", absolute.display());
+        assert_eq!(x100_home_absolute(Some("/tmp/x100".into())), None);
+        assert_eq!(x100_home_absolute(Some("".into())), None);
+        assert_eq!(x100_home_absolute(None), None);
+    }
+
     #[test]
     fn embedded_agent_commands_heal_managed_policy_before_sandboxing() {
         for args in [

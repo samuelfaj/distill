@@ -1675,7 +1675,7 @@ fn effort_execution_policy(mode: distill_tool_types::ExecutionMode) -> &'static 
         ExecutionMode::Ultrafast => {
             "UltraFast: minimize wall-clock time to a correct verified result. Higher effort adds thinking tokens and latency before every action, and a retry costs a whole extra call. Use low for reading, searching, edits from a clear plan and running checks; medium for nontrivial code; high only when a wrong answer would force a slow redo. Avoid xhigh and max."
         }
-        ExecutionMode::Ultracode => {
+        ExecutionMode::Ultracode | ExecutionMode::X100 => {
             "UltraCode: maximize correctness of large, parallel work; time and money are secondary. Lean one level higher than balanced for planning, design, integration, diagnosis and review: high by default there, xhigh or max for hard design or after a failure. Keep low for purely mechanical steps such as reading files, relaying results and running known commands."
         }
     }
@@ -1731,7 +1731,7 @@ fn mode_fallback_effort(
     let target = match mode {
         ExecutionMode::Ultrasave | ExecutionMode::Ultrafast => ReasoningEffort::Low,
         ExecutionMode::Normal => ReasoningEffort::Medium,
-        ExecutionMode::Ultracode => ReasoningEffort::High,
+        ExecutionMode::Ultracode | ExecutionMode::X100 => ReasoningEffort::High,
     };
     nearest_effort_level(target, menu)
 }

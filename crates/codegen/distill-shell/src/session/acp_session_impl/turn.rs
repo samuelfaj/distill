@@ -4015,7 +4015,18 @@ impl SessionActor {
                 }
                 if !turn_refused
                     && structured_output_validator.is_none()
+                    && !salvage.is_truncated()
                     && let Some(reminder) = Box::pin(self.ultracode_turn_review(&prompt_id)).await
+                {
+                    self.push_system_reminder(&reminder);
+                    salvage.step_boundary();
+                    continue;
+                }
+                if !turn_refused
+                    && structured_output_validator.is_none()
+                    && !turn_tools_called.is_empty()
+                    && !salvage.is_truncated()
+                    && let Some(reminder) = Box::pin(self.x100_run_driver(&prompt_id)).await
                 {
                     self.push_system_reminder(&reminder);
                     salvage.step_boundary();

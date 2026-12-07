@@ -248,6 +248,9 @@ pub(crate) enum NextStep {
     Finish {
         status: TurnStatus,
         gaps: Option<String>,
+        /// Whether the finish came from a review that read the patch, so the
+        /// Judge line names those reviewers.
+        reviewed: bool,
     },
 }
 
@@ -266,6 +269,17 @@ pub(crate) struct TurnReviewState {
     last_fingerprint: Option<String>,
     last_gaps: Option<String>,
     status: Option<TurnStatus>,
+    /// 100x: when the turn's first tool call ran, rework rounds the proof
+    /// gate used, and continuations the run driver gave.
+    started_at: Option<std::time::SystemTime>,
+    proof_rounds: u32,
+    x100_continuations: u32,
+    /// Reviews whose verdict was not `Unavailable`, so a judge really read
+    /// the patch.
+    judged_reviews: u32,
+    /// The models the last review run spawned (session model where an
+    /// override fell open).
+    reviewer_models: Vec<String>,
 }
 
 impl TurnReviewState {
@@ -274,8 +288,44 @@ impl TurnReviewState {
             prompt_id: prompt_id.to_owned(),
             snapshot: Some(snapshot),
             verifier_id: format!("turn-{}", uuid::Uuid::new_v4().simple()),
+            started_at: Some(std::time::SystemTime::now()),
             ..Default::default()
         }
+    }
+
+    /// When the turn's first tool call ran.
+    pub(crate) fn started_at(&self) -> std::time::SystemTime {
+        self.started_at.unwrap_or(std::time::UNIX_EPOCH)
+    }
+
+    /// The proof gate found gaps: `Some(round)` while rework rounds are
+    /// left, `None` once they are used up.
+    pub(crate) fn proof_rework(&mut self) -> Option<u32> {
+        (self.proof_rounds < MAX_REWORK_ROUNDS).then(|| {
+            self.proof_rounds += 1;
+            self.proof_rounds
+        })
+    }
+
+    /// Ends the turn UNVERIFIED with the gaps that keep it from verifying.
+    /// A review that ran earlier in the turn keeps its gaps, but its verdict
+    /// is not this finish's, so no Judge line is printed.
+    pub(crate) fn finish_with_gaps(&mut self, reason: &str, gaps: String) -> NextStep {
+        let gaps = match self.last_gaps.as_deref().filter(|prior| !prior.is_empty()) {
+            Some(prior) if !gaps.contains(prior) => format!("{gaps}\n\n{prior}"),
+            _ => gaps,
+        };
+        self.finish_with(TurnStatus::Unverified(reason.to_owned()), Some(gaps), false)
+    }
+
+    /// The next continuation of `prompt_id` the 100x run driver may give, or
+    /// `None` once `max` are used or the state belongs to another prompt.
+    pub(crate) fn next_x100_continuation(&mut self, prompt_id: &str, max: u32) -> Option<u32> {
+        if self.prompt_id != prompt_id || self.x100_continuations >= max {
+            return None;
+        }
+        self.x100_continuations += 1;
+        Some(self.x100_continuations)
     }
 
     /// Whether `prompt_id`'s snapshot was already attempted.
@@ -309,6 +359,27 @@ impl TurnReviewState {
         self.reviews
     }
 
+    /// Reviews that ended with a verdict other than `Unavailable`.
+    pub(crate) fn judged_reviews(&self) -> u32 {
+        self.judged_reviews
+    }
+
+    pub(crate) fn reviewer_models(&self) -> &[String] {
+        &self.reviewer_models
+    }
+
+    /// Keeps the models of the review that really judged; an unavailable run
+    /// never read the patch, so it must not replace the Judge line models.
+    pub(crate) fn record_judged_reviewers(
+        &mut self,
+        verdict: &TurnReviewVerdict,
+        models: Vec<String>,
+    ) {
+        if !matches!(verdict, TurnReviewVerdict::Unavailable { .. }) {
+            self.reviewer_models = models;
+        }
+    }
+
     pub(crate) fn rework_rounds(&self) -> u32 {
         self.rework_rounds
     }
@@ -322,8 +393,22 @@ impl TurnReviewState {
     }
 
     fn finish(&mut self, status: TurnStatus, gaps: Option<String>) -> NextStep {
+        let reviewed = self.judged_reviews > 0;
+        self.finish_with(status, gaps, reviewed)
+    }
+
+    fn finish_with(
+        &mut self,
+        status: TurnStatus,
+        gaps: Option<String>,
+        reviewed: bool,
+    ) -> NextStep {
         self.status = Some(status.clone());
-        NextStep::Finish { status, gaps }
+        NextStep::Finish {
+            status,
+            gaps,
+            reviewed,
+        }
     }
 
     /// Ends the turn without a review, e.g. outside a repository.
@@ -360,10 +445,12 @@ impl TurnReviewState {
         verdict: TurnReviewVerdict,
         check_blocker: Option<String>,
     ) -> NextStep {
+        Self::count_judged(&mut self.judged_reviews, &verdict);
         match verdict {
             TurnReviewVerdict::NotRefuted => self.finish_passed(check_blocker),
             TurnReviewVerdict::Unavailable { reason } => {
-                self.finish(TurnStatus::Unverified(reason), None)
+                let gaps = self.last_gaps.clone();
+                self.finish(TurnStatus::Unverified(reason), gaps)
             }
             TurnReviewVerdict::Blocked { gaps } => self.finish(
                 TurnStatus::Unverified("the review found gaps that need your decision".to_owned()),
@@ -402,6 +489,7 @@ impl TurnReviewState {
         check_blocker: Option<String>,
     ) -> NextStep {
         self.panel_used = true;
+        Self::count_judged(&mut self.judged_reviews, &verdict);
         match verdict {
             TurnReviewVerdict::NotRefuted => self.finish_passed(check_blocker),
             TurnReviewVerdict::Refuted { gaps, .. } | TurnReviewVerdict::Blocked { gaps } => self
@@ -416,10 +504,28 @@ impl TurnReviewState {
         }
     }
 
+    /// Only a verdict that read the patch counts as reviewed; an unavailable
+    /// reviewer leaves the Judge line off.
+    fn count_judged(count: &mut u32, verdict: &TurnReviewVerdict) {
+        if !matches!(verdict, TurnReviewVerdict::Unavailable { .. }) {
+            *count += 1;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn backdate_gate_for_tests(&mut self, by: Duration) {
         self.gate_started = Instant::now().checked_sub(by);
     }
+}
+
+/// The reminder that sends a turn with proof gaps back to work (100x mode).
+pub(crate) fn proof_reminder(round: u32, gaps: &str) -> String {
+    format!(
+        "The proof ledger does not cover this turn's changes (proof round {round} of {MAX_REWORK_ROUNDS}). \
+         Close each gap: record the properties and run them (`100x verify add`, `100x verify run`, `100x verify mutate`), \
+         sync a rule whose covered code changed (`100x verify sync <id> --note \"<what you read>\"`), or waive code with \
+         nothing to state (`100x verify waive <path> --why \"<reason>\"`). Then give your final answer:\n{gaps}"
+    )
 }
 
 /// The reminder that sends a refuted turn back to work.
@@ -430,15 +536,41 @@ pub(crate) fn rework_reminder(round: u32, gaps: &str) -> String {
     )
 }
 
+/// Text appended to the turn's final message; the status line comes first
+/// of the closing lines, then `extra` (100x: the proof and judge lines).
+/// `suggest_goal` is false in 100x mode, where `/goal` and the turn review
+/// are not the machinery keeping the work going.
+pub(crate) fn final_text_with(
+    status: &TurnStatus,
+    gaps: Option<&str>,
+    extra: &[String],
+    suggest_goal: bool,
+) -> String {
+    let mut out = final_text_mode(status, gaps, suggest_goal);
+    for line in extra {
+        out.push('\n');
+        out.push_str(line);
+    }
+    out
+}
+
 /// Text appended to the turn's final message; the status is its last line.
 pub(crate) fn final_text(status: &TurnStatus, gaps: Option<&str>) -> String {
+    final_text_mode(status, gaps, true)
+}
+
+fn final_text_mode(status: &TurnStatus, gaps: Option<&str>, suggest_goal: bool) -> String {
     let mut out = String::from("\n\n");
     if let Some(gaps) = gaps.map(str::trim_end).filter(|gaps| !gaps.trim().is_empty()) {
         out.push_str("Open review gaps:\n");
         out.push_str(gaps);
-        out.push_str(
-            "\n\nTo keep working until these gaps are closed, continue this request as a /goal.\n",
-        );
+        if suggest_goal {
+            out.push_str(
+                "\n\nTo keep working until these gaps are closed, continue this request as a /goal.\n",
+            );
+        } else {
+            out.push('\n');
+        }
     }
     out.push_str(&status.line());
     out

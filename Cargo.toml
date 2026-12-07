@@ -77,6 +77,7 @@ members = [
     "crates/codegen/distill-version",
     "crates/codegen/distill-voice",
     "crates/codegen/distill-workspace",
+    "crates/codegen/distill-x100",
     "crates/codegen/distill-workspace-client",
     "crates/codegen/distill-workspace-daemon",
     "crates/codegen/distill-workspace-types",
@@ -286,6 +287,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-retry = "0.3"
 tokio-stream = { version = "0.1", features = ["net"] }
 tokio-tungstenite = "0.28"
+tungstenite = "0.28"
 tokio-util = { version = "0.7", features = ["rt"] }
 toml = "0.9"
 toml_edit = "0.22"
@@ -343,6 +345,7 @@ distill-feedback = { path = "crates/codegen/distill-feedback" }
 distill-foreign-sessions = { path = "crates/codegen/distill-foreign-sessions" }
 distill-http = { path = "crates/codegen/distill-http" }
 distill-image = { path = "crates/codegen/distill-image" }
+distill-x100 = { path = "crates/codegen/distill-x100" }
 distill-login = { path = "crates/codegen/distill-login" }
 distill-markdown = { path = "crates/codegen/distill-markdown" }
 distill-markdown-core = { path = "crates/codegen/distill-markdown-core" }

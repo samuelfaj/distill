@@ -178,6 +178,8 @@ mod session_mode;
 use session_mode::*;
 #[path = "acp_session_impl/ultracode.rs"]
 mod ultracode;
+#[path = "acp_session_impl/x100.rs"]
+mod x100;
 #[path = "acp_session_impl/child_tool_projection.rs"]
 mod child_tool_projection;
 #[path = "acp_session_impl/jev_ledger.rs"]

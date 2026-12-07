@@ -1,0 +1,11 @@
+{
+  "home": {
+    "title": "Welcome to our wonderful application, where you can do so many things",
+    "subtitle": "Start your journey today"
+  },
+  "cart": "{count, plural, one {# item is waiting in your cart} other {# items are waiting in your cart}}",
+  "notes": {
+    "description": "Shown under the cart",
+    "empty": "Your cart is empty"
+  }
+}

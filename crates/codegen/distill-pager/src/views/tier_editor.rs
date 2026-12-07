@@ -449,7 +449,8 @@ impl TierEditorState {
                     C::Normal => C::Ultrafast,
                     C::Ultrafast => C::Ultracode,
                     C::Ultracode => C::Ultrasave,
-                    C::Ultrasave => C::Auto,
+                    C::Ultrasave => C::X100,
+                    C::X100 => C::Auto,
                 };
                 TierEditorOutcome::Changed
             }
@@ -1539,6 +1540,7 @@ mod tests {
             Choice::Ultrafast,
             Choice::Ultracode,
             Choice::Ultrasave,
+            Choice::X100,
             Choice::Auto,
         ] {
             assert_eq!(state.handle_key(&key(KeyCode::Enter)), TierEditorOutcome::Changed);

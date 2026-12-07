@@ -44,6 +44,31 @@ const DUMP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Environment overrides applied to every agent terminal / persistent shell spawn.
 /// Prevents color/pager noise in captured output and marks the process as agent-driven.
 pub fn shell_env_overrides() -> HashMap<String, String> {
+    base_shell_env_overrides()
+}
+
+/// Whether a shell environment policy lets `PATH` reach (and grow for) the child.
+pub(crate) fn policy_keeps_path(
+    policy: Option<&crate::util::ShellEnvironmentPolicy>,
+) -> bool {
+    policy.is_none_or(|p| p.allows_with_inherit("PATH"))
+}
+
+/// Re-puts the `100x` shim folder first after a replayed snapshot restored the
+/// login `PATH`, without adding it twice on later commands.
+fn shim_path_guard() -> String {
+    shim_path_guard_for(distill_x100::harness::shim_dir().as_deref())
+}
+
+fn shim_path_guard_for(dir: Option<&std::path::Path>) -> String {
+    let Some(dir) = dir else {
+        return String::new();
+    };
+    let dir = dir.to_string_lossy().replace('\'', "'\\''");
+    format!("case \":$PATH:\" in *:'{dir}':*) ;; *) builtin export PATH='{dir}':\"$PATH\";; esac; ")
+}
+
+fn base_shell_env_overrides() -> HashMap<String, String> {
     HashMap::from([
         ("TERM".to_string(), "dumb".to_string()),
         ("NO_COLOR".to_string(), "1".to_string()),
@@ -262,6 +287,9 @@ pub struct ShellState {
     pub snapshot: String,
     /// Which shell produced this state.
     pub shell: ShellKind,
+    /// Whether the environment policy let `PATH` through, so a replayed
+    /// snapshot may put the `100x` shim first again.
+    pub keeps_path: bool,
 }
 
 impl ShellState {
@@ -339,11 +367,13 @@ impl ShellState {
         // Extract output after our marker (skip MOTD, bashrc echo, etc.)
         let snapshot_raw = parse_after_marker(&full_output, INIT_STATE_MARKER);
 
+        let keeps_path = policy_keeps_path(shell_env_policy);
         match parse_dump(shell, snapshot_raw) {
             Some((parsed_cwd, rest)) => Ok(Self {
                 cwd: parsed_cwd,
                 snapshot: rest,
                 shell,
+                keeps_path,
             }),
             None => {
                 // Dump failed or was killed — use empty state with the given cwd.
@@ -352,6 +382,7 @@ impl ShellState {
                     cwd: cwd.to_path_buf(),
                     snapshot: String::new(),
                     shell,
+                    keeps_path,
                 })
             }
         }
@@ -371,6 +402,11 @@ impl ShellState {
         let dump_fn = self.shell.dump_function_name();
         let sudo_inject = sudo_alias_injection();
         let search_inject = super::embedded_search_tools::search_injection(search_shadows);
+        let shim_guard = if self.keeps_path {
+            shim_path_guard()
+        } else {
+            String::new()
+        };
 
         // Create two OS pipes: one for state-in (fd 3), one for state-out (fd 4).
         // os_pipe() creates fds with O_CLOEXEC (atomically on Linux,
@@ -398,7 +434,7 @@ impl ShellState {
                  snap=$(command cat <&3) && builtin shopt -s extglob && builtin eval -- \"$snap\" && \
                  {{ builtin set +u 2>/dev/null || true; \
                  builtin export GROK_AGENT=1; \
-                 builtin export PWD=\"$(builtin pwd)\"; \
+                 {shim_guard}builtin export PWD=\"$(builtin pwd)\"; \
                  builtin shopt -s expand_aliases 2>/dev/null; {sudo_inject}{search_inject}\
                  builtin printf '%s' \"${{2:-}}\"; \
                  __grok_user_cmd=\"$1\"; builtin declare +x __grok_user_cmd 2>/dev/null; builtin set --; \
@@ -417,7 +453,7 @@ impl ShellState {
                  {{ builtin unsetopt nounset 2>/dev/null || true; \
                  builtin setopt nonomatch 2>/dev/null || true; \
                  builtin export GROK_AGENT=1; \
-                 builtin export PWD=\"$(builtin pwd)\"; \
+                 {shim_guard}builtin export PWD=\"$(builtin pwd)\"; \
                  builtin setopt aliases 2>/dev/null; {sudo_inject}{search_inject}\
                  builtin printf '%s' \"${{2:-}}\"; \
                  __grok_user_cmd=\"$1\"; builtin typeset +x __grok_user_cmd 2>/dev/null; builtin set --; \
@@ -664,6 +700,19 @@ mod tests {
         assert_eq!(env.get("NO_COLOR").map(String::as_str), Some("1"));
     }
 
+    /// A persistent shell replays a snapshot over the child env, so the shim
+    /// is put first again by the wrapper, once.
+    #[test]
+    fn the_replay_guard_puts_the_100x_shim_first() {
+        let guard = shim_path_guard_for(Some(std::path::Path::new("/opt/100x/bin")));
+        assert!(
+            guard.contains("export PATH='/opt/100x/bin':\"$PATH\""),
+            "{guard}"
+        );
+        assert!(guard.contains("*:'/opt/100x/bin':*"), "{guard}");
+        assert_eq!(shim_path_guard_for(None), "");
+    }
+
     #[test]
     fn parse_dump_valid_bash() {
         let raw = "__GROK_BASH_STATE_START__\n\
@@ -771,6 +820,7 @@ mod tests {
             cwd: PathBuf::from("/old"),
             snapshot: String::new(),
             shell: ShellKind::Bash,
+            keeps_path: true,
         };
 
         let dump = "__GROK_BASH_STATE_START__\n\
@@ -789,6 +839,7 @@ mod tests {
             cwd: PathBuf::from("/original"),
             snapshot: "old stuff".into(),
             shell: ShellKind::Bash,
+            keeps_path: true,
         };
 
         assert!(!state.update_from_dump("garbage output\n"));

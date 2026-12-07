@@ -128,27 +128,28 @@ Set reasoning effort on the **current** model without reselecting it. Levels are
 /effort high
 ```
 
-### `/mode <auto|normal|ultrafast|ultracode|ultrasave>`
+### `/mode <auto|normal|ultrafast|ultracode|ultrasave|100x>`
 
-Each session has one execution mode choice. **Auto** is the default: Jev balances quality, time and cost by picking the effective mode for each request and reconsidering it after each action. Inside a request the mode only moves up (UltraSave or UltraFast → Normal → UltraCode), when Jev is clearly more confident in the higher mode or after a harness failure signal; a leaner mode waits for the next request, whose pick may choose it. `[jev.ladder] b8_up_only = false` restores the review that also moves down, and `b8_criteria_v2 = false` the earlier wording of the mode question. Both are on by default and have not yet been through replay, shadow or a benchmark. Auto does not aim to beat each specialist at its own priority. The other choices fix the mode: **Normal**, **UltraFast**, **UltraCode**, or **UltraSave**. Selecting a choice replaces the previous one. `/mode` with no argument or an unknown argument shows the usage.
+Each session has one execution mode choice. **Auto** is the default: Jev balances quality, time and cost by picking the effective mode for each request and reconsidering it after each action. Inside a request the mode only moves up (UltraSave or UltraFast → Normal → UltraCode), when Jev is clearly more confident in the higher mode or after a harness failure signal; a leaner mode waits for the next request, whose pick may choose it. `[jev.ladder] b8_up_only = false` restores the review that also moves down, and `b8_criteria_v2 = false` the earlier wording of the mode question. Both are on by default and have not yet been through replay, shadow or a benchmark. Auto does not aim to beat each specialist at its own priority. The other choices fix the mode: **Normal**, **UltraFast**, **UltraCode**, **UltraSave**, or **100x**. Auto never picks 100x. Selecting a choice replaces the previous one. `/mode` with no argument or an unknown argument shows the usage.
 
 When Auto changes the effective mode, the scrollback shows `Auto mode: UltraSave — <reason>`. The prompt footer always shows the choice and the effective mode, for example `Mode: Auto → UltraSave`, or `Mode: UltraCode` when fixed.
 
-UltraFast favors simple interactive actions, such as taking and showing a browser screenshot, and uses parallel tasks only when they save time. UltraCode favors careful reasoning, refactoring and complex logic, including single-file changes; delegation is optional. UltraSave favors cost and token economy for well-specified mechanical work. Normal balances ordinary work. All modes preserve model and effort pins, permissions and required verification. An explicit user request for subagents or parallel work overrides these modes' delegation limits.
+UltraFast favors simple interactive actions, such as taking and showing a browser screenshot, and uses parallel tasks only when they save time. UltraCode favors careful reasoning, refactoring and complex logic, including single-file changes; delegation is optional. UltraSave favors cost and token economy for well-specified mechanical work. **100x** runs the 100x pipeline for a request to build or change something: a longer prompt, a first slice, the build, polish passes, a check of the one thing that must not break, judge rounds on another model, and `100x finish`. The harness enforces a proof ledger (`verify/ledger.tsv`): a changed code file with no rule gets `NO RULE` when it is written, and the turn is not verified until each changed code file has a rule that holds or a waiver. While a run is open the turn continues with its next step until the run finishes or asks you a question. The `100x` command is built in (`distill x100 help`); nothing has to be installed. Normal balances ordinary work. All modes preserve model and effort pins, permissions and required verification. An explicit user request for subagents or parallel work overrides these modes' delegation limits.
 
 Subagents inherit the user's choice, including later changes. In Auto, each subagent selects a mode for its own action without changing the parent's or siblings' effective modes. Limits that come from outside the mode, such as capability and budget ceilings, still apply.
 
-In the Models screen, select **Execution** and press Enter to cycle through Auto → Normal → UltraFast → UltraCode → UltraSave → Auto, then save.
+In the Models screen, select **Execution** and press Enter to cycle through Auto → Normal → UltraFast → UltraCode → UltraSave → 100x → Auto, then save.
 
 ```
 /mode auto
 /mode ultrafast
 /mode ultracode
 /mode ultrasave
+/mode 100x
 /mode normal
 ```
 
-For headless prompts, use `--mode <auto|normal|ultrafast|ultracode|ultrasave>`. Without a flag, the saved choice is kept; new sessions start in Auto. The legacy `--ultrafast`, `--ultracode`, and `--ultrasave` flags still work but cannot be combined with each other or with `--mode`. Every explicit choice, including Auto, is confirmed before sending the prompt. These flags require a headless prompt; use `/mode` in the interactive UI.
+For headless prompts, use `--mode <auto|normal|ultrafast|ultracode|ultrasave|100x>`. Without a flag, the saved choice is kept; new sessions start in Auto. The legacy `--ultrafast`, `--ultracode`, and `--ultrasave` flags still work but cannot be combined with each other or with `--mode`. Every explicit choice, including Auto, is confirmed before sending the prompt. These flags require a headless prompt; use `/mode` in the interactive UI.
 
 ### `/always-approve`
 

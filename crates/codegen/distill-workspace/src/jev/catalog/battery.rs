@@ -176,8 +176,10 @@ pub mod rank {
 /// work the state does not show (`unstated`) runs at the level the mode uses
 /// when Jev gives no answer at all.
 pub const fn effort_target(mode: ExecutionMode, kind: StepKind) -> Option<u8> {
-    use ExecutionMode::{Normal, Ultracode, Ultrafast, Ultrasave};
+    use ExecutionMode::{Normal, Ultracode, Ultrafast, Ultrasave, X100};
     use StepKind::*;
+    // 100x takes UltraCode's levels.
+    let mode = if matches!(mode, X100) { Ultracode } else { mode };
     match (kind, mode) {
         (Lookup | Relay, Ultrasave) => None,
         (Lookup | Relay | EditSpecified, _) => Some(rank::LOW),
@@ -191,6 +193,7 @@ pub const fn effort_target(mode: ExecutionMode, kind: StepKind) -> Option<u8> {
         (Unstated, Ultrasave | Ultrafast) => Some(rank::LOW),
         (Unstated, Normal) => Some(rank::MEDIUM),
         (Unstated, Ultracode) => Some(rank::HIGH),
+        (_, X100) => Some(rank::HIGH),
     }
 }
 
@@ -198,7 +201,7 @@ pub const fn effort_target(mode: ExecutionMode, kind: StepKind) -> Option<u8> {
 /// above that stay reserved for a redo or the escalation ratchet.
 pub const fn costly_ceiling(mode: ExecutionMode) -> u8 {
     match mode {
-        ExecutionMode::Ultracode => rank::XHIGH,
+        ExecutionMode::Ultracode | ExecutionMode::X100 => rank::XHIGH,
         _ => rank::HIGH,
     }
 }

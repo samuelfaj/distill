@@ -11,7 +11,7 @@ fn mode_word(word: &str) -> bool {
 /// A model is its family plus an effort or mode word. A different version is a different model.
 pub fn base_model(name: &str) -> String {
     let mut text = name.trim().to_lowercase();
-    if let Some(at) = text.rfind('[')
+    if let Some(at) = text.find('[')
         && text.ends_with(']')
     {
         text.truncate(at);
@@ -40,5 +40,6 @@ mod tests {
         assert!(!same_model("claude-sonnet-5", "claude-sonnet-5-5"));
         assert!(!same_model("", ""));
         assert_eq!(base_model("Composer-2.5-Fast"), "composer-2.5");
+        assert_eq!(base_model("gpt-5[a][b]"), "gpt-5");
     }
 }

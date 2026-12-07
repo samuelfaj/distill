@@ -72,7 +72,7 @@ fn key_failure(global: &Path, error: &std::io::Error) -> Fail {
 
 /// The OS error code Node reports as `error.code`, such as `EACCES`; the
 /// message itself when the error carries no code.
-fn error_code(error: &std::io::Error) -> String {
+pub(crate) fn error_code(error: &std::io::Error) -> String {
     #[cfg(unix)]
     if let Some(code) = error.raw_os_error() {
         // errno values for the errors a key write can hit, the same numbers on

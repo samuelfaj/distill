@@ -662,11 +662,17 @@ fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
         let briefs = list[..first].to_vec();
         let mut notes = Vec::new();
         for entry in parsed.values("note") {
-            let Some((arm, file)) = entry.split_once('=') else {
+            let parts: Vec<&str> = entry.split('=').collect();
+            let (Some(arm), Some(file)) = (parts.first().copied(), parts.get(1).copied()) else {
                 return Err(Fail::new(format!(
                     "--note takes <arm>=<file>. Got \"{entry}\"."
                 )));
             };
+            if arm.is_empty() || file.is_empty() {
+                return Err(Fail::new(format!(
+                    "--note takes <arm>=<file>. Got \"{entry}\"."
+                )));
+            }
             let text = fs::read_to_string(absolute(ctx, file))?;
             notes.push((arm.to_owned(), text));
         }
@@ -916,11 +922,7 @@ fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
             match outcome {
                 Ok(()) => written = Some(dir.join("report.md")),
                 Err(error) => {
-                    kept = Some(format!(
-                        "report.md and result.json were not written in {} ({}). The counts above are the same.",
-                        dir.display(),
-                        error
-                    ));
+                    kept = Some(report_write_note(&dir, &error));
                 }
             }
         }
@@ -1043,6 +1045,15 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     Err(Fail::new(format!(
         "100x eval takes triggers or bakeoff, and {area} is neither. Run `100x eval --help`."
     )))
+}
+
+/// What the score says when its two report files could not be written.
+fn report_write_note(dir: &Path, error: &std::io::Error) -> String {
+    format!(
+        "report.md and result.json were not written in {} ({}). The counts above are the same.",
+        dir.display(),
+        crate::seal::error_code(error)
+    )
 }
 
 /// The score the gallery and the tests read, so the module has one entry point.
@@ -1706,5 +1717,61 @@ mod tests {
         let plan = text.find("PLAN").expect("plan");
         let browsers = text.find("Browsers: none").expect("browsers");
         assert!(plan < browsers, "{text}");
+    }
+
+    #[test]
+    fn a_note_splits_at_every_equals_and_refuses_an_empty_part() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path();
+        let global = cwd.join("global");
+        let briefs = json!([{ "id": "b-1", "title": "B", "text": "Make a clock." }]);
+        fs::write(cwd.join("briefs.json"), briefs.to_string()).expect("briefs");
+        fs::write(cwd.join("b"), "FROM-B\n").expect("b");
+        fs::write(cwd.join("b=c"), "FROM-BC\n").expect("b=c");
+        let dir = cwd.join("run");
+        let (code, _, err) = run_eval(
+            cwd,
+            &global,
+            &[
+                "bakeoff",
+                "init",
+                dir.to_str().expect("dir"),
+                "--briefs",
+                "briefs.json",
+                "--note",
+                "skill-on=b=c",
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        let task = fs::read_to_string(dir.join("tasks/b-1--skill-on.md")).expect("task");
+        assert!(task.contains("FROM-B"), "{task}");
+        assert!(!task.contains("FROM-BC"), "{task}");
+        let empty = cwd.join("run-empty");
+        let (code, _, err) = run_eval(
+            cwd,
+            &global,
+            &[
+                "bakeoff",
+                "init",
+                empty.to_str().expect("dir"),
+                "--briefs",
+                "briefs.json",
+                "--note",
+                "skill-on=",
+            ],
+        );
+        assert_eq!(code, 1, "{err}");
+        assert!(
+            err.contains("--note takes <arm>=<file>. Got \"skill-on=\"."),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_write_failure_names_the_os_code() {
+        let error = std::io::Error::from_raw_os_error(13);
+        let note = report_write_note(Path::new("/tmp/run"), &error);
+        assert!(note.contains("(EACCES)"), "{note}");
     }
 }

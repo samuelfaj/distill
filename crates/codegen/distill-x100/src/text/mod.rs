@@ -28,6 +28,9 @@ mod voice_sheet;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 use crate::{CmdResult, Ctx, Fail, args};
 
@@ -519,6 +522,49 @@ pub(crate) fn no_arguments(command: &str, positionals: &[String]) -> Result<(), 
     }
 }
 
+const PRINTED_COMMANDS: &str = "lint|voice|plan|audit|check|claims|diff|begin|finish|restore|strings|apply|words|rules|profiles|demo|<command>";
+
+/// The names the upstream 100x wrapper respells in the tool's output.
+pub(crate) fn in_our_words(text: &str) -> String {
+    static ABOUT: OnceLock<Regex> = OnceLock::new();
+    static HELP: OnceLock<Regex> = OnceLock::new();
+    static SCRIPT: OnceLock<Regex> = OnceLock::new();
+    static PREFIX: OnceLock<Regex> = OnceLock::new();
+    static PROGRAM: OnceLock<Regex> = OnceLock::new();
+    let about = ABOUT.get_or_init(|| {
+        Regex::new(&format!(
+            r"(^|[^\w./-])unslop ((?:{PRINTED_COMMANDS}))([^\w-]|$)"
+        ))
+        .unwrap()
+    });
+    let text = about
+        .replace_all(text, |caps: &regex::Captures<'_>| {
+            format!("{}100x text {}{}", &caps[1], &caps[2], &caps[3])
+        })
+        .into_owned();
+    let help = HELP.get_or_init(|| Regex::new(r"(^|[^\w./-])unslop( --help)([^\w-]|$)").unwrap());
+    let text = help
+        .replace_all(&text, |caps: &regex::Captures<'_>| {
+            format!("{}100x text{}{}", &caps[1], &caps[2], &caps[3])
+        })
+        .into_owned();
+    let script = SCRIPT.get_or_init(|| {
+        Regex::new(&format!(
+            r#"node (?:'[^'\n]*[\\/]unslop\.mjs'|"[^"\n]*[\\/]unslop\.mjs"|\S*[\\/]unslop\.mjs) ((?:{PRINTED_COMMANDS}))([^\w-]|$)"#
+        ))
+        .unwrap()
+    });
+    let text = script
+        .replace_all(&text, |caps: &regex::Captures<'_>| {
+            format!("100x text {}{}", &caps[1], &caps[2])
+        })
+        .into_owned();
+    let prefix = PREFIX.get_or_init(|| Regex::new(r"(?m)^unslop(: )").unwrap());
+    let text = prefix.replace_all(&text, "100x text$1").into_owned();
+    let program = PROGRAM.get_or_init(|| Regex::new(r"^unslop( [a-z])").unwrap());
+    program.replace(&text, "100x text$1").into_owned()
+}
+
 pub(crate) fn number_option(
     value: Option<&str>,
     name: &str,
@@ -941,5 +987,30 @@ fn read_source(path: &str) -> Result<String, Fail> {
         Ok(source)
     } else {
         std::fs::read_to_string(path).map_err(Fail::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_our_words;
+
+    #[test]
+    fn prints_the_100x_name_where_upstream_names_itself() {
+        assert_eq!(
+            in_our_words("Run unslop lint README.md, then unslop --help."),
+            "Run 100x text lint README.md, then 100x text --help."
+        );
+        assert_eq!(
+            in_our_words("Run `node scripts/unslop.mjs words` for the tables."),
+            "Run `100x text words` for the tables."
+        );
+        assert_eq!(
+            in_our_words("unslop: no such file"),
+            "100x text: no such file"
+        );
+        assert_eq!(
+            in_our_words("A file named unslop.txt and a made-up unslopthing stay."),
+            "A file named unslop.txt and a made-up unslopthing stay."
+        );
     }
 }

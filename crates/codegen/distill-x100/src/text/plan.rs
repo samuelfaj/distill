@@ -535,9 +535,9 @@ pub(crate) fn run_plan(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     if parsed.flag("json") {
         let text =
             serde_json::to_string_pretty(&plan).map_err(|error| Fail::new(error.to_string()))?;
-        ctx.say(text);
+        ctx.say(super::in_our_words(&text));
     } else {
-        ctx.say(format_plan(&plan, Some(file)));
+        ctx.say(super::in_our_words(&format_plan(&plan, Some(file))));
     }
     Ok(0)
 }

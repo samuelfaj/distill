@@ -157,7 +157,7 @@ pub(crate) fn run_demo(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         };
         let text =
             serde_json::to_string_pretty(&value).map_err(|error| Fail::new(error.to_string()))?;
-        ctx.say(text);
+        ctx.say(super::in_our_words(&text));
         return Ok(if worked { 0 } else { 1 });
     }
     let score = |report: &super::model::Report| {
@@ -222,7 +222,7 @@ pub(crate) fn run_demo(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         "check reads numbers, names, code, links, negations, hedges and conditions. It cannot judge tone or meaning, so a person still reads the result."
             .to_owned(),
     );
-    ctx.say(lines.join("\n"));
+    ctx.say(super::in_our_words(&lines.join("\n")));
     Ok(if worked { 0 } else { 1 })
 }
 

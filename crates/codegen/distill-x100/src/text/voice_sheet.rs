@@ -365,14 +365,14 @@ pub(crate) fn run_voice(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         };
         let value =
             serde_json::to_string_pretty(&value).map_err(|error| Fail::new(error.to_string()))?;
-        ctx.say(value);
+        ctx.say(super::in_our_words(&value));
     } else {
-        ctx.say(format_voice_sheet(
+        ctx.say(super::in_our_words(&format_voice_sheet(
             &sheet,
             Some(before_path),
             after_sheet.as_ref(),
             parsed.positionals.get(1).map(String::as_str),
-        ));
+        )));
     }
     Ok(0)
 }

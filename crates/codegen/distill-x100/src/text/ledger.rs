@@ -531,9 +531,12 @@ pub(crate) fn run_claims(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         if parsed.flag("json") {
             let value = serde_json::to_string_pretty(&entries)
                 .map_err(|error| Fail::new(error.to_string()))?;
-            ctx.say(value);
+            ctx.say(super::in_our_words(&value));
         } else {
-            ctx.say(format_ledger(&entries, Some(before_path)));
+            ctx.say(super::in_our_words(&format_ledger(
+                &entries,
+                Some(before_path),
+            )));
         }
         return Ok(0);
     }
@@ -544,9 +547,13 @@ pub(crate) fn run_claims(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     if parsed.flag("json") {
         let value = serde_json::to_string_pretty(&claims_json(&report))
             .map_err(|error| Fail::new(error.to_string()))?;
-        ctx.say(value);
+        ctx.say(super::in_our_words(&value));
     } else {
-        ctx.say(format_coverage(&report, before_path, after_path.unwrap()));
+        ctx.say(super::in_our_words(&format_coverage(
+            &report,
+            before_path,
+            after_path.unwrap(),
+        )));
     }
     Ok(0)
 }
@@ -576,13 +583,13 @@ pub(crate) fn run_diff(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     if parsed.flag("json") {
         let value = serde_json::to_string_pretty(&changes_json(&report))
             .map_err(|error| Fail::new(error.to_string()))?;
-        ctx.say(value);
+        ctx.say(super::in_our_words(&value));
     } else {
-        ctx.say(super::diff::format_diff(
+        ctx.say(super::in_our_words(&super::diff::format_diff(
             &report,
             Some(before_path),
             Some(after_path),
-        ));
+        )));
     }
     Ok(0)
 }

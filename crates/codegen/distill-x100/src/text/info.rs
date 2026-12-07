@@ -115,7 +115,7 @@ pub(crate) fn run_words(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     for idiom in IDIOMS {
         lines.push(format!("  {}", readable(idiom)));
     }
-    ctx.say(lines.join("\n"));
+    ctx.say(super::in_our_words(&lines.join("\n")));
     Ok(0)
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn run_rules(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             rule.title
         ));
     }
-    ctx.say(lines.join("\n"));
+    ctx.say(super::in_our_words(&lines.join("\n")));
     Ok(0)
 }
 
@@ -192,7 +192,7 @@ pub(crate) fn run_profiles(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         .iter()
         .map(|(name, label)| format!("{} {label}", pad_end(name, 10)))
         .collect();
-    ctx.say(lines.join("\n"));
+    ctx.say(super::in_our_words(&lines.join("\n")));
     Ok(0)
 }
 

@@ -209,11 +209,21 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
 
 fn resolve(cwd: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
-    if path.is_absolute() {
-        path.to_path_buf()
+    let mut out = if path.is_absolute() {
+        PathBuf::new()
     } else {
-        cwd.join(path)
+        cwd.to_path_buf()
+    };
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
     }
+    out
 }
 
 pub const WATCHDOG_USAGE: &str = "
@@ -399,5 +409,16 @@ mod tests {
         assert!(out.contains("`subagent_type: \"general-purpose\"`"));
         assert!(out.contains("`background: true`"));
         assert!(out.contains("Then run `100x night record tiny-budget-tracker <taskId>`."));
+    }
+
+    #[test]
+    fn a_base_folder_is_normalized_like_path_resolve() {
+        let cwd = Path::new("/work/project");
+        assert_eq!(resolve(cwd, "n"), PathBuf::from("/work/project/n"));
+        assert_eq!(resolve(cwd, "./n"), PathBuf::from("/work/project/n"));
+        assert_eq!(resolve(cwd, "n/"), PathBuf::from("/work/project/n"));
+        assert_eq!(resolve(cwd, "../n"), PathBuf::from("/work/n"));
+        assert_eq!(resolve(cwd, "a/../n"), PathBuf::from("/work/project/n"));
+        assert_eq!(resolve(cwd, "/other/./n/"), PathBuf::from("/other/n"));
     }
 }

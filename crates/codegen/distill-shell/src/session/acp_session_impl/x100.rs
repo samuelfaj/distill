@@ -383,4 +383,51 @@ mod tests {
             })
             .await;
     }
+
+    /// A run's finish output must stay last, so an owned turn that cannot be
+    /// reviewed appends no status line.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_run_that_owns_the_turn_gets_no_status_line_without_a_repository_or_patch() {
+        use crate::session::goal_classifier::turn_review::TurnReviewState;
+        use crate::session::goal_classifier::turn_snapshot::TurnSnapshot;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let home = tempfile::tempdir().unwrap();
+                let _home = distill_test_support::EnvGuard::set("X100_HOME", home.path());
+                let project = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(project.path().join(".100x")).unwrap();
+                std::fs::write(
+                    project.path().join(".100x/STATE.md"),
+                    "Stage: build\nNext: test\n",
+                )
+                .unwrap();
+                let mut actor = super::support::plain_actor().await;
+                actor
+                    .execution_mode
+                    .store(distill_tool_types::ExecutionMode::X100);
+                actor.tool_context.cwd =
+                    distill_paths::AbsPathBuf::new(std::path::PathBuf::from(project.path()))
+                        .unwrap();
+                for snapshot in [
+                    TurnSnapshot::NoRepository,
+                    TurnSnapshot::Tree {
+                        tree: "not-a-tree".to_owned(),
+                        untracked: Default::default(),
+                    },
+                ] {
+                    actor.jev_ledger.borrow_mut().ultracode_review =
+                        TurnReviewState::begin("prompt-2", snapshot);
+                    assert!(actor.ultracode_turn_review("prompt-2").await.is_none());
+                    assert!(
+                        actor
+                            .jev_ledger
+                            .borrow()
+                            .ultracode_review
+                            .status_for("prompt-2")
+                            .is_none()
+                    );
+                }
+            })
+            .await;
+    }
 }

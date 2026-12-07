@@ -244,7 +244,7 @@ fn set_url_port(url: &str, port: u16) -> String {
 
 struct Held {
     child: Child,
-    url: String,
+    url: Option<String>,
     port: Option<u16>,
 }
 
@@ -258,8 +258,32 @@ impl Held {
 /// same run cannot both spawn a child. A `Starting` slot keeps the url the second
 /// request answers with.
 enum Slot {
-    Starting { url: String, port: Option<u16> },
+    Starting {
+        url: Option<String>,
+        port: Option<u16>,
+    },
     Held(Held),
+}
+
+/// `{ ok: true, url }` as upstream sends it: a run with no address leaves the
+/// key out, because `JSON.stringify` drops `undefined`.
+fn start_reply(url: &Option<String>) -> Value {
+    let mut result = Map::new();
+    result.insert("ok".to_owned(), Value::Bool(true));
+    if let Some(url) = url {
+        result.insert("url".to_owned(), Value::String(url.clone()));
+    }
+    Value::Object(result)
+}
+
+/// One `status()` entry; the url key is left out when the run has no address.
+fn status_entry(url: Option<String>) -> Value {
+    let mut entry = Map::new();
+    entry.insert("running".to_owned(), Value::Bool(true));
+    if let Some(url) = url {
+        entry.insert("url".to_owned(), Value::String(url));
+    }
+    Value::Object(entry)
 }
 
 pub struct Controller {
@@ -361,11 +385,11 @@ impl Controller {
             let mut stale = false;
             match children.get_mut(id) {
                 Some(Slot::Starting { url, .. }) => {
-                    return json!({ "ok": true, "url": url.clone() });
+                    return start_reply(url);
                 }
                 Some(Slot::Held(existing)) => {
                     if existing.running() {
-                        return json!({ "ok": true, "url": existing.url.clone() });
+                        return start_reply(&existing.url);
                     }
                     stale = true;
                 }
@@ -470,7 +494,7 @@ impl Controller {
         if let Some(port) = port {
             env.push(("PORT".to_owned(), port.to_string()));
         }
-        let url_text = url.clone().unwrap_or_default();
+        let url_text = url.clone();
         {
             let mut children = self.children.lock().expect("children");
             if self.closing.load(Ordering::SeqCst) {
@@ -478,11 +502,11 @@ impl Controller {
             }
             match children.get_mut(id) {
                 Some(Slot::Starting { url, .. }) => {
-                    return json!({ "ok": true, "url": url.clone() });
+                    return start_reply(url);
                 }
                 Some(Slot::Held(existing)) => {
                     if existing.running() {
-                        return json!({ "ok": true, "url": existing.url.clone() });
+                        return start_reply(&existing.url);
                     }
                 }
                 None => {}
@@ -519,7 +543,7 @@ impl Controller {
             id,
             Held {
                 child,
-                url: url.clone().unwrap_or_default(),
+                url: url.clone(),
                 port,
             },
         );
@@ -563,13 +587,7 @@ impl Controller {
                 return result;
             }
             if port.is_none() || listening(port.unwrap_or(0)) {
-                let mut result = Map::new();
-                result.insert("ok".to_owned(), Value::Bool(true));
-                result.insert(
-                    "url".to_owned(),
-                    Value::String(url.clone().unwrap_or_default()),
-                );
-                return Value::Object(result);
+                return start_reply(&url);
             }
             sleep(250);
         }
@@ -673,7 +691,7 @@ impl Controller {
                 Some(Slot::Starting { url, .. }) => url.clone(),
                 None => continue,
             };
-            out.insert(id, json!({ "running": true, "url": url }));
+            out.insert(id, status_entry(url));
         }
         Value::Object(out)
     }
@@ -1598,7 +1616,7 @@ mod tests {
             "run1".to_owned(),
             Slot::Held(Held {
                 child,
-                url: String::new(),
+                url: None,
                 port: None,
             }),
         );
@@ -1613,7 +1631,7 @@ mod tests {
         controller.children.lock().expect("children").insert(
             "run1".to_owned(),
             Slot::Starting {
-                url: "http://localhost:3000".to_owned(),
+                url: Some("http://localhost:3000".to_owned()),
                 port: Some(3000),
             },
         );
@@ -1635,7 +1653,7 @@ mod tests {
                     "run1".to_owned(),
                     Slot::Held(Held {
                         child,
-                        url: String::new(),
+                        url: None,
                         port: None,
                     }),
                 );
@@ -1661,7 +1679,7 @@ mod tests {
         controller.children.lock().expect("children").insert(
             "run1".to_owned(),
             Slot::Starting {
-                url: "http://localhost:3000".to_owned(),
+                url: Some("http://localhost:3000".to_owned()),
                 port: Some(3000),
             },
         );
@@ -1670,6 +1688,41 @@ mod tests {
             controller.children.lock().expect("children").get("run1"),
             Some(Slot::Starting { .. })
         ));
+    }
+
+    #[test]
+    fn a_reply_leaves_out_a_url_the_run_does_not_have() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).expect("project");
+        let row = json!({
+            "id": "run1",
+            "title": "Run one",
+            "verdict": "fine",
+            "finishedAt": "2026-11-15T00:00:00.000Z",
+            "pitch": "A pitch.",
+            "moment": "The moment.",
+            "verdictWhy": "Because.",
+            "path": project,
+            "heroRel": ".100x/shots/x/hero.png",
+            "runCmd": "echo started > marker.txt",
+            "review": { "status": "reviewed" }
+        });
+        fs::write(temp.path().join("runs.jsonl"), format!("{row}\n")).expect("registry");
+        let controller = Controller::new();
+        controller.children.lock().expect("children").insert(
+            "run1".to_owned(),
+            Slot::Starting {
+                url: None,
+                port: None,
+            },
+        );
+        let reply = controller.run(temp.path(), "run1");
+        assert_eq!(reply.get("ok"), Some(&Value::Bool(true)), "{reply}");
+        assert!(reply.get("url").is_none(), "{reply}");
+        let status = controller.status();
+        assert_eq!(status["run1"]["running"], true, "{status}");
+        assert!(status["run1"].get("url").is_none(), "{status}");
     }
 
     #[test]
@@ -1717,7 +1770,7 @@ mod tests {
             "run1",
             Held {
                 child,
-                url: String::new(),
+                url: None,
                 port: None,
             },
         );
@@ -1735,7 +1788,7 @@ mod tests {
             "run1".to_owned(),
             Slot::Held(Held {
                 child,
-                url: String::new(),
+                url: None,
                 port: None,
             }),
         );
@@ -1764,7 +1817,7 @@ mod tests {
                 "old".to_owned(),
                 Slot::Held(Held {
                     child: done,
-                    url: String::new(),
+                    url: None,
                     port: Some(3000),
                 }),
             );
@@ -1772,7 +1825,7 @@ mod tests {
                 "live".to_owned(),
                 Slot::Held(Held {
                     child: live,
-                    url: String::new(),
+                    url: None,
                     port: Some(3000),
                 }),
             );

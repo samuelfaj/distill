@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use super::check::{CheckOptions, check_rewrite};
 use super::lint::{LintOptions, lint_source};
-use super::path_error;
+use super::{Encoding, path_error};
 use crate::{Fail, jsonfile};
 
 const ROOT: &str = ".unslop";
@@ -130,8 +130,8 @@ fn open_entry(
             "snapshot \"{name}\" is damaged: the saved copy of \"{file}\" is missing. Delete the .unslop/{name} folder and run \"100x text begin\" again"
         )));
     }
-    let original = super::read_text(&saved.to_string_lossy())?.0;
-    let digest = sha1_hex(original.as_bytes());
+    let (original, encoding) = super::read_text(&saved.to_string_lossy())?;
+    let digest = sha1_hex(&counted_bytes(&original, encoding));
     let expected = entry
         .get("sha1")
         .and_then(Value::as_str)
@@ -142,6 +142,15 @@ fn open_entry(
         )));
     }
     Ok((saved, target, original))
+}
+
+/// The bytes upstream counts and hashes: its UTF-16 text keeps the byte order mark.
+fn counted_bytes(text: &str, encoding: Encoding) -> Vec<u8> {
+    if matches!(encoding, Encoding::Utf16Le | Encoding::Utf16Be) {
+        format!("\u{feff}{text}").into_bytes()
+    } else {
+        text.as_bytes().to_vec()
+    }
 }
 
 fn sha1_hex(bytes: &[u8]) -> String {
@@ -219,7 +228,7 @@ pub(crate) fn begin(
     }
     let mut sources = Vec::new();
     for file in files {
-        let source = super::read_text(&cwd.join(file).to_string_lossy()).map(|(text, _)| text)?;
+        let (source, encoding) = super::read_text(&cwd.join(file).to_string_lossy())?;
         let report = lint_source(
             &source,
             &LintOptions {
@@ -232,7 +241,7 @@ pub(crate) fn begin(
             },
         )
         .map_err(|message| Fail::code(2, format!("{file}: {message}")))?;
-        sources.push((file.clone(), source, report));
+        sources.push((file.clone(), source, encoding, report));
     }
     let root_dir = cwd.join(ROOT);
     std::fs::create_dir_all(&root_dir).map_err(|error| path_error(&root_dir, error))?;
@@ -241,24 +250,22 @@ pub(crate) fn begin(
     let files_root = root.join("files");
     std::fs::create_dir_all(&files_root).map_err(|error| path_error(&files_root, error))?;
     let mut entries = Vec::new();
-    for (file, source, report) in &sources {
+    for (file, source, encoding, report) in &sources {
         let stored = stored_path(cwd, file);
         let target = files_root.join(&stored);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| path_error(parent, error))?;
         }
         std::fs::copy(cwd.join(file), &target).map_err(|error| path_error(&target, error))?;
+        let counted = counted_bytes(source, *encoding);
         let mut entry = Map::new();
         entry.insert("path".to_owned(), Value::String(file.clone()));
         entry.insert("stored".to_owned(), Value::String(stored));
         entry.insert(
             "bytes".to_owned(),
-            Value::Number((source.len() as u64).into()),
+            Value::Number((counted.len() as u64).into()),
         );
-        entry.insert(
-            "sha1".to_owned(),
-            Value::String(sha1_hex(source.as_bytes())),
-        );
+        entry.insert("sha1".to_owned(), Value::String(sha1_hex(&counted)));
         entry.insert("profile".to_owned(), Value::String(report.profile.clone()));
         entry.insert("format".to_owned(), Value::String(report.format.clone()));
         if let Some(column) = &options.column {
@@ -738,6 +745,9 @@ pub(crate) fn format_finish(report: &FinishReport, max: usize, strict: bool) -> 
 #[cfg(test)]
 mod tests {
     use crate::cli::tests::run_in;
+    use serde_json::{Value, json};
+
+    use super::sha1_hex;
 
     #[test]
     fn finish_and_restore_read_a_utf16_snapshot() {
@@ -757,6 +767,27 @@ mod tests {
         let (code, out, err) = run_in(temp.path(), temp.path(), &["text", "restore", "all"]);
         assert_eq!(code, 0, "stdout: {out} stderr: {err}");
         assert_eq!(std::fs::read(temp.path().join("a.txt")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_utf16_snapshot_counts_and_hashes_with_the_byte_order_mark() {
+        let temp = tempfile::tempdir().expect("temp");
+        let text = "Hello there.\n";
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(temp.path().join("a.txt"), &bytes).expect("write");
+        let (code, _, err) = run_in(temp.path(), temp.path(), &["text", "begin", "a.txt"]);
+        assert_eq!(code, 0, "stderr: {err}");
+        let manifest = std::fs::read_to_string(temp.path().join(".unslop/main/manifest.json"))
+            .expect("manifest");
+        let manifest: Value = serde_json::from_str(&manifest).expect("json");
+        let entry = &manifest["files"][0];
+        assert_eq!(entry["bytes"], json!(text.len() + 3));
+        let mut with_mark = vec![0xef, 0xbb, 0xbf];
+        with_mark.extend_from_slice(text.as_bytes());
+        assert_eq!(entry["sha1"], json!(sha1_hex(&with_mark)));
     }
 
     #[test]

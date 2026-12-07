@@ -490,6 +490,24 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_without_a_kind_names_the_check_and_a_kind_placeholder_in_the_path() {
+        let run = json!({ "mustNotBreak": [{ "summary": "x".repeat(401) }] });
+        let errors = checks::readable_facts(&run);
+        assert!(
+            errors.iter().any(|error| error.starts_with(
+                "the must-not-break summary for the check is 401 characters, 400 at most."
+            )),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("leave the story to .100x/must-not-break/<kind>.txt")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
     fn a_negative_polish_count_is_never_cast_to_a_huge_number() {
         let temp = project(r#"{"title":"Glow","polishPasses":-1}"#);
         let checked = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())

@@ -350,12 +350,11 @@ pub fn readable_facts(run: &Value) -> Vec<String> {
             .encode_utf16()
             .count();
         if length > SUMMARY_MAX {
-            let kind = check
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("the check");
+            let kind = check.get("kind").and_then(Value::as_str);
+            let check_name = kind.unwrap_or("the check");
+            let kind_path = kind.unwrap_or("<kind>");
             errors.push(format!(
-                "the must-not-break summary for {kind} is {length} characters, {SUMMARY_MAX} at most. Keep the numbers and the red run, and leave the story to .100x/must-not-break/{kind}.txt. Write it again with `100x run set mustNotBreak '<json>'`"
+                "the must-not-break summary for {check_name} is {length} characters, {SUMMARY_MAX} at most. Keep the numbers and the red run, and leave the story to .100x/must-not-break/{kind_path}.txt. Write it again with `100x run set mustNotBreak '<json>'`"
             ));
         }
     }

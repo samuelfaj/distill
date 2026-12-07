@@ -609,6 +609,10 @@ fn model_params(model: &Value) -> String {
         .join(", ")
 }
 
+fn init_tail(heads: &str, browsers: &str, plan: &str) -> String {
+    format!("{heads}\n{plan}{browsers}")
+}
+
 fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
     let mut positionals = parsed.positionals.iter();
     let action = positionals.next().cloned().unwrap_or_default();
@@ -714,7 +718,7 @@ fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
             )
         };
         ctx.say(format!(
-            "Bake-off made in {}, seed {}. {} task files are under tasks/. Each task names the folder its arm works in, arm-1 for {} and arm-2 for {}, and that arm leaves index.html there.\nProtocol: {}. Read it before the first arm starts.{pinned}\nRun the arms one at a time in this order: {}.{heads}{browsers}\n{}",
+            "Bake-off made in {}, seed {}. {} task files are under tasks/. Each task names the folder its arm works in, arm-1 for {} and arm-2 for {}, and that arm leaves index.html there.\nProtocol: {}. Read it before the first arm starts.{pinned}\nRun the arms one at a time in this order: {}.{}",
             dir.display(),
             made.seed,
             made.tasks.len(),
@@ -722,7 +726,11 @@ fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
             arms[1],
             protocol.display(),
             made.order.join(", "),
-            wrap(&plan_text(briefs.len() as u64, None, &ctx.global), 110, "")
+            init_tail(
+                &heads,
+                &browsers,
+                &wrap(&plan_text(briefs.len() as u64, None, &ctx.global), 110, "")
+            )
         ));
         return Ok(0);
     }
@@ -1637,5 +1645,13 @@ mod tests {
             "{out}"
         );
         assert!(global.join("evals/holdout-looks.tsv").is_file());
+    }
+
+    #[test]
+    fn the_browser_note_follows_the_plan() {
+        let text = init_tail("\nHeads up: path", "\nBrowsers: none", "PLAN");
+        let plan = text.find("PLAN").expect("plan");
+        let browsers = text.find("Browsers: none").expect("browsers");
+        assert!(plan < browsers, "{text}");
     }
 }

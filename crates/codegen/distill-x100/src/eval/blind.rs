@@ -81,15 +81,16 @@ pub fn read_json(file: &Path, what: &str) -> Result<Value, Fail> {
     })
 }
 
-pub fn write_json(file: &Path, value: &Value) {
+pub fn write_json(file: &Path, value: &Value) -> Result<(), Fail> {
     let text = format!(
         "{}\n",
-        serde_json::to_string_pretty(value).unwrap_or_default()
+        serde_json::to_string_pretty(value).map_err(|error| Fail::new(error.to_string()))?
     );
     if let Some(parent) = file.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)?;
     }
-    let _ = fs::write(file, text);
+    fs::write(file, text)?;
+    Ok(())
 }
 
 pub fn load_config(dir: &Path) -> Result<Value, Fail> {
@@ -196,7 +197,7 @@ pub fn init_bakeoff(dir: &Path, global: &Path, options: InitOptions<'_>) -> Resu
             let shown = serde_json::to_string(brief).unwrap_or_default();
             return Err(Fail::new(format!(
                 "A brief needs an id of lowercase letters, digits and hyphens, a title and a text. Got {}.",
-                &shown[..shown.len().min(80)]
+                take_chars(&shown, 80)
             )));
         }
         if !ids.insert(id.to_owned()) {
@@ -295,7 +296,7 @@ pub fn init_bakeoff(dir: &Path, global: &Path, options: InitOptions<'_>) -> Resu
         "createdAt".to_owned(),
         json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
     );
-    write_json(&where_.config, &Value::Object(config));
+    write_json(&where_.config, &Value::Object(config))?;
     Ok(Init {
         seed: drawn,
         order,
@@ -524,7 +525,7 @@ pub fn mark_run(dir: &Path, global: &Path, options: MarkOptions<'_>) -> Result<V
     if let Some(runs) = runs.as_object_mut() {
         runs.insert(key.to_owned(), entry.clone());
     }
-    write_json(&file, &runs);
+    write_json(&file, &runs)?;
     let out = entry.as_object().cloned().unwrap_or_default();
     let mut merged = Map::new();
     merged.insert("key".to_owned(), json!(key));
@@ -673,10 +674,10 @@ fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool,
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        let Ok(metadata) = entry.metadata() else {
+        let Ok(kind) = entry.file_type() else {
             continue;
         };
-        let is_directory = metadata.is_dir();
+        let is_directory = kind.is_dir();
         if product && not_product(&name, is_directory) {
             continue;
         }
@@ -691,12 +692,7 @@ fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool,
                 });
             }
         }
-        let file_type = entry.file_type();
-        if is_directory {
-            walk_scan(folder, &path, patterns, product, scan);
-            continue;
-        }
-        if file_type.is_ok_and(|kind| kind.is_symlink()) {
+        if kind.is_symlink() {
             scan.unscanned.push(Unscanned {
                 file: relative,
                 why: "it is a symbolic link, and the judge would follow it out of this folder"
@@ -705,6 +701,13 @@ fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool,
             });
             continue;
         }
+        if is_directory {
+            walk_scan(folder, &path, patterns, product, scan);
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
         let size = metadata.len();
         if size > MAX_SCAN_BYTES {
             scan.unscanned.push(Unscanned {
@@ -868,32 +871,46 @@ fn refuse(hits: &[Hit], unscanned: &[Unscanned]) -> Result<(), Fail> {
     Ok(())
 }
 
-fn copy_product(from: &Path, to: &Path) {
-    let _ = fs::create_dir_all(to);
-    let Ok(entries) = fs::read_dir(from) else {
-        return;
-    };
-    for entry in entries.flatten() {
+#[cfg(unix)]
+fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+
+fn copy_product(from: &Path, to: &Path) -> Result<(), Fail> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        let is_directory = entry.metadata().is_ok_and(|metadata| metadata.is_dir());
+        let metadata = entry.metadata()?;
+        let is_directory = metadata.is_dir();
         if not_product(&name, is_directory) {
             continue;
         }
         let target = to.join(&name);
-        if is_directory {
-            copy_product(&path, &target);
+        if entry.file_type()?.is_symlink() {
+            make_symlink(&fs::read_link(&path)?, &target)?;
+        } else if is_directory {
+            copy_product(&path, &target)?;
         } else {
-            let _ = fs::copy(&path, &target);
+            fs::copy(&path, &target)?;
         }
     }
+    Ok(())
 }
 
-fn blur_copy(folder: &Path) {
+fn blur_copy(folder: &Path) -> Result<(), Fail> {
     let entry = folder.join("index.html");
-    let Ok(html) = fs::read_to_string(&entry) else {
-        return;
-    };
+    let html = String::from_utf8_lossy(&fs::read(&entry)?).into_owned();
     let head = Regex::new(r"(?i)<head[^>]*>").expect("head");
     let next = if head.is_match(&html) {
         head.replace(&html, |found: &regex::Captures<'_>| {
@@ -903,7 +920,8 @@ fn blur_copy(folder: &Path) {
     } else {
         format!("{BLUR}{html}")
     };
-    let _ = fs::write(entry, next);
+    fs::write(entry, next)?;
+    Ok(())
 }
 
 pub struct Captured {
@@ -988,6 +1006,7 @@ struct Item {
     brief: String,
     first: String,
     second: String,
+    arm: Option<String>,
 }
 
 pub struct BuildOptions<'a> {
@@ -1028,6 +1047,12 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    if arms.len() != 2 {
+        return Err(Fail::new(format!(
+            "The bake-off setup names {} arms. A bake-off compares exactly two arms. Run 100x eval bakeoff init again.",
+            arms.len()
+        )));
+    }
     let seed = config.get("seed").and_then(Value::as_u64).unwrap_or(0);
     let mut runs = Vec::new();
     for brief in &briefs {
@@ -1091,6 +1116,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
             brief: id.to_owned(),
             first: if swap { arm_b.clone() } else { arm_a.clone() },
             second: if swap { arm_a.clone() } else { arm_b.clone() },
+            arm: None,
         });
     }
     let planted = next.next_f64() < 0.5;
@@ -1099,6 +1125,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
         brief: planted_from.0.clone(),
         first: if planted { "intact" } else { "blurred" }.to_owned(),
         second: if planted { "blurred" } else { "intact" }.to_owned(),
+        arm: Some(planted_from.1.clone()),
     });
     let identical = next.next_f64() < 0.5;
     items.push(Item {
@@ -1106,11 +1133,8 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
         brief: identical_from.0.clone(),
         first: if identical { "copy-1" } else { "copy-2" }.to_owned(),
         second: if identical { "copy-2" } else { "copy-1" }.to_owned(),
+        arm: Some(identical_from.1.clone()),
     });
-    let control_arms = [
-        ("planted", planted_from.1.clone()),
-        ("identical", identical_from.1.clone()),
-    ];
     let numbered: Vec<(String, Item)> = shuffle(&items, &mut next)
         .into_iter()
         .enumerate()
@@ -1123,9 +1147,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
         map.insert("id".to_owned(), json!(id));
         map.insert("kind".to_owned(), json!(item.kind));
         map.insert("brief".to_owned(), json!(item.brief));
-        if item.kind != "real"
-            && let Some((_, arm)) = control_arms.iter().find(|(kind, _)| *kind == item.kind)
-        {
+        if let Some(arm) = &item.arm {
             map.insert("arm".to_owned(), json!(arm));
         }
         map.insert("first".to_owned(), json!(item.first));
@@ -1169,20 +1191,11 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
     let result = (|| -> Result<Build, Fail> {
         let mut sources: Vec<Source> = Vec::new();
         let mut index: HashMap<String, usize> = HashMap::new();
-        let mut touch = |item: &Item, label: &str| -> usize {
+        let mut touch = |item: &Item, label: &str| -> Result<usize, Fail> {
             let arm = if arms.contains(&label.to_owned()) {
                 label.to_owned()
             } else {
-                item.kind.clone()
-            };
-            let arm = if arm == "planted" || arm == "identical" {
-                control_arms
-                    .iter()
-                    .find(|(kind, _)| *kind == item.kind)
-                    .map(|(_, arm)| arm.clone())
-                    .unwrap_or_else(|| arms[0].clone())
-            } else {
-                arm
+                item.arm.clone().unwrap_or_else(|| arms[0].clone())
             };
             let id = format!(
                 "{}-{}{}",
@@ -1192,16 +1205,16 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
             );
             if let Some(at) = index.get(&id) {
                 sources[*at].copies += ORDERS.len();
-                return *at;
+                return Ok(*at);
             }
             let folder = work.join("sources").join(&id);
             let origin = crate::paths::relative(dir, &arm_folder(dir, &arms, &item.brief, &arm));
-            copy_product(&arm_folder(dir, &arms, &item.brief, &arm), &folder);
+            copy_product(&arm_folder(dir, &arms, &item.brief, &arm), &folder)?;
             if !folder.join("index.html").exists() {
-                let _ = fs::write(folder.join("index.html"), BLANK_PAGE);
+                fs::write(folder.join("index.html"), BLANK_PAGE)?;
             }
             if label == "blurred" {
-                blur_copy(&folder);
+                blur_copy(&folder)?;
             }
             let brief_rank = briefs
                 .iter()
@@ -1221,13 +1234,13 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
                 origin,
             });
             index.insert(id, sources.len() - 1);
-            sources.len() - 1
+            Ok(sources.len() - 1)
         };
         let mut picked: HashMap<(String, String), usize> = HashMap::new();
         for (pair_name, item) in &numbered {
-            let first = touch(item, &item.first);
+            let first = touch(item, &item.first)?;
             picked.insert((pair_name.clone(), item.first.clone()), first);
-            let second = touch(item, &item.second);
+            let second = touch(item, &item.second)?;
             picked.insert((pair_name.clone(), item.second.clone()), second);
         }
 
@@ -1312,7 +1325,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
                 };
                 for (side, label) in sides {
                     let from = *picked.get(&(id.clone(), label.clone())).unwrap_or(&0);
-                    copy_product(&sources[from].folder, &pack.join(side));
+                    copy_product(&sources[from].folder, &pack.join(side))?;
                     for (screen_index, png) in sources[from].screens.iter().enumerate() {
                         let screens = pack.join(side).join("screens");
                         fs::create_dir_all(&screens)?;
@@ -1365,7 +1378,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
                 "patterns": patterns.iter().map(|pattern| pattern.word.clone()).collect::<Vec<_>>(),
                 "at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             }),
-        );
+        )?;
         fs::write(&where_.key, &key_text)?;
         let key_secret = crate::seal::signing_key(global, true)?.unwrap_or_default();
         fs::write(
@@ -1555,5 +1568,175 @@ mod tests {
         );
         assert_eq!(scan.hits[0].line, 1);
         assert_eq!(scan.binary, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_kept_as_a_link_and_refused_by_the_scan() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let from = temp.path().join("from");
+        fs::create_dir_all(&from).expect("from");
+        fs::write(from.join("page.html"), "<html></html>").expect("page");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).expect("outside");
+        fs::write(outside.join("secret.txt"), "outside").expect("secret");
+        symlink(&outside, from.join("secret")).expect("link");
+        let to = temp.path().join("to");
+        copy_product(&from, &to).expect("copy");
+        let kept = fs::symlink_metadata(to.join("secret")).expect("link metadata");
+        assert!(kept.file_type().is_symlink(), "the link must stay a link");
+        let scan = scan_for_leaks(&to, &[], false);
+        assert_eq!(scan.unscanned.len(), 1);
+        assert_eq!(scan.unscanned[0].file, "secret");
+    }
+
+    #[test]
+    fn a_setup_with_fewer_than_two_arms_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("run");
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(
+            dir.join("bakeoff.json"),
+            serde_json::to_string(&json!({
+                "version": 1,
+                "arms": ["only"],
+                "briefs": [],
+                "seed": 1
+            }))
+            .expect("json"),
+        )
+        .expect("config");
+        let mut progress = |_line: &str| {};
+        let error = build_pairs(
+            &dir,
+            &temp.path().join("global"),
+            BuildOptions {
+                capture: false,
+                allow: Vec::new(),
+                blank: false,
+                edits: Vec::new(),
+                progress: &mut progress,
+            },
+        )
+        .err()
+        .expect("one arm");
+        assert!(
+            error.message.contains("exactly two arms"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn an_invalid_brief_with_a_multibyte_byte_eighty_does_not_panic() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let brief = json!({ "id": "A", "title": "😀".repeat(40), "text": "x" });
+        let shown = serde_json::to_string(&brief).expect("json");
+        assert!(
+            !shown.is_char_boundary(80),
+            "the cut falls inside a character"
+        );
+        let error = init_bakeoff(
+            &temp.path().join("run"),
+            &temp.path().join("global"),
+            InitOptions {
+                briefs: &[brief],
+                arms: vec!["skill-off".to_owned(), "skill-on".to_owned()],
+                seed: Some(1),
+                notes: &[],
+                minutes: 20,
+                pin: false,
+            },
+        )
+        .err()
+        .expect("invalid brief");
+        assert!(error.message.contains("A brief needs"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_failed_state_write_is_returned() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let blocker = temp.path().join("runs.json");
+        fs::write(&blocker, "not a folder").expect("blocker");
+        let error = write_json(&blocker.join("state.json"), &json!({ "ok": true }))
+            .expect_err("write under a file");
+        assert!(error.message.contains("exists"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_non_utf8_page_is_blurred() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let folder = temp.path().join("page");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(
+            folder.join("index.html"),
+            b"<html><head></head><body>\xff</body></html>",
+        )
+        .expect("page");
+        blur_copy(&folder).expect("blur");
+        let text = String::from_utf8_lossy(&fs::read(folder.join("index.html")).expect("read"))
+            .into_owned();
+        assert!(text.contains(BLUR), "{text}");
+        assert!(text.contains('\u{fffd}'), "{text}");
+    }
+
+    #[test]
+    fn a_control_arm_named_planted_does_not_steal_a_real_side() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("run");
+        let global = temp.path().join("global");
+        fs::create_dir_all(dir.join("arms/b-1/arm-1")).expect("arm one");
+        fs::create_dir_all(dir.join("arms/b-1/arm-2")).expect("arm two");
+        fs::write(dir.join("arms/b-1/arm-1/index.html"), "first page").expect("one");
+        fs::write(dir.join("arms/b-1/arm-2/index.html"), "second page").expect("two");
+        fs::write(
+            dir.join("bakeoff.json"),
+            serde_json::to_string(&json!({
+                "version": 1,
+                "protocol": "protocol",
+                "arms": ["base", "planted"],
+                "briefs": [{ "id": "b-1", "title": "B", "text": "Make a page." }],
+                "seed": 1,
+                "minutes": 20,
+                "order": ["b-1/base", "b-1/planted"]
+            }))
+            .expect("json"),
+        )
+        .expect("config");
+        let mut progress = |_line: &str| {};
+        build_pairs(
+            &dir,
+            &global,
+            BuildOptions {
+                capture: false,
+                allow: Vec::new(),
+                blank: false,
+                edits: Vec::new(),
+                progress: &mut progress,
+            },
+        )
+        .expect("pairs");
+        let key = read_json(&dir.join("key.json"), "the key").expect("key");
+        let real = key["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["kind"] == "real")
+            .expect("real item");
+        let id = real["id"].as_str().expect("id");
+        let read = |side: &str| {
+            fs::read_to_string(
+                dir.join("judge")
+                    .join(format!("{id}-o1"))
+                    .join(side)
+                    .join("index.html"),
+            )
+            .expect("page")
+        };
+        let mut pages = vec![read("A"), read("B")];
+        pages.sort();
+        assert_eq!(pages, vec!["first page", "second page"]);
     }
 }

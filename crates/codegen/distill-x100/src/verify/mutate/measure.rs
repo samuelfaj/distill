@@ -22,6 +22,8 @@ use crate::{Ctx, Fail};
 
 const OUTPUT_KEPT: usize = 20 * 1024;
 
+const NO_NODE: &str = "Mutants were not syntax-checked because no node was found, so a mutant that does not parse counts as caught.";
+
 /// One defect and what became of it.
 #[derive(Debug, Clone)]
 pub struct Defect {
@@ -116,6 +118,9 @@ pub struct Measured {
     pub baseline_seconds: f64,
     pub results: Vec<Defect>,
     pub kept: Option<PathBuf>,
+    /// True when no `node` was found, so a mutant that does not parse was run
+    /// and counts as caught.
+    pub syntax_skipped: bool,
 }
 
 impl Measured {
@@ -232,6 +237,18 @@ fn syntax_problem(file: &Path) -> Option<String> {
             .trim()
             .to_owned(),
     )
+}
+
+/// Whether `node` is on PATH, so a planted defect can be checked for a parse
+/// error before it runs. Upstream uses `process.execPath`, which always exists.
+fn node_found() -> bool {
+    Command::new("node")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn without_slashes(folder: &str) -> &str {
@@ -363,7 +380,7 @@ fn tail(text: &str, copy: &Path, root: &Path) -> String {
 }
 
 fn left_out(root: &Path) -> String {
-    let Some(listed) = crate::git::git(
+    let Some(listed) = crate::git::git_raw(
         root,
         &[
             "ls-files",
@@ -426,7 +443,7 @@ fn make_temp(prefix: &str) -> std::io::Result<PathBuf> {
 
 fn copy_project(root: &Path, dest: &Path) -> Result<(), Fail> {
     let mut files: Vec<String> = Vec::new();
-    match crate::git::git(
+    match crate::git::git_raw(
         root,
         &[
             "ls-files",
@@ -525,11 +542,12 @@ struct Progress {
     began: Instant,
 }
 
-fn valid_parses(files: &[String], copy: &Path) -> HashMap<String, bool> {
+fn valid_parses(files: &[String], copy: &Path, check: bool) -> HashMap<String, bool> {
     files
         .iter()
         .map(|file| {
-            let checked = plan::is_syntax_checked(file)
+            let checked = check
+                && plan::is_syntax_checked(file)
                 && syntax_problem(&crate::verify::inside(copy, file)).is_none();
             (file.clone(), checked)
         })
@@ -642,6 +660,8 @@ pub fn measure(
         copy_project(root, &copy)?;
         copies.push(copy);
     }
+    let pids = base.join("pids");
+    fs::create_dir_all(&pids)?;
     if !options.quiet {
         ctx.say(format!("$ {command}"));
     }
@@ -678,7 +698,11 @@ pub fn measure(
         return Ok(result);
     }
     let limit = limit_of(first.seconds, options.timeout_sec);
-    let parses = Arc::new(valid_parses(&targets, &copies[0]));
+    let syntax_checked = node_found();
+    if !syntax_checked {
+        let _ = std::io::stderr().write_all(format!("{NO_NODE}\n").as_bytes());
+    }
+    let parses = Arc::new(valid_parses(&targets, &copies[0], syntax_checked));
     let sources = Arc::new(sources);
     let queue = Arc::new(Mutex::new(
         planted
@@ -707,6 +731,7 @@ pub fn measure(
         let row = Arc::clone(&row);
         let progress = Arc::clone(&progress);
         let failure = Arc::clone(&failure);
+        let pids = pids.clone();
         let command = command.clone();
         let root = root.to_path_buf();
         let quiet = options.quiet;
@@ -720,14 +745,21 @@ pub fn measure(
                     break;
                 };
                 let outcome = run_one(
-                    &copy, &root, &row, &sources, &parses, &command, limit, index, &site,
+                    &copy,
+                    &root,
+                    &row,
+                    &sources,
+                    &parses,
+                    &command,
+                    limit,
+                    index,
+                    &site,
+                    &pids.join(index.to_string()),
                 );
                 let item = match outcome {
                     Ok(item) => item,
                     Err(error) => {
-                        if let Ok(mut failure) = failure.lock() {
-                            *failure = Some(error);
-                        }
+                        stop_run(&failure, &queue, &pids, error);
                         break;
                     }
                 };
@@ -801,10 +833,77 @@ pub fn measure(
         baseline_seconds: first.seconds,
         results,
         kept: None,
+        syntax_skipped: !syntax_checked,
     };
     keep_answer(&mut result);
     Ok(result)
 }
+
+/// A command that first writes its shell's process id, so a failed worker can
+/// kill the group a run started (upstream keeps its children in `running`).
+#[cfg(unix)]
+fn tracked_command(command: &str, pid_file: &Path) -> String {
+    format!(
+        "echo $$ > {}; {command}",
+        crate::gallery::page::shell_word(&pid_file.to_string_lossy())
+    )
+}
+
+#[cfg(not(unix))]
+fn tracked_command(command: &str, _pid_file: &Path) -> String {
+    command.to_owned()
+}
+
+/// Records the first worker error, stops handing out defects, and kills the
+/// runs still going. A later error leaves the first one's sentence alone.
+fn stop_run(
+    failure: &Mutex<Option<Fail>>,
+    queue: &Mutex<VecDeque<(usize, Site)>>,
+    pids: &Path,
+    error: Fail,
+) -> bool {
+    let first = match failure.lock() {
+        Ok(mut failure) => {
+            let first = failure.is_none();
+            if first {
+                *failure = Some(error);
+            }
+            first
+        }
+        Err(_) => false,
+    };
+    if first {
+        if let Ok(mut queue) = queue.lock() {
+            queue.clear();
+        }
+        stop_recorded(pids);
+    }
+    first
+}
+
+/// Kills the process group of every run whose process id was written in `pids`.
+#[cfg(unix)]
+fn stop_recorded(pids: &Path) {
+    let Ok(entries) = fs::read_dir(pids) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        if let Ok(pid) = text.trim().parse::<u32>() {
+            let _ = Command::new("kill")
+                .args(["-KILL", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn stop_recorded(_pids: &Path) {}
 
 #[allow(
     clippy::too_many_arguments,
@@ -820,6 +919,7 @@ fn run_one(
     limit_sec: u32,
     index: usize,
     site: &Site,
+    pid_file: &Path,
 ) -> Result<Defect, Fail> {
     let target = crate::verify::inside(copy, &site.file);
     let original = sources.get(&site.file).cloned().unwrap_or_default();
@@ -836,7 +936,13 @@ fn run_one(
             item.how = problem;
             return Ok(());
         }
-        let ran = run_command(copy, command, Duration::from_secs(u64::from(limit_sec)))?;
+        let ran = run_command(
+            copy,
+            &tracked_command(command, pid_file),
+            Duration::from_secs(u64::from(limit_sec)),
+        );
+        let _ = fs::remove_file(pid_file);
+        let ran = ran?;
         let verdict = crate::verify::verdict_of(
             row,
             ran.status,
@@ -962,6 +1068,9 @@ pub fn summary(result: &Measured) -> Vec<String> {
             percent(score)
         ),
     });
+    if result.syntax_skipped {
+        lines.push(NO_NODE.to_owned());
+    }
     lines
 }
 
@@ -1282,6 +1391,77 @@ mod tests {
             results,
             ..Measured::default()
         }
+    }
+
+    #[cfg(unix)]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test child is spawned in its own group and waited on after the code under test kills it"
+    )]
+    #[test]
+    fn the_first_worker_error_stops_the_queue_and_kills_a_running_child() {
+        use std::os::unix::process::CommandExt;
+        let temp = tempfile::tempdir().expect("temp");
+        let pids = temp.path();
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sleep");
+        fs::write(pids.join("0"), child.id().to_string()).expect("pid file");
+        let site = Site {
+            file: "lib/pay.mjs".to_owned(),
+            op: "compare",
+            start: 0,
+            end: 1,
+            from: "<".to_owned(),
+            to: "<=".to_owned(),
+            line: 1,
+            col: 1,
+            why: String::new(),
+        };
+        let queue = Mutex::new(VecDeque::from([(0usize, site.clone()), (1, site)]));
+        let failure = Mutex::new(None);
+        assert!(stop_run(&failure, &queue, pids, Fail::new("boom")));
+        assert!(queue.lock().expect("queue").is_empty());
+        let status = child.wait().expect("wait");
+        assert!(!status.success(), "the child should be killed");
+        assert!(!stop_run(&failure, &queue, pids, Fail::new("second")));
+        assert_eq!(
+            failure
+                .lock()
+                .expect("failure")
+                .as_ref()
+                .map(|error| error.message.as_str()),
+            Some("boom")
+        );
+    }
+
+    #[test]
+    fn without_node_every_file_is_left_out_of_the_syntax_check() {
+        let temp = tempfile::tempdir().expect("temp");
+        fs::write(temp.path().join("a.mjs"), "const a = 1;\n").expect("write");
+        let files = vec!["a.mjs".to_owned()];
+        let skipped = valid_parses(&files, temp.path(), false);
+        assert_eq!(skipped.get("a.mjs"), Some(&false));
+        if node_found() {
+            let checked = valid_parses(&files, temp.path(), true);
+            assert_eq!(checked.get("a.mjs"), Some(&true));
+        }
+    }
+
+    #[test]
+    fn a_run_without_node_says_so_under_the_counts() {
+        let mut measured = result(vec![defect("killed", 3, "compare: < becomes <=")]);
+        measured.syntax_skipped = true;
+        let counts = summary(&measured);
+        assert!(counts.iter().any(|line| line == NO_NODE), "{counts:?}");
+        assert!(report(&measured, None, None, true, false).contains(NO_NODE));
+        measured.syntax_skipped = false;
+        assert!(!summary(&measured).iter().any(|line| line == NO_NODE));
     }
 
     #[test]

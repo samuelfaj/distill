@@ -15,26 +15,32 @@ use crate::args;
 use crate::verify;
 use crate::{CmdResult, Ctx, Fail};
 
+const OPTIONS: &[args::Opt] = &[
+    ("file", true),
+    ("lines", true),
+    ("max", true),
+    ("seed", true),
+    ("jobs", true),
+    ("timeout", true),
+    ("edits", true),
+    ("min", true),
+    ("replace-red", false),
+    ("json", false),
+    ("keep", false),
+    ("all", false),
+];
+
+/// The `--edits` file, or none. An empty value is no list, as an absent flag is.
+fn edits_file(parsed: &args::Parsed) -> Option<String> {
+    parsed
+        .value("edits")
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 /// `100x verify mutate` with the words after `mutate`, in the project at `root`.
 pub fn run(ctx: &mut Ctx<'_>, root: &Path, argv: &[String]) -> CmdResult {
-    let parsed = args::parse(
-        argv,
-        &[
-            ("file", true),
-            ("lines", true),
-            ("max", true),
-            ("seed", true),
-            ("jobs", true),
-            ("timeout", true),
-            ("edits", true),
-            ("min", true),
-            ("replace-red", false),
-            ("json", false),
-            ("keep", false),
-            ("all", false),
-        ],
-        true,
-    )?;
+    let parsed = args::parse(argv, OPTIONS, true)?;
     let rows = verify::read_ledger_checked(root)?;
     let rest: Vec<String> = parsed.positionals.clone();
     if parsed.flag("all") {
@@ -54,8 +60,7 @@ pub fn run(ctx: &mut Ctx<'_>, root: &Path, argv: &[String]) -> CmdResult {
         )));
     };
     let plan = plan::read_options(&parsed)?;
-    if parsed.value("edits").is_some_and(|text| !text.is_empty())
-        && (!parsed.values("file").is_empty() || plan.lines.is_some())
+    if edits_file(&parsed).is_some() && (!parsed.values("file").is_empty() || plan.lines.is_some())
     {
         return Err(Fail::new(
             "--edits names its own files and places, so it does not take --file or --lines",
@@ -68,7 +73,7 @@ pub fn run(ctx: &mut Ctx<'_>, root: &Path, argv: &[String]) -> CmdResult {
         seed: plan.seed,
         jobs: plan.jobs,
         timeout_sec: plan.timeout_sec,
-        edits_file: parsed.value("edits").map(str::to_owned),
+        edits_file: edits_file(&parsed),
         keep: parsed.flag("keep"),
         quiet: parsed.flag("json"),
     };
@@ -116,4 +121,24 @@ pub fn run(ctx: &mut Ctx<'_>, root: &Path, argv: &[String]) -> CmdResult {
     } else {
         0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(argv: &[&str]) -> args::Parsed {
+        let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+        args::parse(&argv, OPTIONS, true).expect("parses")
+    }
+
+    #[test]
+    fn an_empty_edits_value_is_no_edits_list() {
+        assert_eq!(edits_file(&parsed(&["p", "--edits", ""])), None);
+        assert_eq!(
+            edits_file(&parsed(&["p", "--edits", "edits.json"])),
+            Some("edits.json".to_owned())
+        );
+        assert_eq!(edits_file(&parsed(&["p"])), None);
+    }
 }

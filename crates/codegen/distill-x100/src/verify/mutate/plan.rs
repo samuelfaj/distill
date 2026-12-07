@@ -246,9 +246,10 @@ pub fn read_edits(root: &Path, cwd: &Path, row: &Row, edits_file: &str) -> Edits
             let mut sites = Vec::new();
             for (number, edit) in list.iter().enumerate() {
                 let at = format!("edit {} of {edits_file}", number + 1);
-                let file = as_text(edit.get("file"))
-                    .trim_start_matches("./")
-                    .to_owned();
+                let file = {
+                    let text = as_text(edit.get("file"));
+                    without_dot_slash(&text).to_owned()
+                };
                 if !covered.contains(&file) {
                     errors.push(format!(
                         "{at}: {} is not covered by {id}, so a defect there is not this check's to catch",
@@ -270,7 +271,9 @@ pub fn read_edits(root: &Path, cwd: &Path, row: &Row, edits_file: &str) -> Edits
                     ));
                     continue;
                 }
-                let source = fs::read_to_string(verify::inside(root, &file)).unwrap_or_default();
+                let source = fs::read(verify::inside(root, &file))
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
                 let Some(first) = source.find(find) else {
                     errors.push(format!("{at}: the text to find is not in {file}"));
                     continue;
@@ -320,6 +323,11 @@ pub fn covered_files(root: &Path, row: &Row) -> Vec<String> {
     unique.into_iter().collect()
 }
 
+/// The name without one leading `./`, as upstream's `replace(/^\.\//, '')`.
+fn without_dot_slash(file: &str) -> &str {
+    file.strip_prefix("./").unwrap_or(file)
+}
+
 /// The result of choosing which files to edit.
 #[derive(Debug, Default)]
 pub struct Targets {
@@ -335,7 +343,7 @@ pub fn choose_targets(root: &Path, row: &Row, asked: &[String]) -> Targets {
     if !asked.is_empty() {
         let names: Vec<String> = asked
             .iter()
-            .map(|file| file.trim_start_matches("./").to_owned())
+            .map(|file| without_dot_slash(file).to_owned())
             .collect();
         let outside: Vec<&String> = names
             .iter()
@@ -401,6 +409,50 @@ mod tests {
             true,
         )
         .expect("parses")
+    }
+
+    #[test]
+    fn a_hand_written_edit_reads_a_source_with_invalid_bytes_as_upstream_does() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), b"if (a === b) {}\xFF\n").expect("write");
+        fs::write(
+            root.join("edits.json"),
+            r#"[{"file":"src/a.js","find":"===","replace":"!=="}]"#,
+        )
+        .expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        let edits = read_edits(root, root, &row, "edits.json");
+        assert_eq!(edits.errors, Vec::<String>::new());
+        assert_eq!(edits.sites.len(), 1, "{:?}", edits.sites);
+        assert_eq!(edits.sites[0].line, 1);
+    }
+
+    #[test]
+    fn only_one_leading_dot_slash_is_removed() {
+        assert_eq!(without_dot_slash("./src/a.js"), "src/a.js");
+        assert_eq!(without_dot_slash(".//src/a.js"), "/src/a.js");
+        assert_eq!(without_dot_slash("././src/a.js"), "./src/a.js");
+        assert_eq!(without_dot_slash("src/a.js"), "src/a.js");
+
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), "if (a === b) {}\n").expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        let found = choose_targets(root, &row, &["./src/a.js".to_owned()]);
+        assert_eq!(found.files, vec!["src/a.js".to_owned()], "{found:?}");
+        let second = choose_targets(root, &row, &["././src/a.js".to_owned()]);
+        assert!(second.files.is_empty(), "{second:?}");
+        assert!(
+            second.errors[0].contains("./src/a.js is not covered by a"),
+            "{second:?}"
+        );
     }
 
     #[test]

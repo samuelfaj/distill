@@ -5184,6 +5184,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "distill-x100"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "distill-dirs",
+ "dunce",
+ "hmac",
+ "image",
+ "pretty_assertions",
+ "rand 0.9.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tungstenite",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"

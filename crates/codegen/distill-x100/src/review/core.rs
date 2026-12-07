@@ -32,20 +32,20 @@ static LEADING_SEVERITY: LazyLock<Regex> = LazyLock::new(|| {
     .expect("leading severity")
 });
 static FINDING_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:#{1,4}\s+|\s*[-*]\s+)\**(F\d+)\b\**(.*)$").expect("finding line")
+    Regex::new(r"^(?:#{1,4}\s+|\s*[-*]\s+)\**(F\d+)\b\**([^\r\n]*)$").expect("finding line")
 });
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,4})\s").expect("heading"));
 static OTHER_SECTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^#{1,4}\s+(?:earlier findings|what is good|verdict)\b").expect("other section")
 });
 static DETAIL_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*(?:[-*]\s+)?\**(Where|Evidence)\**\s*:(.*)$").expect("detail line")
+    Regex::new(r"(?i)^\s*(?:[-*]\s+)?\**(Where|Evidence)\**\s*:([^\r\n]*)$").expect("detail line")
 });
 static FIX_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(?:[-*]\s+)?\**Fix\**\s*:").expect("fix line"));
 static TRIAGE_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^\s*(?:[-*]\s*)?\**(F\d+)\**\s*[:.{DASHES}-]?\s*\**(accept|accepted|reject|rejected|defer|deferred)\**\b[\s.:{DASHES}-]*(.*)$"
+        r"(?i)^\s*(?:[-*]\s*)?\**(F\d+)\**\s*[:.{DASHES}-]?\s*\**(accept|accepted|reject|rejected|defer|deferred)\**\b[\s.:{DASHES}-]*([^\r\n]*)$"
     ))
     .expect("triage line")
 });
@@ -840,6 +840,14 @@ mod tests {
         assert!(warnings.contains("F4 has no severity word, so it counts as a blocker"));
         assert!(warnings.contains("F6 has no severity word"));
         assert!(warnings.contains("F1 appears more than once"));
+    }
+
+    #[test]
+    fn a_crlf_findings_or_triage_file_parses_nothing_as_upstream_does() {
+        let parsed = parse_findings("## F1 [major] Title\r\nWhere: the menu\r\n");
+        assert!(parsed.findings.is_empty());
+        let triage = parse_triage("F1 accept. fixed in abc1234\r\n");
+        assert!(triage.entries.is_empty());
     }
 
     #[test]

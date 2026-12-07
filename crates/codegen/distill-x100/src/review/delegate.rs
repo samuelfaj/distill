@@ -1,15 +1,10 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 //! What a judge may be started on, and how a shell judge is routed (upstream `lib/delegate.mjs`).
 
-use std::sync::LazyLock;
-
 use regex::Regex;
 use serde_json::Value;
 
 use crate::{Fail, config};
-
-static FLAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)--(model|context)(?:\s|=)+([^\s]+)").expect("flag"));
 
 fn text(value: &Value) -> Option<String> {
     match value {
@@ -157,10 +152,11 @@ fn unquoted(command: &str) -> String {
 
 fn flag_values(command: &str, flag: &str) -> Vec<String> {
     let command = unquoted(command);
-    FLAG.captures_iter(&command)
-        .filter(|hit| hit[1].eq_ignore_ascii_case(flag))
+    let pattern = format!(r"(?i)--{}(?:\s|=)+([^\s]+)", regex::escape(flag));
+    let flag = Regex::new(&pattern).expect("flag");
+    flag.captures_iter(&command)
         .map(|hit| {
-            hit[2]
+            hit[1]
                 .split([';', '|', '&', '(', ')', '<', '>', '`'])
                 .next()
                 .unwrap_or("")
@@ -437,6 +433,23 @@ mod tests {
             Some("muse-wonder-1.0 reasoning_effort=max"),
         )
         .expect("the quoted model is the locked one");
+    }
+
+    #[test]
+    fn an_empty_model_flag_does_not_hide_a_later_context_flag() {
+        let provider = json!("cursor");
+        let provider = Some(&provider);
+        assert!(
+            check_command(
+                "agent --model \"\" --context 1m",
+                provider,
+                "review",
+                None
+            )
+            .expect_err("max")
+            .message
+            .contains("MAX mode")
+        );
     }
 
     #[test]

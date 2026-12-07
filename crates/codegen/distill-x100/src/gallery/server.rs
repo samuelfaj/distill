@@ -1532,6 +1532,61 @@ mod tests {
         assert!(!process_alive(live_pid));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn two_starts_of_the_same_run_leave_one_child_and_no_orphan() {
+        use std::sync::Barrier;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).expect("project");
+        let row = json!({
+            "id": "run1",
+            "title": "Run one",
+            "verdict": "fine",
+            "finishedAt": "2026-11-15T00:00:00.000Z",
+            "pitch": "A pitch.",
+            "moment": "The moment.",
+            "verdictWhy": "Because.",
+            "path": project,
+            "heroRel": ".100x/shots/x/hero.png",
+            "runCmd": "echo $$ >> spawned.txt; sleep 30",
+            "review": { "status": "reviewed" }
+        });
+        fs::write(
+            temp.path().join("runs.jsonl"),
+            format!("{row}\n"),
+        )
+        .expect("registry");
+        let controller = Arc::new(Controller::new());
+        let barrier = Arc::new(Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let controller = Arc::clone(&controller);
+                let barrier = Arc::clone(&barrier);
+                let global = temp.path().to_path_buf();
+                thread::spawn(move || {
+                    barrier.wait();
+                    controller.run(&global, "run1")
+                })
+            })
+            .collect();
+        for handle in handles {
+            let reply = handle.join().expect("join");
+            assert_eq!(reply.get("ok"), Some(&Value::Bool(true)), "{reply}");
+        }
+        let spawned_path = project.join("spawned.txt");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !spawned_path.exists() && Instant::now() < deadline {
+            sleep(10);
+        }
+        // Give a wrongly spawned second child time to write its pid too.
+        sleep(300);
+        let spawned = fs::read_to_string(&spawned_path).expect("spawned");
+        assert_eq!(spawned.lines().count(), 1, "one child spawned: {spawned}");
+        assert_eq!(controller.children.lock().expect("children").len(), 1);
+        assert!(controller.stop("run1"));
+    }
+
     #[test]
     fn only_all_1_opens_every_run() {
         assert!(query_all("/t/x/?all=1"));

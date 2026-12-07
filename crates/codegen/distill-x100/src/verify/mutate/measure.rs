@@ -576,12 +576,8 @@ pub fn measure(
     options: MeasureOptions,
 ) -> Result<Measured, Fail> {
     let id = row.get("id").map_or("", String::as_str).to_owned();
-    let command = row
-        .get("command")
-        .map_or("", String::as_str)
-        .trim()
-        .to_owned();
-    if row.get("kind").map_or("", String::as_str) == "waived" || command.is_empty() {
+    let command = row.get("command").map_or("", String::as_str).to_owned();
+    if row.get("kind").map_or("", String::as_str) == "waived" || command.trim().is_empty() {
         return Ok(Measured::refused(
             vec![format!(
                 "{id} has no command to run, so there is nothing to measure"
@@ -1779,6 +1775,39 @@ mod tests {
         measured.max = Some(1.0);
         let text = summary(&measured).join("\n");
         assert!(text.contains("seed 5000000000"), "{text}");
+    }
+
+    #[test]
+    fn a_hand_edited_command_keeps_its_padding_when_measured() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), "if (a === b) {}\n").expect("write");
+        fs::write(root.join("check.sh"), "! grep -q '!==' src/a.js\n").expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("command".to_owned(), " sh check.sh".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        row.insert("level".to_owned(), "exhaustive".to_owned());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: root.to_path_buf(),
+            global: root.join("global"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let measured = measure(
+            &mut ctx,
+            root,
+            &row,
+            MeasureOptions {
+                max: 1.0,
+                ..MeasureOptions::default()
+            },
+        )
+        .expect("measure");
+        assert_eq!(measured.command, " sh check.sh");
     }
 
     #[test]

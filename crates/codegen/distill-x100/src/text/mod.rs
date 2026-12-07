@@ -2,6 +2,8 @@
 //! The writing checks of unslop-text, in Rust (`100x text`).
 
 mod align;
+mod apply;
+mod audit;
 mod changes;
 mod check;
 mod claims;
@@ -18,6 +20,7 @@ mod report;
 mod rules;
 mod snapshot;
 mod strength;
+mod strings_cmd;
 mod structured;
 #[allow(clippy::module_inception)]
 mod text;

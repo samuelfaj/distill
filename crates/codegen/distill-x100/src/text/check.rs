@@ -2020,6 +2020,7 @@ mod tests {
                 format: None,
                 file: Some(file.to_owned()),
                 max_growth: None,
+                ..Default::default()
             },
         )
     }

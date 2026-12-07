@@ -211,9 +211,9 @@ pub struct MeasureOptions {
     pub edits_file: Option<String>,
     pub keep: bool,
     pub quiet: bool,
-    /// When the progress line's clock started. Upstream builds one progress
-    /// writer before measuring, so `--all` shares it across every property.
-    pub progress_started: Option<Instant>,
+    /// When the progress line last spoke. Upstream builds one progress writer
+    /// before measuring, so `--all` shares it across every property.
+    pub progress_clock: Option<Arc<Mutex<Instant>>>,
 }
 
 /// A covered file as upstream reads it: invalid bytes become U+FFFD instead of
@@ -571,11 +571,35 @@ impl Drop for Cleanup {
 }
 
 struct Progress {
+    clock: Option<Arc<Mutex<Instant>>>,
     said: Instant,
     done: usize,
     alive: usize,
     of: usize,
     began: Instant,
+}
+
+impl Progress {
+    /// The line to print now, if five seconds have passed or the run is done.
+    fn announce(&mut self, quiet: bool, now: Instant) -> Option<String> {
+        if quiet || (self.done != self.of && now.duration_since(self.said) < Duration::from_secs(5))
+        {
+            return None;
+        }
+        self.said = now;
+        if let Some(clock) = &self.clock
+            && let Ok(mut clock) = clock.lock()
+        {
+            *clock = now;
+        }
+        Some(format!(
+            "  {} of {} defects run, {} alive, {} s\n",
+            self.done,
+            self.of,
+            self.alive,
+            self.began.elapsed().as_secs_f64().round() as u64
+        ))
+    }
 }
 
 fn valid_parses(files: &[String], copy: &Path, check: bool) -> HashMap<String, bool> {
@@ -598,7 +622,11 @@ pub fn measure(
     row: &Row,
     options: MeasureOptions,
 ) -> Result<Measured, Fail> {
-    let progress_started = options.progress_started.unwrap_or_else(Instant::now);
+    let progress_clock = options.progress_clock;
+    let progress_started = progress_clock
+        .as_ref()
+        .and_then(|clock| clock.lock().ok().map(|clock| *clock))
+        .unwrap_or_else(Instant::now);
     let id = row.get("id").map_or("", String::as_str).to_owned();
     let command = row.get("command").map_or("", String::as_str).to_owned();
     if row.get("kind").map_or("", String::as_str) == "waived"
@@ -758,6 +786,7 @@ pub fn measure(
         Arc::new(Mutex::new((0..planted.len()).map(|_| None).collect()));
     let row = Arc::new(row.clone());
     let progress = Arc::new(Mutex::new(Progress {
+        clock: progress_clock,
         said: progress_started,
         done: 0,
         alive: 0,
@@ -814,19 +843,7 @@ pub fn measure(
                     if item.status == "survived" {
                         state.alive += 1;
                     }
-                    let now = Instant::now();
-                    if !quiet
-                        && (state.done == state.of
-                            || now.duration_since(state.said) >= Duration::from_secs(5))
-                    {
-                        state.said = now;
-                        let said = format!(
-                            "  {} of {} defects run, {} alive, {} s\n",
-                            state.done,
-                            state.of,
-                            state.alive,
-                            state.began.elapsed().as_secs_f64().round() as u64
-                        );
+                    if let Some(said) = state.announce(quiet, Instant::now()) {
                         let _ = std::io::stderr().write_all(said.as_bytes());
                     }
                 }
@@ -1375,6 +1392,35 @@ pub fn record(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn every_group_reads_the_one_progress_clock() {
+        let clock = Some(Arc::new(Mutex::new(
+            Instant::now() - Duration::from_secs(10),
+        )));
+        let started = *clock.as_ref().expect("clock").lock().expect("clock");
+        let mut first = Progress {
+            clock: clock.clone(),
+            said: started,
+            done: 1,
+            alive: 0,
+            of: 4,
+            began: Instant::now(),
+        };
+        assert!(first.announce(false, Instant::now()).is_some());
+        let mut second = Progress {
+            clock: clock.clone(),
+            said: *clock.as_ref().expect("clock").lock().expect("clock"),
+            done: 1,
+            alive: 0,
+            of: 4,
+            began: Instant::now(),
+        };
+        assert!(
+            second.announce(false, Instant::now()).is_none(),
+            "a later group waits on the clock the first group wrote"
+        );
+    }
 
     fn defect(status: &'static str, line: usize, label: &str) -> Defect {
         Defect {

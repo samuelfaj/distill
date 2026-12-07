@@ -665,18 +665,27 @@ fn take_chars(text: &str, count: usize) -> String {
     text.chars().take(count).collect()
 }
 
-fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool, scan: &mut Scan) {
-    let Ok(entries) = fs::read_dir(current) else {
-        return;
+fn walk_scan(
+    folder: &Path,
+    current: &Path,
+    patterns: &[Pattern],
+    product: bool,
+    scan: &mut Scan,
+) -> Result<(), Fail> {
+    let unreadable = |error: std::io::Error| {
+        Fail::new(format!("Could not read {}: {error}", current.display()))
     };
-    let mut entries: Vec<_> = entries.flatten().collect();
+    let entries = fs::read_dir(current).map_err(unreadable)?;
+    let mut entries: Vec<_> = entries
+        .map(|entry| entry.map_err(|error| Fail::new(error.to_string())))
+        .collect::<Result<_, _>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
+        let kind = entry.file_type().map_err(|error| {
+            Fail::new(format!("Could not read {}: {error}", path.display()))
+        })?;
         let is_directory = kind.is_dir();
         if product && not_product(&name, is_directory) {
             continue;
@@ -702,12 +711,12 @@ fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool,
             continue;
         }
         if is_directory {
-            walk_scan(folder, &path, patterns, product, scan);
+            walk_scan(folder, &path, patterns, product, scan)?;
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
+        let metadata = entry.metadata().map_err(|error| {
+            Fail::new(format!("Could not read {}: {error}", path.display()))
+        })?;
         let size = metadata.len();
         if size > MAX_SCAN_BYTES {
             scan.unscanned.push(Unscanned {
@@ -722,12 +731,9 @@ fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool,
             continue;
         }
         let mut bytes = Vec::new();
-        if fs::File::open(&path)
+        fs::File::open(&path)
             .and_then(|mut file| file.read_to_end(&mut bytes))
-            .is_err()
-        {
-            continue;
-        }
+            .map_err(|error| Fail::new(format!("Could not read {}: {error}", path.display())))?;
         let sniff = &bytes[..bytes.len().min(SNIFF_BYTES)];
         if sniff.contains(&0) {
             scan.binary += 1;
@@ -761,17 +767,18 @@ fn walk_scan(folder: &Path, current: &Path, patterns: &[Pattern], product: bool,
             }
         }
     }
+    Ok(())
 }
 
-pub fn scan_for_leaks(folder: &Path, patterns: &[Pattern], product: bool) -> Scan {
+pub fn scan_for_leaks(folder: &Path, patterns: &[Pattern], product: bool) -> Result<Scan, Fail> {
     let mut scan = Scan {
         scanned: 0,
         binary: 0,
         unscanned: Vec::new(),
         hits: Vec::new(),
     };
-    walk_scan(folder, folder, patterns, product, &mut scan);
-    scan
+    walk_scan(folder, folder, patterns, product, &mut scan)?;
+    Ok(scan)
 }
 
 fn posix_join(a: &str, b: &str) -> String {
@@ -1246,7 +1253,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
             let mut hits = Vec::new();
             let mut unscanned = Vec::new();
             for made in &sources {
-                let scan = scan_for_leaks(&made.folder, &patterns, false);
+                let scan = scan_for_leaks(&made.folder, &patterns, false)?;
                 hits.extend(scan.hits.into_iter().map(|hit| Hit {
                     file: posix_join(&made.origin, &hit.file),
                     copies: made.copies,
@@ -1351,7 +1358,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
         packs.sort_by_key(|entry| entry.file_name());
         for pack in packs {
             let name = pack.file_name().to_string_lossy().into_owned();
-            let scan = scan_for_leaks(&pack.path(), &patterns, false);
+            let scan = scan_for_leaks(&pack.path(), &patterns, false)?;
             scanned += scan.scanned;
             binary += scan.binary;
             hits.extend(scan.hits.into_iter().map(|hit| Hit {
@@ -1599,6 +1606,35 @@ mod tests {
         assert!(source.message.contains("--source is sdk, app, self"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_or_folder_stops_the_scan() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("NOTES");
+        fs::write(&file, "hidden").expect("write");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let Err(error) = scan_for_leaks(temp.path(), &[], false) else {
+            panic!("an unreadable file must stop the scan");
+        };
+        assert!(error.message.contains("Could not read"), "{}", error.message);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        let folder = temp.path().join("inner");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let Err(error) = scan_for_leaks(temp.path(), &[], false) else {
+            panic!("an unreadable folder must stop the scan");
+        };
+        assert!(
+            error.message.contains("Could not read"),
+            "{}",
+            error.message
+        );
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
     #[test]
     fn the_scan_reads_what_a_file_holds() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -1609,7 +1645,7 @@ mod tests {
         )
         .expect("png");
         let patterns = leak_patterns(&["skill-off".to_owned(), "skill-on".to_owned()], &[], true);
-        let scan = scan_for_leaks(temp.path(), &patterns, false);
+        let scan = scan_for_leaks(temp.path(), &patterns, false).expect("scan");
         assert_eq!(
             scan.hits.len(),
             1,
@@ -1637,7 +1673,7 @@ mod tests {
         copy_product(&from, &to).expect("copy");
         let kept = fs::symlink_metadata(to.join("secret")).expect("link metadata");
         assert!(kept.file_type().is_symlink(), "the link must stay a link");
-        let scan = scan_for_leaks(&to, &[], false);
+        let scan = scan_for_leaks(&to, &[], false).expect("scan");
         assert_eq!(scan.unscanned.len(), 1);
         assert_eq!(scan.unscanned[0].file, "secret");
     }

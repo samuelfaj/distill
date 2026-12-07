@@ -863,29 +863,25 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         ));
     }
 
-    let labelled: Vec<(String, String)> = if labels_on {
-        Vec::new()
-    } else {
-        array(key.get("items"))
+    let mut labelled: Vec<(String, String)> = Vec::new();
+    if !labels_on {
+        for item in array(key.get("items"))
             .iter()
             .filter(|item| string(item.get("kind")) == "real")
-            .flat_map(|item| {
-                let brief = string(item.get("brief"));
-                let mut found = Vec::new();
-                for arm in &key_arms {
-                    let folder = arm_folder(dir, &key_arms, &brief, arm);
-                    if folder.exists()
-                        && !scan_for_leaks(&folder, &label_patterns(), true)
-                            .hits
-                            .is_empty()
-                    {
-                        found.push((brief.clone(), arm.clone()));
-                    }
+        {
+            let brief = string(item.get("brief"));
+            for arm in &key_arms {
+                let folder = arm_folder(dir, &key_arms, &brief, arm);
+                if folder.exists()
+                    && !scan_for_leaks(&folder, &label_patterns(), true)?
+                        .hits
+                        .is_empty()
+                {
+                    labelled.push((brief.clone(), arm.clone()));
                 }
-                found
-            })
-            .collect()
-    };
+            }
+        }
+    }
     let aside = (!labelled.is_empty()).then(|| set_aside(&labelled, real_items, &pairs, &key_arms));
     let (counted_wins, counted_decisive, counted_p) = match &aside {
         Some(aside) => (

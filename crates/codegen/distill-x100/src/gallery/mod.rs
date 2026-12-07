@@ -198,13 +198,8 @@ fn ranking(entries: &[Value], label: &str, all: bool, building: usize) -> String
     lines.join("\n")
 }
 
-fn refresh_noop(_: &Path, _: &Path) -> Result<(), Fail> {
-    Ok(())
-}
-
 pub fn run_morning(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
-    // ponytail: pass crate::finish::refresh_report here once finish owns the report writer.
-    morning(ctx, argv, refresh_noop)
+    morning(ctx, argv, crate::finish::refresh_report)
 }
 
 fn morning(

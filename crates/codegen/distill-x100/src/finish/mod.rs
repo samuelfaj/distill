@@ -1,16 +1,406 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 //! Closing a run and its report (upstream `lib/finish.mjs`, `lib/report.mjs`).
 
-use crate::{CmdResult, Ctx};
+use std::fs;
+use std::path::Path;
 
-pub const FINISH_USAGE: &str = "";
+use chrono::{SecondsFormat, Utc};
+use serde_json::{Map, Value, json};
 
-pub fn run_finish(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
-    crate::cli::pending("finish")
+use crate::gallery::closing_line::closing_line_of;
+use crate::gallery::registry;
+use crate::project::{
+    finished_marker, read_run, require_root, state_file, write_finished, write_run,
+};
+use crate::review::core::check_triage;
+use crate::review::rounds::{close_round, planned_rounds};
+use crate::runlog::runfile::list_problems;
+use crate::{CmdResult, Ctx, Fail, args, config};
+
+pub mod checks;
+pub mod facts;
+pub mod html;
+pub mod report;
+
+pub const FINISH_USAGE: &str = "
+100x finish [--check] [--json]
+100x finish --show
+
+Closes a run. Reads .100x/run.json and the Asks ledger in .100x/project.md, refuses to finish while anything
+required is missing or an ask is still open, then copies the hero screenshot, writes the report as a page (.100x/REPORT.html) and as
+markdown (.100x/REPORT.md), adds the run to the registry behind the report page (~/.100x/runs.jsonl) and prints the summary to send as the final message.
+The last line it prints is the closing line: the mode, who worked and a light, as in \"100x-solo: single agent enforced; <who worked>. green light, self-judged\".
+The mode and the light come from the run. The words in the middle are the `lineup` the agent wrote with `100x run set lineup \"<text>\"` (one line, 100 characters), or what 100x recorded.
+--check validates only, and also reads the pitch, the moment, the reason for the verdict, the first steps and the next asks with the
+writing tool, naming stock phrases as warnings. Exit code 1 when something blocks the finish.
+--show prints the final message of a run that is already finished, once more, and writes nothing: the summary, the warnings as the check reads them now,
+the pointer to the report and the closing line, built again from the run as it is saved now, so a fact set after the finish shows in it. It is for the one time your app asks for the reply again, and it is the only
+way to say it again: a second `100x finish` checks and writes the whole run again. It refuses a run that is not finished, and it takes no other flag.
+";
+
+pub const REPORT_USAGE: &str = "
+100x report [--print]
+
+Rebuilds this run's own report, .100x/REPORT.md and the page .100x/REPORT.html, from run.json, the Asks ledger, the latest matrix and the decisions log.
+Safe to run at any time. Missing parts show as unknown. --print also prints the markdown report.
+The page with every finished run is made by 100x morning. That is the page the owner opens by calling 100x-report.
+";
+
+#[derive(Debug, Clone)]
+pub struct Finished {
+    pub entry: Value,
+    pub warnings: Vec<String>,
+    pub reminders: Vec<String>,
+    pub summary: String,
 }
 
-pub const REPORT_USAGE: &str = "";
+fn now_iso(now: chrono::DateTime<Utc>) -> String {
+    now.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
 
-pub fn run_report(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
-    crate::cli::pending("report")
+fn hero_rel(run: &Value) -> String {
+    let extension = run
+        .get("hero")
+        .and_then(Value::as_str)
+        .and_then(|hero| Path::new(hero).extension())
+        .map(|extension| extension.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "png".to_owned());
+    format!(".100x/hero.{extension}")
+}
+
+/// Closes the run: copies the hero, writes both reports, registers it, and writes the marker last.
+pub fn finish_run(
+    root: &Path,
+    global: &Path,
+    now: chrono::DateTime<Utc>,
+) -> Result<Finished, Fail> {
+    let checked = checks::validate_run(root, global, now);
+    if !checked.errors.is_empty() {
+        return Err(Fail::new(format!(
+            "Cannot finish. {} problem{}.\n{}",
+            checked.errors.len(),
+            if checked.errors.len() == 1 { "" } else { "s" },
+            checked
+                .errors
+                .iter()
+                .map(|error| format!("- {error}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )));
+    }
+    let run = checked.run.clone().unwrap_or(Value::Null);
+    let marker = state_file(root, &["finished.json"]);
+    let _ = fs::remove_file(&marker);
+    if run
+        .get("review")
+        .and_then(|review| review.get("status"))
+        .and_then(Value::as_str)
+        == Some("reviewed")
+    {
+        let review = config::load(root, global)
+            .map(|loaded| {
+                loaded
+                    .effective
+                    .get("review")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })
+            .unwrap_or(Value::Null);
+        let triage = check_triage(root);
+        close_round(root, planned_rounds(root, &review), &triage.outcome(), now)?;
+    }
+    let hero = run.get("hero").and_then(Value::as_str).unwrap_or("");
+    let source = dunce::canonicalize(root.join(hero))
+        .map_err(|error| Fail::new(format!("hero {hero} does not exist: {error}")))?;
+    let rel = hero_rel(&run);
+    let copy = root.join(&rel);
+    let same = dunce::canonicalize(&copy).ok().as_deref() == Some(source.as_path());
+    if !copy.exists() || !same {
+        fs::copy(&source, &copy)?;
+    }
+    let mut entry = checks::entry_for(root, global, &run, now);
+    if let Value::Object(map) = &mut entry {
+        map.insert("heroRel".to_owned(), Value::String(rel));
+        map.insert("finishedAt".to_owned(), Value::String(now_iso(now)));
+    }
+    write_run(root, &entry)?;
+    fs::write(
+        state_file(root, &["REPORT.md"]),
+        report::build_report(root, global, &entry),
+    )?;
+    fs::write(
+        state_file(root, &["REPORT.html"]),
+        report::html_for(root, global, &entry),
+    )?;
+    registry::upsert(global, &entry)?;
+    // The marker goes last: a finish that failed partway leaves no marker.
+    write_finished(
+        root,
+        &json!({
+            "runId": entry.get("id").cloned().unwrap_or(Value::Null),
+            "finishedAt": now_iso(now),
+            "verdict": entry.get("verdict").cloned().unwrap_or(Value::Null),
+        }),
+    )?;
+    let mut reminders = Vec::new();
+    match fs::read_to_string(state_file(root, &["watchdog.json"])) {
+        Ok(text) => {
+            if let Ok(watchdog) = serde_json::from_str::<Value>(&text) {
+                let task = watchdog
+                    .get("scheduledTaskId")
+                    .and_then(Value::as_str)
+                    .filter(|task| !task.is_empty())
+                    .map(|task| format!(" as {task}"))
+                    .unwrap_or_default();
+                reminders.push(format!(
+                    "A watchdog is armed{task}. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
+                ));
+            } else {
+                reminders.push(
+                    "A watchdog record is in .100x/watchdog.json. Delete its scheduled task, then run `100x watchdog clear`."
+                        .to_owned(),
+                );
+            }
+        }
+        Err(_) if state_file(root, &["watchdog.json"]).exists() => reminders.push(
+            "A watchdog record is in .100x/watchdog.json. Delete its scheduled task, then run `100x watchdog clear`."
+                .to_owned(),
+        ),
+        Err(_) => {}
+    }
+    Ok(Finished {
+        summary: report::chat_summary(&entry, global),
+        entry,
+        warnings: checked.warnings,
+        reminders,
+    })
+}
+
+/// Rebuilds one run's page, as `refreshReports` does for one entry.
+pub fn refresh_report(root: &Path, state_dir: &Path) -> Result<(), Fail> {
+    checks::refresh_checked(root, state_dir)
+}
+
+fn send(
+    ctx: &mut Ctx<'_>,
+    root: &Path,
+    entry: &Value,
+    summary: &str,
+    warnings: &[String],
+    reminders: &[String],
+) {
+    ctx.say(summary);
+    for warning in warnings {
+        ctx.say(format!("warn  {warning}"));
+    }
+    for reminder in reminders {
+        ctx.say(format!("note  {reminder}"));
+    }
+    ctx.say(
+        "It is on the report page with every finished run. Call `100x-report` to open that page.",
+    );
+    ctx.say(closing_line_of(root, Some(entry), &ctx.global));
+}
+
+fn show(ctx: &mut Ctx<'_>, root: &Path) -> CmdResult {
+    let run = read_run(root)?;
+    if finished_marker(root).is_none() {
+        return Err(Fail::new(
+            "This run is not finished, so there is no final message to show. `100x finish --check` says what is left.",
+        ));
+    }
+    let entry = report::with_path(&run, root);
+    let checked = checks::validate_run(root, &ctx.global, Utc::now());
+    send(
+        ctx,
+        root,
+        &entry,
+        &report::chat_summary(&entry, &ctx.global),
+        &checked.warnings,
+        &[],
+    );
+    Ok(0)
+}
+
+pub fn run_finish(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    let parsed = args::parse(
+        argv,
+        &[("check", false), ("json", false), ("show", false)],
+        false,
+    )?;
+    let root = require_root(&ctx.cwd, &ctx.global)?;
+    let now = Utc::now();
+    if parsed.flag("show") {
+        if parsed.flag("check") || parsed.flag("json") {
+            return Err(Fail::new(
+                "--show prints the final message of a finished run again, and takes no other flag.",
+            ));
+        }
+        return show(ctx, &root);
+    }
+    if parsed.flag("check") {
+        let checked = checks::validate_run(&root, &ctx.global, now);
+        let mut warnings = checked.warnings;
+        if let Some(run) = &checked.run {
+            warnings.extend(facts::padded_facts(run));
+            if run.get("lineup").is_none_or(|lineup| lineup.is_null()) {
+                warnings.push(
+                    "no lineup is written, so the closing line names only what 100x recorded and no split. Say who worked, in your own words and only as far as you know it, with `100x run set lineup \"<the models and the rough split>\"`."
+                        .to_owned(),
+                );
+            }
+        }
+        for error in &checked.errors {
+            ctx.say(format!("error {error}"));
+        }
+        for warning in &warnings {
+            ctx.say(format!("warn  {warning}"));
+        }
+        if checked.errors.is_empty() {
+            ctx.say("ready to finish");
+            return Ok(0);
+        }
+        return Ok(1);
+    }
+    let finished = finish_run(&root, &ctx.global, now)?;
+    if parsed.flag("json") {
+        ctx.say(serde_json::to_string_pretty(&finished.entry).unwrap_or_default());
+        return Ok(0);
+    }
+    send(
+        ctx,
+        &root,
+        &finished.entry,
+        &finished.summary,
+        &finished.warnings,
+        &finished.reminders,
+    );
+    Ok(0)
+}
+
+pub fn run_report(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    let parsed = args::parse(argv, &[("print", false)], false)?;
+    let root = require_root(&ctx.cwd, &ctx.global)?;
+    let run = read_run(&root)?;
+    let run = if run.is_null() {
+        Value::Object(Map::new())
+    } else {
+        run
+    };
+    let shape = list_problems(&run);
+    if !shape.is_empty() {
+        return Err(Fail::new(format!(
+            "The report cannot be written yet. {}",
+            shape.join(" ")
+        )));
+    }
+    let text = report::build_report(&root, &ctx.global, &run);
+    fs::write(state_file(&root, &["REPORT.md"]), &text)?;
+    fs::write(
+        state_file(&root, &["REPORT.html"]),
+        report::html_for(&root, &ctx.global, &run),
+    )?;
+    if parsed.flag("print") {
+        ctx.say(text);
+    } else {
+        ctx.say(format!(
+            "wrote {} and {}",
+            state_file(&root, &["REPORT.md"]).display(),
+            state_file(&root, &["REPORT.html"]).display()
+        ));
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(text: &str) -> tempfile::TempDir {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(temp.path().join(".100x")).expect("project");
+        fs::write(temp.path().join(".100x/run.json"), text).expect("run");
+        temp
+    }
+
+    #[test]
+    fn report_rebuilds_from_partial_facts_and_escapes_the_page() {
+        let temp =
+            project(r#"{"title":"Glow <b>&</b>","moment":"Tap <script>alert(1)</script> once"}"#);
+        let global = temp.path().join("global");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: temp.path().to_path_buf(),
+            global: global.clone(),
+            out: &mut out,
+            err: &mut err,
+        };
+        let code = run_report(&mut ctx, &["--print".to_owned()]).expect("report");
+        assert_eq!(code, 0);
+        let text = String::from_utf8(out).expect("text");
+        assert!(text.contains("Screen sizes: not run"), "{text}");
+        let page = fs::read_to_string(temp.path().join(".100x/REPORT.html")).expect("page");
+        assert!(page.starts_with("<!doctype html>"));
+        assert!(page.contains("<title>Glow &lt;b&gt;&amp;&lt;/b&gt;. 100x report</title>"));
+        assert!(page.contains("Tap &lt;script&gt;alert(1)&lt;/script&gt; once"));
+        assert!(!page.contains("<script>alert(1)</script>"));
+    }
+
+    #[test]
+    fn report_refuses_a_list_edited_into_the_wrong_shape() {
+        let temp = project(r#"{"nextAsks":"one, two"}"#);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: temp.path().to_path_buf(),
+            global: temp.path().join("global"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let fail = run_report(&mut ctx, &[]).expect_err("refused");
+        assert!(
+            fail.message
+                .starts_with("The report cannot be written yet. nextAsks is a list."),
+            "{}",
+            fail.message
+        );
+    }
+
+    #[test]
+    fn show_refuses_a_run_that_is_not_finished() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: temp.path().to_path_buf(),
+            global: temp.path().join("global"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let fail = run_finish(&mut ctx, &["--show".to_owned()]).expect_err("refused");
+        assert_eq!(
+            fail.message,
+            "This run is not finished, so there is no final message to show. `100x finish --check` says what is left."
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn refresh_rebuilds_only_the_page_of_a_readable_run() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        let state = temp.path().join(".100x");
+        fs::write(state.join("REPORT.html"), "old").expect("old page");
+        let global = temp.path().join("global");
+        fs::create_dir_all(&global).expect("global");
+        refresh_report(temp.path(), &state).expect("refresh");
+        let page = fs::read_to_string(state.join("REPORT.html")).expect("page");
+        assert_ne!(page, "old");
+        fs::write(state.join("run.json"), r#"{"nextAsks":"bad"}"#).expect("bad run");
+        refresh_report(temp.path(), &state).expect("left alone");
+        assert_eq!(
+            fs::read_to_string(state.join("REPORT.html")).expect("page"),
+            page
+        );
+    }
 }

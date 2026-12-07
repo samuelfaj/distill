@@ -52,16 +52,17 @@ fn number(text: &str) -> f64 {
     if text.is_empty() {
         return 0.0;
     }
-    let (sign, body) = match text.strip_prefix('-') {
-        Some(body) => (-1.0, body),
-        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    let (sign, body, signed) = match text.strip_prefix('-') {
+        Some(body) => (-1.0, body, true),
+        None => match text.strip_prefix('+') {
+            Some(body) => (1.0, body, true),
+            None => (1.0, text, false),
+        },
     };
-    let body = body.trim_start();
-    let lower = body.to_ascii_lowercase();
-    if lower == "infinity" {
+    if body == "Infinity" {
         return sign * f64::INFINITY;
     }
-    if body.len() > 2 && body.is_char_boundary(2) {
+    if !signed && body.len() > 2 && body.is_char_boundary(2) {
         let digits = &body[2..];
         let radix = match &body[..2] {
             "0x" | "0X" => 16,
@@ -70,11 +71,20 @@ fn number(text: &str) -> f64 {
             _ => 0,
         };
         if radix != 0 {
-            if let Ok(value) = i128::from_str_radix(&digits.replace('_', ""), radix) {
-                return sign * value as f64;
+            if digits.is_empty() || !digits.chars().all(|digit| digit.is_digit(radix)) {
+                return f64::NAN;
             }
-            return f64::NAN;
+            return match i128::from_str_radix(digits, radix) {
+                Ok(value) => sign * value as f64,
+                Err(_) => f64::NAN,
+            };
         }
+    }
+    let decimal = body
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'e' | b'E' | b'+' | b'-'));
+    if !decimal {
+        return f64::NAN;
     }
     body.parse::<f64>().unwrap_or(f64::NAN) * sign
 }

@@ -61,7 +61,7 @@ fn number(text: &str) -> f64 {
     if lower == "infinity" {
         return sign * f64::INFINITY;
     }
-    if body.len() > 2 {
+    if body.len() > 2 && body.is_char_boundary(2) {
         let digits = &body[2..];
         let radix = match &body[..2] {
             "0x" | "0X" => 16,
@@ -475,6 +475,14 @@ mod tests {
         assert_eq!(
             refused(&["--min", "101"]),
             "--min is a percent from 0 to 100. Got \"101\"."
+        );
+        assert_eq!(
+            refused(&["--min", "5％"]),
+            "--min is a percent from 0 to 100. Got \"5％\"."
+        );
+        assert_eq!(
+            refused(&["--min", "5%"]),
+            "--min is a percent from 0 to 100. Got \"5%\"."
         );
         assert_eq!(
             read_options(&parsed(&["--lines", "3-3"]))

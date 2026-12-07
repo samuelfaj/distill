@@ -71,8 +71,11 @@ pub(crate) static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static FAIL_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^FAIL\s+\S").unwrap());
-static BOUNDED_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^BOUNDED\b").unwrap());
+// JavaScript's `^` in multiline mode also follows a lone `\r`, U+2028 and U+2029.
+static FAIL_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])FAIL\s+\S").unwrap());
+static BOUNDED_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])BOUNDED\b").unwrap());
 static WAIVED_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[^a-z0-9]+").unwrap());
 static TRAILING_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d+$").unwrap());
 
@@ -224,12 +227,50 @@ fn relative(root: &Path, file: &Path) -> String {
     crate::paths::relative(root, file)
 }
 
+fn parse_rows(text: &str, columns: &[&str]) -> Vec<Row> {
+    text.split('\n')
+        .filter(|line| !line.is_empty())
+        .skip(1)
+        .map(|line| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            columns
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    (
+                        (*name).to_owned(),
+                        cells.get(index).copied().unwrap_or("").to_owned(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A tab file's rows, decoded the way upstream `readFileSync(file, 'utf8')`
+/// does: invalid bytes become U+FFFD instead of emptying the file. A file that
+/// exists but cannot be read is an error; a missing one has no rows.
+fn read_rows(path: &Path, columns: &[&str]) -> Result<Vec<Row>, Fail> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(parse_rows(&String::from_utf8_lossy(&bytes), columns)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(Fail::new(format!(
+            "{} could not be read: {error}",
+            path.display()
+        ))),
+    }
+}
+
+pub(crate) fn read_ledger_checked(root: &Path) -> Result<Vec<Row>, Fail> {
+    read_rows(&ledger_file(root), LEDGER_COLUMNS)
+}
+
 pub fn read_ledger(root: &Path) -> Vec<Row> {
-    tsv::read(&ledger_file(root), LEDGER_COLUMNS)
+    read_ledger_checked(root).unwrap_or_default()
 }
 
 pub fn read_history(root: &Path) -> Vec<Row> {
-    tsv::read(&history_file(root), HISTORY_COLUMNS)
+    read_rows(&history_file(root), HISTORY_COLUMNS).unwrap_or_default()
 }
 
 pub fn write_ledger(root: &Path, rows: &[Row]) -> std::io::Result<()> {
@@ -562,7 +603,7 @@ fn join_errors(errors: Vec<String>) -> Fail {
 }
 
 pub fn add_row(root: &Path, fields: NewRow<'_>, now: DateTime<Utc>) -> Result<Row, Fail> {
-    let rows = read_ledger(root);
+    let rows = read_ledger_checked(root)?;
     let mut row = Row::new();
     let property = fields.property.unwrap_or_default().trim();
     let covers = split_covers(fields.covers.unwrap_or_default()).join(",");
@@ -618,7 +659,7 @@ pub fn waive(
     why: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<String>, Fail> {
-    let mut rows = read_ledger(root);
+    let mut rows = read_ledger_checked(root)?;
     let reason = why.trim();
     if reason.chars().count() < 12 {
         return Err(join_errors(vec![
@@ -810,10 +851,10 @@ pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Resul
     let pipes_done = || {
         out_reader
             .as_ref()
-            .map_or(true, |reader| reader.is_finished())
+            .is_none_or(|reader| reader.is_finished())
             && err_reader
                 .as_ref()
-                .map_or(true, |reader| reader.is_finished())
+                .is_none_or(|reader| reader.is_finished())
     };
     let mut timed_out = false;
     let status = loop {
@@ -834,10 +875,7 @@ pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Resul
         let _ = reader.join();
     }
     drop(guard);
-    let bytes = shared
-        .lock()
-        .map(|bytes| bytes.clone())
-        .unwrap_or_default();
+    let bytes = shared.lock().map(|bytes| bytes.clone()).unwrap_or_default();
     Ok(Ran {
         status: status.and_then(|status| status.code()),
         timed_out,
@@ -1001,7 +1039,7 @@ pub fn retire_row(root: &Path, id: &str, why: &str, now: DateTime<Utc>) -> Resul
             "--why must say why this property no longer applies".to_owned(),
         ]));
     }
-    let rows = read_ledger(root);
+    let rows = read_ledger_checked(root)?;
     let keep: Vec<Row> = rows
         .iter()
         .filter(|row| cell(row, "id") != id)
@@ -1368,6 +1406,28 @@ fn history_line(row: &Row) -> String {
     )
 }
 
+/// `verify` parses `--root`, `--base` and `--why` for every subcommand
+/// (upstream parses them all in one `parseArgs` call), so `mutate` accepts them
+/// too even though it uses only the root.
+fn without_verify_options(args: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        index += 1;
+        let name = arg
+            .strip_prefix("--")
+            .map(|body| body.split('=').next().unwrap_or(body));
+        if matches!(name, Some("root" | "base" | "why")) {
+            if !arg.contains('=') {
+                index += 1;
+            }
+            continue;
+        }
+        kept.push(arg.clone());
+    }
+    kept
+}
+
 pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let parsed = crate::args::parse(
         argv,
@@ -1425,10 +1485,10 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             .iter()
             .position(|arg| arg == "mutate")
             .map_or(&[][..], |index| &argv[index + 1..]);
-        return mutate::run(ctx, &root, after);
+        return mutate::run(ctx, &root, &without_verify_options(after));
     }
     let now = Utc::now();
-    let mut rows = read_ledger(&root);
+    let mut rows = read_ledger_checked(&root)?;
 
     match sub {
         Some("add") => {
@@ -1491,7 +1551,12 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             let mut failed = 0;
             for &index in &list {
                 ctx.say(format!("$ {}", cell(&rows[index], "command")));
-                let result = run_row(&root, &mut rows[index], Duration::from_secs(600), now)?;
+                let result = run_row(
+                    &root,
+                    &mut rows[index],
+                    Duration::from_secs(600),
+                    Utc::now(),
+                )?;
                 ctx.say(format!(
                     "{}  {}. {}, {}, {}",
                     if result.ok { "pass" } else { "FAIL" },
@@ -1568,7 +1633,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         }
         Some("history") => {
             let filter = rest.first().copied();
-            let history = read_history(&root);
+            let history = read_rows(&history_file(&root), HISTORY_COLUMNS)?;
             let list: Vec<&Row> = history
                 .iter()
                 .filter(|row| filter.is_none() || Some(cell(row, "id")) == filter)
@@ -1828,6 +1893,14 @@ mod tests {
         assert_eq!(
             verdict_of(&exhaustive, Some(2), false, 0.0, "").note,
             "exit 2"
+        );
+        assert_eq!(
+            verdict_of(&exhaustive, Some(0), false, 0.0, "ok\rFAIL  a. no\n").note,
+            "exit 0 but the output has a FAIL line"
+        );
+        assert_eq!(
+            verdict_of(&exhaustive, Some(0), false, 0.0, "ok\u{2028}FAIL  a. no\n").note,
+            "exit 0 but the output has a FAIL line"
         );
         assert_eq!(
             verdict_of(&exhaustive, None, true, 12.6, "").note,
@@ -2184,5 +2257,94 @@ mod tests {
         )
         .expect("runs");
         assert_eq!(ran.output, "abc");
+    }
+
+    #[test]
+    fn a_ledger_that_is_not_utf8_keeps_its_rows_and_an_unreadable_one_fails() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let mut bytes = LEDGER_COLUMNS.join("\t").into_bytes();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"waived-x\twaived\tlayout \xFF only\n");
+        fs::create_dir_all(ledger_dir(root)).expect("ledger dir");
+        fs::write(ledger_file(root), bytes).expect("ledger");
+        let rows = read_ledger(root);
+        assert_eq!(rows.len(), 1);
+        assert!(cell(&rows[0], "property").contains('\u{FFFD}'));
+        assert_eq!(read_ledger_checked(root).expect("lossy read").len(), 1);
+
+        fs::remove_file(ledger_file(root)).expect("remove");
+        fs::create_dir(ledger_file(root)).expect("a ledger that cannot be read");
+        assert!(read_ledger_checked(root).is_err());
+    }
+
+    #[test]
+    fn a_blank_command_is_refused_before_it_runs() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut value = row(&[
+            ("id", "blank"),
+            ("kind", "state"),
+            ("command", "   "),
+            ("level", "sampled"),
+        ]);
+        let error = run_row(temp.path(), &mut value, Duration::from_secs(1), Utc::now())
+            .expect_err("blank command");
+        assert!(error.message.starts_with("the command for blank is blank"));
+        assert_eq!(cell(&value, "status"), "");
+    }
+
+    #[test]
+    fn verify_options_are_not_passed_to_mutate() {
+        let args: Vec<String> = [
+            "order",
+            "--root",
+            "/tmp/x",
+            "--base",
+            "main",
+            "--why=because",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+        assert_eq!(without_verify_options(&args), vec!["order".to_owned()]);
+    }
+
+    #[test]
+    fn mutate_takes_root_and_refuses_all_with_a_property_id() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        write(&root.join("src/a.mjs"), "export const a = 1;\n");
+        let value = row(&[
+            ("id", "pay-rule"),
+            ("kind", "state"),
+            ("property", "an amount is positive"),
+            ("covers", "./src/a.mjs"),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        write_ledger(root, &[value]).expect("ledger");
+
+        let (_, _, err) =
+            crate::cli::tests::run_in(root, &global, &["verify", "mutate", "pay-rule", "--all"]);
+        assert!(
+            err.contains("--all measures every property as the ledger covers it"),
+            "{err}"
+        );
+
+        fs::remove_file(root.join("src/a.mjs")).expect("remove");
+        let (_, _, err) = crate::cli::tests::run_in(
+            root,
+            &global,
+            &[
+                "verify",
+                "mutate",
+                "pay-rule",
+                "--root",
+                root.to_str().unwrap(),
+            ],
+        );
+        assert!(!err.contains("Unknown option '--root'"), "{err}");
     }
 }

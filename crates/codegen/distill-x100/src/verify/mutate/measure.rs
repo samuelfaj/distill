@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -409,7 +410,14 @@ fn make_temp(prefix: &str) -> std::io::Result<PathBuf> {
         let name = format!("{prefix}{:x}{:x}{n:x}", std::process::id(), stamp);
         let path = base.join(name);
         match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+                }
+                return Ok(path);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
@@ -612,6 +620,12 @@ pub fn measure(
         .collect();
 
     let base = make_temp("verify-mutate-")?;
+    let _interrupt = crate::signals::on_interrupt({
+        let base = base.clone();
+        move || {
+            let _ = fs::remove_dir_all(&base);
+        }
+    });
     let mut cleanup = Cleanup {
         path: Some(base.clone()),
         keep: options.keep,
@@ -685,7 +699,6 @@ pub fn measure(
         began: Instant::now(),
     }));
     let failure: Arc<Mutex<Option<Fail>>> = Arc::new(Mutex::new(None));
-    let progress_out: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let mut handles = Vec::new();
     for copy in copies {
         let queue = Arc::clone(&queue);
@@ -695,7 +708,6 @@ pub fn measure(
         let row = Arc::clone(&row);
         let progress = Arc::clone(&progress);
         let failure = Arc::clone(&failure);
-        let progress_out = Arc::clone(&progress_out);
         let command = command.clone();
         let root = root.to_path_buf();
         let quiet = options.quiet;
@@ -734,15 +746,14 @@ pub fn measure(
                             || now.duration_since(state.said) >= Duration::from_secs(5))
                     {
                         state.said = now;
-                        if let Ok(mut out) = progress_out.lock() {
-                            out.push(format!(
-                                "  {} of {} defects run, {} alive, {} s\n",
-                                state.done,
-                                state.of,
-                                state.alive,
-                                state.began.elapsed().as_secs()
-                            ));
-                        }
+                        let said = format!(
+                            "  {} of {} defects run, {} alive, {} s\n",
+                            state.done,
+                            state.of,
+                            state.alive,
+                            state.began.elapsed().as_secs_f64().round() as u64
+                        );
+                        let _ = std::io::stderr().write_all(said.as_bytes());
                     }
                 }
             }
@@ -750,11 +761,6 @@ pub fn measure(
     }
     for handle in handles {
         let _ = handle.join();
-    }
-    if let Ok(lines) = progress_out.lock() {
-        for line in lines.iter() {
-            let _ = ctx.err.write_all(line.as_bytes());
-        }
     }
     if let Ok(mut failure) = failure.lock()
         && let Some(error) = failure.take()
@@ -1351,6 +1357,16 @@ mod tests {
         );
         assert!(said.contains("\n\nverify/red/order.txt now holds the first defect caught."));
         assert!(!said.contains("\n\n\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = make_temp("verify-test-").expect("temp");
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+        let _ = fs::remove_dir_all(&path);
+        assert_eq!(mode, 0o700);
     }
 
     #[test]

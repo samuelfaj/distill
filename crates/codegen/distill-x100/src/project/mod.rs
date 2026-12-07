@@ -492,7 +492,17 @@ fn percent_decode(text: &str) -> String {
 }
 
 fn parse_url(input: &str) -> Option<Url> {
-    let (scheme, rest) = input.split_once("://")?;
+    // `new URL` takes `file:/path` as well as `file:///path`; every other scheme needs the two slashes.
+    let (scheme, rest) = match input.split_once("://") {
+        Some(pair) => pair,
+        None => {
+            let (scheme, rest) = input.split_once(':')?;
+            if !scheme.eq_ignore_ascii_case("file") || !rest.starts_with('/') {
+                return None;
+            }
+            (scheme, rest)
+        }
+    };
     let scheme = scheme.to_ascii_lowercase();
     let mut chars = scheme.chars();
     if !chars.next()?.is_ascii_alphabetic() {
@@ -846,6 +856,11 @@ mod tests {
         assert!(target_is_ours(
             &root,
             &format!("file://{}", inside.display()),
+            None
+        ));
+        assert!(target_is_ours(
+            &root,
+            &format!("file:{}", inside.display()),
             None
         ));
         assert!(!target_is_ours(

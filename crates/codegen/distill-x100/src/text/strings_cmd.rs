@@ -106,8 +106,8 @@ pub(crate) fn list_strings(
 }
 
 fn number_flag(value: &str, name: &str, min: f64) -> Result<f64, Fail> {
-    match value.parse::<f64>() {
-        Ok(number) if number.is_finite() && number >= min => Ok(number),
+    match super::parse_number(value) {
+        Some(number) if number.is_finite() && number >= min => Ok(number),
         _ => Err(Fail::code(
             2,
             format!("--{name} must be a number of at least {}", js_number(min)),

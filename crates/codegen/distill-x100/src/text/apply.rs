@@ -140,8 +140,8 @@ fn hex4(chars: &[char], at: usize) -> Option<u32> {
 }
 
 fn number_flag(value: &str, name: &str, min: f64) -> Result<f64, Fail> {
-    match value.parse::<f64>() {
-        Ok(number) if number.is_finite() && number >= min => Ok(number),
+    match super::parse_number(value) {
+        Some(number) if number.is_finite() && number >= min => Ok(number),
         _ => Err(usage(format!(
             "--{name} must be a number of at least {}",
             js_number(min)

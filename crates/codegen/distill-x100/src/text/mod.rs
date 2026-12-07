@@ -596,6 +596,22 @@ pub(crate) fn in_our_words(text: &str) -> String {
     program.replace(&text, "100x text$1").into_owned()
 }
 
+pub(crate) fn parse_number(value: &str) -> Option<f64> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Some(0.0);
+    }
+    let lower = text.to_ascii_lowercase();
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        if let Some(digits) = lower.strip_prefix(prefix) {
+            return u64::from_str_radix(digits, radix)
+                .ok()
+                .map(|value| value as f64);
+        }
+    }
+    text.parse::<f64>().ok()
+}
+
 pub(crate) fn number_option(
     value: Option<&str>,
     name: &str,
@@ -605,8 +621,8 @@ pub(crate) fn number_option(
     let Some(value) = value else {
         return Ok(fallback);
     };
-    match value.parse::<f64>() {
-        Ok(number) if number.is_finite() && number >= min => Ok(Some(number)),
+    match parse_number(value) {
+        Some(number) if number.is_finite() && number >= min => Ok(Some(number)),
         _ => Err(Fail::code(
             2,
             format!("--{name} must be a number of at least {}", js_number(min)),
@@ -894,8 +910,8 @@ pub(crate) fn pick(
 }
 
 fn number_flag(value: &str, name: &str, min: f64) -> Result<f64, Fail> {
-    match value.parse::<f64>() {
-        Ok(number) if number.is_finite() && number >= min => Ok(number),
+    match parse_number(value) {
+        Some(number) if number.is_finite() && number >= min => Ok(number),
         _ => Err(Fail::code(
             2,
             format!("--{name} must be a number of at least {}", js_number(min)),
@@ -1069,7 +1085,7 @@ pub(crate) fn read_source_in(base: &Path, path: &str) -> Result<String, Fail> {
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_files, display_path, in_our_words};
+    use super::{collect_files, display_path, in_our_words, parse_number};
     use std::path::Path;
 
     #[test]
@@ -1181,6 +1197,32 @@ mod tests {
             err.contains("docs is a folder. Name one file, or use \"100x text begin docs\""),
             "stderr: {err}"
         );
+    }
+
+    #[test]
+    fn number_flags_accept_the_values_number_accepts() {
+        assert_eq!(parse_number(""), Some(0.0));
+        assert_eq!(parse_number("  5 "), Some(5.0));
+        assert_eq!(parse_number("0x10"), Some(16.0));
+        assert_eq!(parse_number("0o10"), Some(8.0));
+        assert_eq!(parse_number("0b10"), Some(2.0));
+        assert_eq!(parse_number("-2.5"), Some(-2.5));
+        assert_eq!(parse_number("Infinity"), Some(f64::INFINITY));
+        assert_eq!(parse_number("abc"), None);
+        assert_eq!(parse_number("0x"), None);
+        let temp = tempfile::tempdir().expect("temp");
+        let file = temp.path().join("padded.md");
+        std::fs::write(&file, include_str!("fixtures/padded.demo")).expect("write");
+        let file = file.to_str().expect("path");
+        for max in ["0x10", " 5"] {
+            let flag = format!("--max={max}");
+            let (code, _, err) = crate::cli::tests::run_in(
+                temp.path(),
+                temp.path(),
+                &["text", "lint", file, "--fail-above", "1000", &flag],
+            );
+            assert_eq!(code, 0, "{flag}: stderr: {err}");
+        }
     }
 
     #[test]

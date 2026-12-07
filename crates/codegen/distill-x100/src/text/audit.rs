@@ -436,7 +436,15 @@ fn placeholder_style(token: &str) -> Option<&'static str> {
     if let Some(rest) = token.strip_prefix('%') {
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         if !digits.is_empty() && digits.len() <= 2 {
-            return Some("numbered %1");
+            let after = &rest[digits.len()..];
+            let body = after
+                .strip_prefix('!')
+                .and_then(|tail| tail.strip_suffix('!'));
+            let whole = after.is_empty()
+                || body.is_some_and(|body| !body.is_empty() && !body.contains('!'));
+            if whole {
+                return Some("numbered %1");
+            }
         }
         return Some("printf %s %d");
     }
@@ -1056,6 +1064,14 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn placeholder_style_requires_the_whole_token_to_be_numbered() {
+        assert_eq!(placeholder_style("%1"), Some("numbered %1"));
+        assert_eq!(placeholder_style("%12!name!"), Some("numbered %1"));
+        assert_eq!(placeholder_style("%1$s"), Some("printf %s %d"));
+        assert_eq!(placeholder_style("%02d"), Some("printf %s %d"));
     }
 
     #[test]

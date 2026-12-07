@@ -20,16 +20,7 @@ use super::{Browser, LaunchOptions, Page, find_browser};
 
 const VIEWPORT_CAP_MS: u64 = 240_000;
 
-#[cfg(test)]
-thread_local! {
-    static VIEWPORT_TIMEOUT_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-}
-
 fn viewport_timeout_ms() -> u64 {
-    #[cfg(test)]
-    if let Some(ms) = VIEWPORT_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
-        return ms;
-    }
     parse_viewport_timeout(std::env::var("X100_VIEWPORT_TIMEOUT_MS").ok().as_deref())
 }
 
@@ -1031,6 +1022,7 @@ pub struct Options {
     pub sound: bool,
     pub settle_ms: u64,
     pub timeout_ms: u64,
+    pub viewport_timeout_ms: u64,
 }
 
 fn render_sheet_png(browser: &mut Browser, out_dir: &Path) -> Result<(), Fail> {
@@ -1054,6 +1046,38 @@ fn ensure_browser(browser: &mut Browser, path: &Path, launch: &LaunchOptions) ->
     Ok(())
 }
 
+fn run_viewports(
+    browser: &mut Browser,
+    path: &Path,
+    launch: &LaunchOptions,
+    options: &Options,
+    texts: &mut Vec<String>,
+) -> Result<Vec<Value>, Fail> {
+    let mut viewports = Vec::new();
+    for viewport in &options.viewports {
+        ensure_browser(browser, path, launch)?;
+        let deadline = Instant::now() + Duration::from_millis(options.viewport_timeout_ms);
+        let record = match run_viewport(browser, viewport, options, texts, deadline) {
+            Ok(record) => record,
+            Err(error) => {
+                let error = if error.message == super::cdp::VIEWPORT_STOPPED
+                    || Instant::now() >= deadline
+                {
+                    Fail::new(viewport_timeout_message(
+                        viewport,
+                        options.viewport_timeout_ms,
+                    ))
+                } else {
+                    error
+                };
+                failed_viewport(viewport, &error)
+            }
+        };
+        viewports.push(record);
+    }
+    Ok(viewports)
+}
+
 /// Runs every viewport, writes the artifacts and returns the result object in
 /// the upstream `matrix.json` shape.
 pub fn run_matrix(
@@ -1073,7 +1097,6 @@ pub fn run_matrix(
         sound: options.sound,
     };
     let mut browser = Browser::launch(&path, &launch)?;
-    let viewport_timeout = viewport_timeout_ms();
     let recipe = recipe::shots_recipe(
         &options.steps,
         options.init_script.as_deref(),
@@ -1081,25 +1104,7 @@ pub fn run_matrix(
         options.wait_for.as_deref(),
     );
     let mut texts = Vec::new();
-    let mut viewports = Vec::new();
-    for viewport in &options.viewports {
-        ensure_browser(&mut browser, &path, &launch)?;
-        let deadline = Instant::now() + Duration::from_millis(viewport_timeout);
-        let record = match run_viewport(&mut browser, viewport, options, &mut texts, deadline) {
-            Ok(record) => record,
-            Err(error) => {
-                let error = if error.message == super::cdp::VIEWPORT_STOPPED
-                    || Instant::now() >= deadline
-                {
-                    Fail::new(viewport_timeout_message(viewport, viewport_timeout))
-                } else {
-                    error
-                };
-                failed_viewport(viewport, &error)
-            }
-        };
-        viewports.push(record);
-    }
+    let viewports = run_viewports(&mut browser, &path, &launch, options, &mut texts)?;
     ensure_browser(&mut browser, &path, &launch)?;
     let sheet_source = json!({
         "target": options.target,
@@ -1242,6 +1247,7 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         sound: parsed.flag("sound"),
         settle_ms: 600,
         timeout_ms: 20_000,
+        viewport_timeout_ms: viewport_timeout_ms(),
     };
     let result = run_matrix(&options, &ctx.global, Utc::now())?;
     let not_opened = not_opened(&result);
@@ -1358,7 +1364,7 @@ mod tests {
 
     #[test]
     fn a_step_wait_past_the_viewport_deadline_stops_the_viewport_quickly() {
-        let Some(_) = crate::shots::browser::find_browser() else {
+        let Some(path) = crate::shots::browser::find_browser() else {
             println!("no Chrome-family browser found; the deadline test did not run");
             return;
         };
@@ -1366,31 +1372,33 @@ mod tests {
         let page = temp.path().join("index.html");
         fs::write(&page, "<h1>hi</h1>").expect("page");
         let out = temp.path().join("shots");
-        VIEWPORT_TIMEOUT_OVERRIDE.with(|cell| cell.set(Some(3_000)));
+        fs::create_dir_all(&out).expect("out");
+        let launch = LaunchOptions { sound: false };
+        let mut browser = Browser::launch(&path, &launch).expect("launch");
+        let options = Options {
+            out_dir: out,
+            target: file_url(&page),
+            matrix_name: "custom".to_owned(),
+            viewports: parse_viewports("390x844").expect("viewport"),
+            steps: vec![json!({"wait": 99999999})],
+            init_script: None,
+            init_script_file: None,
+            wait_for: None,
+            resize_test: false,
+            full_page: false,
+            checks: true,
+            sound: false,
+            settle_ms: 600,
+            timeout_ms: 20_000,
+            viewport_timeout_ms: 3_000,
+        };
+        let mut texts = Vec::new();
         let started = Instant::now();
-        let (code, _, stderr) = crate::cli::tests::run_in(
-            temp.path(),
-            temp.path(),
-            &[
-                "shots",
-                page.to_str().expect("path"),
-                "--viewports",
-                "390x844",
-                "--steps",
-                r#"[{"wait":99999999}]"#,
-                "--out",
-                out.to_str().expect("path"),
-            ],
-        );
+        let viewports = run_viewports(&mut browser, &path, &launch, &options, &mut texts)
+            .expect("run the viewports");
         let elapsed = started.elapsed();
-        VIEWPORT_TIMEOUT_OVERRIDE.with(|cell| cell.set(None));
-        assert_eq!(code, 0, "{stderr}");
         assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
-        let matrix: Value = serde_json::from_str(
-            &fs::read_to_string(out.join("matrix.json")).expect("matrix.json"),
-        )
-        .expect("json");
-        let state = &matrix["viewports"][0]["states"][0];
+        let state = &viewports[0]["states"][0];
         assert_eq!(state["name"], "failed", "{state}");
         assert!(
             state["findings"][0]["detail"]

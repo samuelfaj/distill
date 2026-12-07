@@ -213,6 +213,86 @@ fn is_index(key: &str) -> bool {
     !key.is_empty() && key.chars().all(|c| c.is_ascii_digit())
 }
 
+/// The farthest index a list may reach. Upstream would build an array this long,
+/// so a typo turns into a memory spike there; here it is refused.
+const MAX_LIST_INDEX: usize = 1000;
+
+fn list_too_far(index: usize, dotted: &str) -> Fail {
+    Fail::new(format!(
+        "\"{dotted}\" reaches list index {index}, and a list may only reach {MAX_LIST_INDEX}."
+    ))
+}
+
+#[derive(Clone, Copy)]
+enum PathNode<'a> {
+    Known(&'a Value),
+    FreshArray,
+    FreshObject,
+}
+
+fn fresh_node(next_key: &str) -> PathNode<'static> {
+    if is_index(next_key) {
+        PathNode::FreshArray
+    } else {
+        PathNode::FreshObject
+    }
+}
+
+/// Whether the write shows in run.json. Upstream attaches a non-index key to the
+/// array itself, which JSON does not serialize, so the run stays unchanged.
+fn path_visible(run: &Value, keys: &[String], dotted: &str) -> Result<bool, Fail> {
+    let mut node = PathNode::Known(run);
+    for (position, key) in keys.iter().enumerate() {
+        let last = position + 1 == keys.len();
+        match node {
+            PathNode::Known(Value::Array(items)) => {
+                let Ok(index) = key.parse::<usize>() else {
+                    return Ok(false);
+                };
+                if index > MAX_LIST_INDEX {
+                    return Err(list_too_far(index, dotted));
+                }
+                if last {
+                    return Ok(true);
+                }
+                node = match items.get(index) {
+                    Some(child) if child.is_object() || child.is_array() => PathNode::Known(child),
+                    _ => fresh_node(&keys[position + 1]),
+                };
+            }
+            PathNode::FreshArray => {
+                let Ok(index) = key.parse::<usize>() else {
+                    return Ok(false);
+                };
+                if index > MAX_LIST_INDEX {
+                    return Err(list_too_far(index, dotted));
+                }
+                if last {
+                    return Ok(true);
+                }
+                node = fresh_node(&keys[position + 1]);
+            }
+            PathNode::Known(Value::Object(map)) => {
+                if last {
+                    return Ok(true);
+                }
+                node = match map.get(key) {
+                    Some(child) if child.is_object() || child.is_array() => PathNode::Known(child),
+                    _ => fresh_node(&keys[position + 1]),
+                };
+            }
+            PathNode::FreshObject => {
+                if last {
+                    return Ok(true);
+                }
+                node = fresh_node(&keys[position + 1]);
+            }
+            PathNode::Known(_) => return Ok(true),
+        }
+    }
+    Ok(true)
+}
+
 fn check(keys: &[String], value: &Value) -> Result<(), Fail> {
     if keys.len() > 1 {
         return Ok(());
@@ -279,8 +359,13 @@ fn container<'a>(parent: &'a mut Value, key: &str, next_key: &str) -> &'a mut Va
         }
         return entry;
     }
-    if let Value::Array(items) = parent {
-        let index = key.parse::<usize>().unwrap_or(0);
+    if parent.is_array() {
+        let Ok(index) = key.parse::<usize>() else {
+            return parent;
+        };
+        let Value::Array(items) = parent else {
+            unreachable!("a value that is an array stays an array")
+        };
         if index < items.len() {
             if !items[index].is_object() && !items[index].is_array() {
                 items[index] = new_container(next_key);
@@ -311,7 +396,7 @@ fn set_child(parent: &mut Value, key: &str, value: Value) {
             map.insert(key.to_owned(), value);
         }
         Value::Array(items) => {
-            if let Some(index) = key.parse::<usize>().ok().filter(|at| *at <= items.len()) {
+            if let Ok(index) = key.parse::<usize>() {
                 while items.len() < index {
                     items.push(Value::Null);
                 }
@@ -331,6 +416,9 @@ fn set_child(parent: &mut Value, key: &str, value: Value) {
 
 pub fn set_path(run: &mut Value, dotted: &str, value: Value) -> Result<(), Fail> {
     let keys = keys_of(dotted)?;
+    if !path_visible(run, &keys, dotted)? {
+        return Ok(());
+    }
     let checked = if keys.len() == 1 && keys[0] == "verdict" {
         modern(&json!({ "verdict": value }))
             .get("verdict")
@@ -350,6 +438,9 @@ pub fn set_path(run: &mut Value, dotted: &str, value: Value) -> Result<(), Fail>
 
 pub fn push_path(run: &mut Value, dotted: &str, value: Value) -> Result<(), Fail> {
     let keys = keys_of(dotted)?;
+    if !path_visible(run, &keys, dotted)? {
+        return Ok(());
+    }
     let mut node = run;
     for pair in keys.windows(2) {
         node = container(node, &pair[0], &pair[1]);
@@ -816,6 +907,106 @@ mod tests {
             .filter_map(|check| check.get("kind").and_then(Value::as_str).map(str::to_owned))
             .collect();
         assert_eq!(kinds, ["screen-sizes", "game-economy"]);
+    }
+
+    #[test]
+    fn an_index_past_the_end_pads_the_list_with_null_as_upstream() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &["run", "set", "tryFirst", "[\"Tap once\", \"Rotate\"]"]
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &["run", "set", "tryFirst.4", "Tap twice"]
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            read_run_file(&project).get("tryFirst"),
+            Some(&json!(["Tap once", "Rotate", null, null, "Tap twice"]))
+        );
+    }
+
+    #[test]
+    fn an_index_above_1000_is_refused_with_a_clear_message() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &["run", "set", "tryFirst", "[\"Tap once\"]"]
+            )
+            .0,
+            0
+        );
+        let (code, _, err) = run_in(&project, &global, &["run", "set", "tryFirst.1001", "x"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("1000"), "{err}");
+        assert_eq!(
+            read_run_file(&project).get("tryFirst"),
+            Some(&json!(["Tap once"]))
+        );
+        let (code, _, err) = run_in(
+            &project,
+            &global,
+            &["run", "set", "review.x.4000000000.y", "boom"],
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("1000"), "{err}");
+        assert!(
+            !read_run_file(&project).get("review").is_some_and(|review| {
+                review
+                    .get("x")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| items.len() > 1)
+            })
+        );
+    }
+
+    #[test]
+    fn a_non_numeric_key_on_a_list_leaves_the_run_unchanged() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        let feature = "{\"name\":\"Prestige\",\"cutHint\":\"delete src/prestige\"}";
+        assert_eq!(
+            run_in(&project, &global, &["run", "push", "features", feature]).0,
+            0
+        );
+        let before = read_run_file(&project);
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &["run", "set", "features.cutHint.x", "y"]
+            )
+            .0,
+            0
+        );
+        assert_eq!(read_run_file(&project), before);
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &["run", "push", "features.cutHint.z", "w"]
+            )
+            .0,
+            0
+        );
+        assert_eq!(read_run_file(&project), before);
     }
 
     #[test]

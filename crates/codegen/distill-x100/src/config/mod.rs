@@ -343,7 +343,7 @@ const SCHEMA: [Rule; 39] = [
     },
     Rule {
         key: "helper.only",
-        types: None,
+        types: Some(&["string", "null"]),
         values: None,
         min: None,
         max: None,
@@ -1062,17 +1062,17 @@ pub fn target_for(effective: &Value, role: &str) -> Value {
 }
 
 /// How many times a fresh judge looks at a normal run.
-pub fn judge_calls(effective: &Value) -> i64 {
+pub fn judge_calls(effective: &Value) -> f64 {
     let passes = effective
         .get("polish")
         .and_then(|polish| polish.get("passes"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
     let rounds = effective
         .get("review")
         .and_then(|review| review.get("rounds"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
     passes + rounds
 }
 
@@ -1300,16 +1300,28 @@ pub(super) fn json_or_undefined(value: Option<&Value>) -> String {
     json_text(value)
 }
 
-pub(super) fn locale_number(value: i64) -> String {
-    let digits = value.unsigned_abs().to_string();
+pub(super) fn locale_number(value: f64) -> String {
+    let text = number_text(&Value::from(value));
+    let (sign, body) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text.as_str()),
+    };
+    let (whole, fraction) = match body.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (body, None),
+    };
     let mut out = String::new();
-    for (index, c) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+    for (index, c) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
     }
-    if value < 0 { format!("-{out}") } else { out }
+    if let Some(fraction) = fraction {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    format!("{sign}{out}")
 }
 
 #[cfg(test)]

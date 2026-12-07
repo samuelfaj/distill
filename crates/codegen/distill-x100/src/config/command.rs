@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{CmdResult, Ctx, Fail, args, words};
+use crate::{CmdResult, Ctx, Fail, args};
 
 use super::{
     GRIND_LIMIT, GRIND_STALL, PRESET_KEYS, PRESETS, ROLES, apply_role, defaults, get_path,
@@ -148,6 +148,22 @@ fn review_notes(
     Ok(Vec::new())
 }
 
+fn setting_number(value: Option<&Value>) -> f64 {
+    value.and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn number_at(value: f64) -> String {
+    super::number_text(&Value::from(value))
+}
+
+fn plural_number(count: f64, word: &str) -> String {
+    format!(
+        "{} {word}{}",
+        number_at(count),
+        if count == 1.0 { "" } else { "s" }
+    )
+}
+
 fn judge_words(review: &Value) -> String {
     let truthy = |value: Option<&Value>| match value {
         Some(Value::Bool(value)) => *value,
@@ -160,16 +176,16 @@ fn judge_words(review: &Value) -> String {
         return "Nobody. Review is off, so the report and the final message say that no judge looked at it."
             .to_owned();
     }
-    let rounds_count = review.get("rounds").and_then(Value::as_i64).unwrap_or(0);
+    let rounds_count = setting_number(review.get("rounds"));
     let rounds = if truthy(review.get("grind")) {
         format!(
             "{}, then more for as long as no judge says it is ready to ship.",
-            words::plural(rounds_count as usize, "round")
+            plural_number(rounds_count, "round")
         )
     } else {
         format!(
             "Up to {} before it ships.",
-            words::plural(rounds_count as usize, "round")
+            plural_number(rounds_count, "round")
         )
     };
     if truthy(review.get("command")) {
@@ -211,7 +227,7 @@ fn plain_summary(loaded: &super::Loaded) -> String {
     let subagents = effective.get("subagents").cloned().unwrap_or(Value::Null);
     let morning = effective.get("morning").cloned().unwrap_or(Value::Null);
     let budget = effective.get("budget").cloned().unwrap_or(Value::Null);
-    let passes = polish.get("passes").and_then(Value::as_i64).unwrap_or(0);
+    let passes = setting_number(polish.get("passes"));
     let preset = preset_of(effective);
     let mut lines = vec![
         format!("Who judges. {}", judge_words(&review)),
@@ -224,16 +240,16 @@ fn plain_summary(loaded: &super::Loaded) -> String {
         ),
         format!(
             "Polish. {} after the build.{}",
-            if passes == 1 {
+            if passes == 1.0 {
                 "1 pass".to_owned()
             } else {
-                format!("{passes} passes")
+                format!("{} passes", number_at(passes))
             },
             if preset == "lite" || preset == "medium" {
                 format!(
                     " {} is on, so about {} judge calls a run. Tokens the thread itself uses are not counted.",
                     if preset == "lite" { "Lite" } else { "Medium" },
-                    judge_calls(effective)
+                    number_at(judge_calls(effective))
                 )
             } else {
                 String::new()
@@ -241,24 +257,18 @@ fn plain_summary(loaded: &super::Loaded) -> String {
         ),
         format!(
             "Helpers. At most {} at once.{}",
-            subagents.get("atOnce").and_then(Value::as_i64).unwrap_or(0),
+            number_at(setting_number(subagents.get("atOnce"))),
             match budget.get("tokens") {
                 None | Some(Value::Null) => String::new(),
                 Some(tokens) => format!(
                     " A run stops starting helpers at {} tokens.",
-                    super::locale_number(tokens.as_i64().unwrap_or(0))
+                    super::locale_number(setting_number(Some(tokens)))
                 ),
             }
         ),
         format!(
             "Report page. The last {} of finished runs.",
-            words::plural(
-                morning
-                    .get("windowHours")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0) as usize,
-                "hour"
-            )
+            plural_number(setting_number(morning.get("windowHours")), "hour")
         ),
         format!(
             "Files. Yours is {}. This project's is {}.",
@@ -466,7 +476,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
                 ctx.say(format!(
                     "Now. {}. About {} judge calls a run.\n\nlite. 1 polish pass, 2 judge rounds, 2 features built ahead. About 3 judge calls a run and not 8. For a small plan.\nmedium. 2 polish passes, 3 judge rounds, 3 features built ahead. About 5 judge calls a run and not 8. For a plan with some room.\nstandard. 3 polish passes, 5 judge rounds, 5 features built ahead. The usual.\n\nPick one with `100x config preset <lite|medium|standard> --global` (or --local).",
                     preset_of(&loaded.effective),
-                    judge_calls(&loaded.effective)
+                    number_at(judge_calls(&loaded.effective))
                 ));
                 return Ok(0);
             };
@@ -502,39 +512,36 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
                 "for this project"
             };
             ctx.say(format!("wrote {}", file.display()));
-            let passes = written
-                .get("polish")
-                .and_then(|polish| polish.get("passes"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let passes_text = format!(
-                "{passes} polish pass{}",
-                if passes == 1 { "" } else { "es" }
+            let passes = setting_number(
+                written
+                    .get("polish")
+                    .and_then(|polish| polish.get("passes")),
             );
-            let rounds = written
-                .get("review")
-                .and_then(|review| review.get("rounds"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let depth = written
-                .get("depth")
-                .and_then(|depth| depth.get("max"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
+            let passes_text = format!(
+                "{} polish pass{}",
+                number_at(passes),
+                if passes == 1.0 { "" } else { "es" }
+            );
+            let rounds = setting_number(
+                written
+                    .get("review")
+                    .and_then(|review| review.get("rounds")),
+            );
+            let depth = setting_number(written.get("depth").and_then(|depth| depth.get("max")));
             if name.as_str() != "standard" {
                 ctx.say(format!(
                     "{} is on {where_}. {passes_text}, {}, {} built ahead. About {} judge calls a run and not {}.",
                     if name == "lite" { "Lite" } else { "Medium" },
-                    words::plural(rounds as usize, "judge round"),
-                    words::plural(depth as usize, "feature"),
-                    judge_calls(&written),
-                    judge_calls(&defaults())
+                    plural_number(rounds, "judge round"),
+                    plural_number(depth, "feature"),
+                    number_at(judge_calls(&written)),
+                    number_at(judge_calls(&defaults()))
                 ));
             } else {
                 ctx.say(format!(
                     "The usual is back {where_}. {passes_text}, {}, {} built ahead.",
-                    words::plural(rounds as usize, "judge round"),
-                    words::plural(depth as usize, "feature")
+                    plural_number(rounds, "judge round"),
+                    plural_number(depth, "feature")
                 ));
             }
             if name.as_str() != "standard" {

@@ -1206,7 +1206,15 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         None => base.join(parsed.value("label").unwrap_or("run")),
     };
     let viewports = match parsed.value("viewports") {
-        Some(list) => parse_viewports(list)?,
+        Some(list) => {
+            let viewports = parse_viewports(list)?;
+            if viewports.is_empty() {
+                return Err(Fail::new(
+                    "No viewports. Pass at least one WIDTHxHEIGHT pair to --viewports, for example 390x844@3.",
+                ));
+            }
+            viewports
+        }
         None => viewports_for(&matrix_name)?,
     };
     let steps = parse_steps(parsed.value("steps"), &ctx.cwd)?;
@@ -1608,6 +1616,20 @@ mod tests {
             crate::cli::tests::run_in(temp.path(), temp.path(), &["shots", "nope.html"]);
         assert_eq!(code, 1);
         assert!(err.contains("no such file"));
+    }
+
+    #[test]
+    fn an_empty_viewport_list_exits_one_with_a_clear_error() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let page = temp.path().join("index.html");
+        fs::write(&page, "<!doctype html>").expect("write");
+        let (code, _, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["shots", page.to_str().expect("path"), "--viewports", ","],
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("No viewports"), "{err}");
     }
 
     /// A page with a button that reveals text and an overflow only at phone widths.

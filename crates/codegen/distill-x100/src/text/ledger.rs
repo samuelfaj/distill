@@ -446,7 +446,11 @@ fn format_coverage(report: &SentenceReport, before: &str, after: &str) -> String
         "The match is by shared words. A sentence reworded beyond recognition shows as a cut plus an addition. Read each one against the original."
             .to_owned(),
     );
-    if report.cut.iter().any(|claim| report.before[claim.index].stock) {
+    if report
+        .cut
+        .iter()
+        .any(|claim| report.before[claim.index].stock)
+    {
         lines.push("[stock] marks a sentence that lint flags as a stock phrase. Cutting it is usually on purpose.".to_owned());
     }
     lines.push(
@@ -542,11 +546,7 @@ pub(crate) fn run_claims(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             .map_err(|error| Fail::new(error.to_string()))?;
         ctx.say(value);
     } else {
-        ctx.say(format_coverage(
-            &report,
-            before_path,
-            after_path.unwrap(),
-        ));
+        ctx.say(format_coverage(&report, before_path, after_path.unwrap()));
     }
     Ok(0)
 }
@@ -585,4 +585,36 @@ pub(crate) fn run_diff(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ));
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claims_json_matches_the_upstream_report() {
+        let before = include_str!("fixtures/padded.demo");
+        let after = include_str!("fixtures/check_plain.md");
+        let findings = findings(before, "padded.demo", "auto");
+        let report = compare_sentences(before, after, Some("padded.demo"), Some(&findings));
+        let json = serde_json::to_string_pretty(&claims_json(&report)).expect("json");
+        assert_eq!(json, include_str!("fixtures/claims_plain.json").trim_end());
+    }
+
+    #[test]
+    fn ledger_lists_every_sentence_with_its_tags() {
+        let sentences = prose_sentences(include_str!("fixtures/padded.demo"), Some("padded.demo"));
+        let entries: Vec<LedgerEntry<'_>> = sentences
+            .iter()
+            .map(|sentence| LedgerEntry {
+                text: &sentence.text,
+                shown: &sentence.shown,
+                line: sentence.line,
+                tags: claim_tags(&sentence.text),
+            })
+            .collect();
+        let text = format_ledger(&entries, Some("padded.demo"));
+        assert!(text.starts_with("# Claim ledger: padded.demo\n\n6 sentences, 3 with a tag."));
+        assert!(text.contains("- [ ] L3 [number, obligation, name] In the event that"));
+    }
 }

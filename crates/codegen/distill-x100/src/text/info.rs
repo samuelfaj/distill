@@ -144,8 +144,7 @@ pub(crate) fn run_rules(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             })
             .collect();
         ctx.say(
-            serde_json::to_string_pretty(&rules)
-                .map_err(|error| Fail::new(error.to_string()))?,
+            serde_json::to_string_pretty(&rules).map_err(|error| Fail::new(error.to_string()))?,
         );
         return Ok(0);
     }
@@ -185,8 +184,7 @@ pub(crate) fn run_profiles(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             .map(|(name, label)| json!({ "name": name, "label": label }))
             .collect();
         ctx.say(
-            serde_json::to_string_pretty(&value)
-                .map_err(|error| Fail::new(error.to_string()))?,
+            serde_json::to_string_pretty(&value).map_err(|error| Fail::new(error.to_string()))?,
         );
         return Ok(0);
     }

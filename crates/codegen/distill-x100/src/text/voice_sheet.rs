@@ -120,7 +120,11 @@ pub(crate) fn voice_sheet(source: &str, file: Option<&str>) -> Sheet {
     let sentences = prose_sentences(source, file);
     let mut lengths: Vec<usize> = sentences
         .iter()
-        .map(|sentence| regex(&WORD, r"[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*").find_iter(&sentence.text).count())
+        .map(|sentence| {
+            regex(&WORD, r"[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*")
+                .find_iter(&sentence.text)
+                .count()
+        })
         .collect();
     lengths.sort_unstable();
     let mut voice = Voice::default();
@@ -196,9 +200,9 @@ pub(crate) fn voice_sheet(source: &str, file: Option<&str>) -> Sheet {
 fn mid_sentence_name(text: &str, start: usize) -> bool {
     let mut before = text[..start].chars().rev();
     before.next() == Some(' ')
-        && before
-            .next()
-            .is_some_and(|c| c.is_lowercase() || c.is_numeric() || matches!(c, ',' | ';' | ':' | ')'))
+        && before.next().is_some_and(|c| {
+            c.is_lowercase() || c.is_numeric() || matches!(c, ',' | ';' | ':' | ')')
+        })
 }
 
 static WORD: OnceLock<Regex> = OnceLock::new();
@@ -267,7 +271,11 @@ pub(crate) fn format_voice_sheet(
         }
     );
     if sheet.sentences == 0 || after.is_some_and(|after| after.sentences == 0) {
-        let empty = if sheet.sentences == 0 { file } else { after_file };
+        let empty = if sheet.sentences == 0 {
+            file
+        } else {
+            after_file
+        };
         return format!(
             "{title}\n\nNo prose sentences found{}.",
             empty.map_or(String::new(), |empty| format!(" in {empty}"))
@@ -304,10 +312,7 @@ pub(crate) fn format_voice_sheet(
         ),
         ("Rhythm", rhythm),
         ("Register", both(&|x| x.register.clone())),
-        (
-            "Contractions",
-            both(&|x| js_number(x.contractions as f64)),
-        ),
+        ("Contractions", both(&|x| js_number(x.contractions as f64))),
         ("Person", both(&|x| person(x))),
         ("Questions", both(&|x| js_number(x.questions as f64))),
         (
@@ -358,8 +363,8 @@ pub(crate) fn run_voice(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Some(after) => serde_json::json!({ "before": sheet, "after": after }),
             None => serde_json::to_value(&sheet).map_err(|error| Fail::new(error.to_string()))?,
         };
-        let value = serde_json::to_string_pretty(&value)
-            .map_err(|error| Fail::new(error.to_string()))?;
+        let value =
+            serde_json::to_string_pretty(&value).map_err(|error| Fail::new(error.to_string()))?;
         ctx.say(value);
     } else {
         ctx.say(format_voice_sheet(
@@ -370,4 +375,34 @@ pub(crate) fn run_voice(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ));
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_sheet_counts_the_demo_text() {
+        let sheet = voice_sheet(include_str!("fixtures/padded.demo"), Some("padded.demo"));
+        assert_eq!(sheet.sentences, 6);
+        assert_eq!(sheet.words, 85);
+        let length = sheet.length.as_ref().expect("length");
+        assert_eq!(length.mean.0, 14.2);
+        assert_eq!((length.median, length.p90, length.max), (11, 27, 27));
+        assert_eq!(sheet.contractions, 1);
+        assert_eq!(sheet.first_person_sentences, 2);
+        assert_eq!(sheet.you_sentences, 1);
+        assert_eq!(sheet.questions, 0);
+        assert_eq!(sheet.register, "friendly: contractions are common");
+    }
+
+    #[test]
+    fn an_empty_text_has_no_length() {
+        let sheet = voice_sheet("", Some("empty.md"));
+        assert_eq!(sheet.sentences, 0);
+        assert!(sheet.length.is_none());
+        assert_eq!(sheet.register, "unknown");
+        let text = format_voice_sheet(&sheet, Some("empty.md"), None, None);
+        assert!(text.ends_with("No prose sentences found in empty.md."));
+    }
 }

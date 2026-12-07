@@ -1,0 +1,31 @@
+{
+  "counts": {
+    "kept": 2,
+    "reworded": 1,
+    "split": 1,
+    "merged": 0,
+    "replaced": 0,
+    "cut": 2,
+    "added": 0
+  },
+  "cut": [
+    {
+      "text": "It's worth noting that our platform seamlessly leverages a robust rate limiting mechanism to ensure a smooth experience for all users.",
+      "shown": "It's worth noting that our platform seamlessly leverages a robust rate limiting mechanism to ensure a smooth experience for all users.",
+      "line": 3,
+      "stock": true,
+      "tags": [],
+      "nearby": []
+    },
+    {
+      "text": "This is a testament to our unwavering commitment to reliability.",
+      "shown": "This is a testament to our unwavering commitment to reliability.",
+      "line": 3,
+      "stock": true,
+      "tags": [],
+      "nearby": []
+    }
+  ],
+  "replaced": [],
+  "added": []
+}

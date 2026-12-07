@@ -48,7 +48,10 @@ fn regex(cell: &'static OnceLock<Regex>, source: &str) -> &'static Regex {
 }
 
 fn indent_width(text: &str) -> usize {
-    text.chars().take_while(|c| *c == ' ' || *c == '\t').map(|c| if c == '\t' { 4 } else { 1 }).sum()
+    text.chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
 }
 
 fn unquote(line: &str) -> (bool, &str) {
@@ -230,7 +233,10 @@ fn plan_chunks(source: &str, chunk_words: f64, min_words: f64) -> Vec<ChunkText>
     };
     for section in split_sections(&lines) {
         let section_words = count_words(&section.lines.join("\n"));
-        if open.as_ref().is_some_and(|piece| piece.words as f64 >= min_words) {
+        if open
+            .as_ref()
+            .is_some_and(|piece| piece.words as f64 >= min_words)
+        {
             close(&mut open, &mut chunks);
         }
         if let Some(piece) = &mut open
@@ -414,7 +420,11 @@ fn table(rows: &[Vec<String>]) -> Vec<String> {
 }
 
 fn format_plan(plan: &Plan, file: Option<&str>) -> String {
-    let inferred = if plan.profile_inferred { " (inferred)" } else { "" };
+    let inferred = if plan.profile_inferred {
+        " (inferred)"
+    } else {
+        ""
+    };
     let head = format!(
         "{}  [{}{} · {}]  {}, {}",
         file.unwrap_or("(stdin)"),
@@ -507,12 +517,7 @@ pub(crate) fn run_plan(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         "auto",
         "profile",
     )?;
-    let level = pick(
-        parsed.value("level"),
-        LEVEL_NAMES,
-        "standard",
-        "level",
-    )?;
+    let level = pick(parsed.value("level"), LEVEL_NAMES, "standard", "level")?;
     let chunk_words = number_option(parsed.value("chunk"), "chunk", Some(1200.0), 50.0)?.unwrap();
     let min_words = number_option(parsed.value("min"), "min", Some(250.0), 1.0)?.unwrap();
     let file = &parsed.positionals[0];
@@ -528,11 +533,51 @@ pub(crate) fn run_plan(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         },
     );
     if parsed.flag("json") {
-        let text = serde_json::to_string_pretty(&plan)
-            .map_err(|error| Fail::new(error.to_string()))?;
+        let text =
+            serde_json::to_string_pretty(&plan).map_err(|error| Fail::new(error.to_string()))?;
         ctx.say(text);
     } else {
         ctx.say(format_plan(&plan, Some(file)));
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_scores_one_chunk_for_the_demo_text() {
+        let plan = plan_document(
+            include_str!("fixtures/padded.demo"),
+            &Options {
+                profile: None,
+                level: "standard".to_owned(),
+                file: Some("padded.demo".to_owned()),
+                chunk_words: 1200.0,
+                min_words: 250.0,
+            },
+        );
+        assert_eq!(plan.profile, "docs");
+        assert!(plan.profile_inferred);
+        assert_eq!(plan.words.0, 87.0);
+        assert_eq!(plan.chunks.len(), 1);
+        let chunk = &plan.chunks[0];
+        assert_eq!((chunk.start_line, chunk.end_line), (1, 4));
+        assert_eq!(chunk.words, 87);
+        assert_eq!(chunk.heading, "Rate limits");
+    }
+
+    #[test]
+    fn blank_lines_inside_a_fence_do_not_split_a_paragraph() {
+        let lines: Vec<String> = "```\nfirst\n\nsecond\n````\n"
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let fenced = fence_lines(&lines);
+        assert_eq!(fenced, vec![true, true, true, true, true]);
+        let groups = paragraphs(&lines);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].lines.len(), 5);
+    }
 }

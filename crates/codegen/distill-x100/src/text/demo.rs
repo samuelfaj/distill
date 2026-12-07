@@ -155,8 +155,8 @@ pub(crate) fn run_demo(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
                 errors: bad.errors.iter().map(|error| error.code.clone()).collect(),
             },
         };
-        let text = serde_json::to_string_pretty(&value)
-            .map_err(|error| Fail::new(error.to_string()))?;
+        let text =
+            serde_json::to_string_pretty(&value).map_err(|error| Fail::new(error.to_string()))?;
         ctx.say(text);
         return Ok(if worked { 0 } else { 1 });
     }
@@ -224,4 +224,50 @@ pub(crate) fn run_demo(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     );
     ctx.say(lines.join("\n"));
     Ok(if worked { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_output_matches_the_upstream_run() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let folder = global.join("text-demo");
+        std::fs::create_dir_all(&folder).expect("demo folder");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        {
+            let mut ctx = Ctx {
+                cwd: folder.clone(),
+                global,
+                out: &mut out,
+                err: &mut err,
+            };
+            assert_eq!(run_demo(&mut ctx, &[]).expect("demo runs"), 0);
+        }
+        let printed = String::from_utf8(out).expect("utf8");
+        assert_eq!(printed, include_str!("fixtures/demo.txt"));
+        assert!(err.is_empty());
+    }
+
+    #[test]
+    fn demo_json_reports_the_sabotaged_codes() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: temp.path().to_path_buf(),
+            global: temp.path().join("global"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let argv = ["--json".to_owned()];
+        assert_eq!(run_demo(&mut ctx, &argv).expect("demo runs"), 0);
+        let value: serde_json::Value = serde_json::from_slice(&out).expect("json");
+        assert_eq!(value["worked"], true);
+        assert_eq!(value["sabotaged"]["errors"][0], "number-missing");
+        assert_eq!(value["sabotaged"]["errors"][1], "number-added");
+    }
 }

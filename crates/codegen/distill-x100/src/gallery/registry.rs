@@ -64,8 +64,14 @@ fn append(global: &Path, row: &Value) -> Result<(), crate::Fail> {
         false
     };
     let line = serde_json::to_string(row).map_err(|error| crate::Fail::new(error.to_string()))?;
-    writeln!(handle, "{}{line}", if open { "\n" } else { "" })?;
+    write_row(&mut handle, if open { "\n" } else { "" }, &line)?;
     Ok(())
+}
+
+/// A row and its newline go out in one write, as upstream's one `writeSync` does,
+/// so another process appending its row cannot land between them.
+fn write_row(handle: &mut impl Write, prefix: &str, line: &str) -> std::io::Result<()> {
+    handle.write_all(format!("{prefix}{line}\n").as_bytes())
 }
 
 /// Every current row, keeping the last row per id; a row with `removed` set drops that id.
@@ -162,10 +168,11 @@ pub fn row_problem(row: &Value) -> Option<String> {
     }
     let verdict = row.get("verdict").and_then(Value::as_str);
     if !verdict.is_some_and(|word| VERDICTS.contains(&word)) {
-        return Some(format!(
-            "verdict is {}, not ship, fine or dud",
-            serde_json::to_string(row.get("verdict").unwrap_or(&Value::Null)).unwrap_or_default()
-        ));
+        let shown = match row.get("verdict") {
+            Some(value) => serde_json::to_string(value).unwrap_or_default(),
+            None => "undefined".to_owned(),
+        };
+        return Some(format!("verdict is {shown}, not ship, fine or dud"));
     }
     if is_nan(
         row.get("finishedAt")
@@ -332,6 +339,21 @@ pub fn parse_window(text: &str) -> Option<f64> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::io::Write;
+
+    #[derive(Default)]
+    struct Chunks(Vec<Vec<u8>>);
+
+    impl Write for Chunks {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     fn temp_global() -> tempfile::TempDir {
         tempfile::tempdir().expect("tempdir")
@@ -413,6 +435,27 @@ mod tests {
             .collect();
         ids.sort();
         assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_row_and_its_newline_go_out_in_one_write() {
+        let mut chunks = Chunks::default();
+        write_row(&mut chunks, "", "{\"id\":\"a\"}").expect("write");
+        assert_eq!(chunks.0, [b"{\"id\":\"a\"}\n".to_vec()]);
+    }
+
+    #[test]
+    fn a_row_without_a_verdict_is_named_undefined_like_upstream() {
+        let mut row = complete("a", json!({}));
+        row.as_object_mut().expect("row").remove("verdict");
+        assert_eq!(
+            row_problem(&row),
+            Some("verdict is undefined, not ship, fine or dud".to_owned())
+        );
+        assert_eq!(
+            row_problem(&complete("b", json!({ "verdict": null }))),
+            Some("verdict is null, not ship, fine or dud".to_owned())
+        );
     }
 
     #[test]

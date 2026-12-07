@@ -81,14 +81,20 @@ pub fn info_file(global: &Path) -> PathBuf {
 }
 
 /// A pid in server.json can outlive the server and be handed to some other program.
-/// Signal it only when its command line says it is this gallery server.
-fn is_gallery_server(pid: u32) -> bool {
+/// Signal it only when its command line says it is this gallery server. The
+/// standalone binary runs as `x100.exe`, so it counts too.
+fn is_gallery_command(command: &str) -> bool {
     static SERVER_COMMAND: OnceLock<Regex> = OnceLock::new();
-    let re = SERVER_COMMAND.get_or_init(|| {
-        Regex::new(r#"(?:^|[\s/\\])(?:100x(?:\.mjs)?|x100)"?\s+morning\s.*--serve"#)
-            .expect("valid server command")
-    });
-    process_command(pid).is_some_and(|command| re.is_match(&command))
+    SERVER_COMMAND
+        .get_or_init(|| {
+            Regex::new(r#"(?:^|[\s/\\])(?:100x(?:\.mjs)?|x100(?:\.exe)?)"?\s+morning\s.*--serve"#)
+                .expect("valid server command")
+        })
+        .is_match(command)
+}
+
+fn is_gallery_server(pid: u32) -> bool {
+    process_command(pid).is_some_and(|command| is_gallery_command(&command))
 }
 
 /// The running server's record, or `None` when nothing is answering.
@@ -247,6 +253,25 @@ pub struct Controller {
     children: Mutex<HashMap<String, Held>>,
 }
 
+/// The run this page started on `port`, if any, while dropping the ones whose process
+/// has exited: upstream deletes a child when it exits, and a stale pid must not be
+/// signalled later.
+fn holder_for_port(children: &mut HashMap<String, Held>, id: &str, port: u16) -> Option<String> {
+    let mut holder = None;
+    let mut exited = Vec::new();
+    for (other, held) in children.iter_mut() {
+        if !held.running() {
+            exited.push(other.clone());
+        } else if holder.is_none() && other.as_str() != id && held.port == Some(port) {
+            holder = Some(other.clone());
+        }
+    }
+    for other in exited {
+        children.remove(&other);
+    }
+    holder
+}
+
 fn fail_result(status: i64, error: &str) -> Value {
     let mut out = Map::new();
     out.insert("ok".to_owned(), Value::Bool(false));
@@ -336,14 +361,7 @@ impl Controller {
         {
             let holder = {
                 let mut children = self.children.lock().expect("children");
-                let mut holder = None;
-                for (other, held) in children.iter_mut() {
-                    if other.as_str() != id && held.port == Some(existing_port) && held.running() {
-                        holder = Some(other.clone());
-                        break;
-                    }
-                }
-                holder
+                holder_for_port(&mut children, id, existing_port)
             };
             let holder_title = holder.and_then(|holder| {
                 entries
@@ -484,6 +502,9 @@ impl Controller {
         let Some(mut held) = held else {
             return false;
         };
+        if !held.running() {
+            return false;
+        }
         let pid = held.child.id();
         if !kill_tree(pid) {
             let _ = held.child.kill();
@@ -721,12 +742,16 @@ fn origin_ok(origin: &str) -> bool {
 fn query_all(target: &str) -> bool {
     target
         .split_once('?')
-        .map(|(_, query)| {
-            query
-                .split('&')
-                .any(|pair| pair == "all=1" || pair == "all=true")
-        })
+        .map(|(_, query)| query.split('&').any(|pair| pair == "all=1"))
         .unwrap_or(false)
+}
+
+/// Upstream refreshes reports on its one thread; this server answers requests on
+/// many, so the refresh runs alone and two of them never write the same files.
+fn with_refresh_lock<T>(work: impl FnOnce() -> T) -> T {
+    static REFRESH: Mutex<()> = Mutex::new(());
+    let _held = REFRESH.lock().expect("refresh reports");
+    work()
 }
 
 fn handle(
@@ -792,7 +817,7 @@ fn handle(
     if request.method == "GET" && route.is_empty() {
         let everything = all || hours.is_none() || query_all(&request.target);
         let entries = select(global, hours, everything, Utc::now().timestamp_millis());
-        super::refresh_reports(&entries, refresh);
+        with_refresh_lock(|| super::refresh_reports(&entries, refresh));
         let nothing_older = everything
             || (entries.is_empty()
                 && select(global, None, true, Utc::now().timestamp_millis()).is_empty());
@@ -1319,6 +1344,109 @@ mod tests {
         );
         assert!(controller.stop("run1"));
         assert!(!process_alive(pid));
+    }
+
+    #[test]
+    fn stop_refuses_a_prototype_that_already_exited_and_forgets_it() {
+        let controller = Controller::new();
+        let mut child = spawn_shell("exit 0", ShellOptions::default()).expect("spawn");
+        let _ = child.wait();
+        controller.children.lock().expect("children").insert(
+            "run1".to_owned(),
+            Held {
+                child,
+                url: String::new(),
+                port: None,
+            },
+        );
+        assert!(!controller.stop("run1"));
+        assert!(controller.children.lock().expect("children").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_port_check_forgets_a_prototype_whose_process_has_exited() {
+        let controller = Controller::new();
+        let mut done = spawn_shell("exit 0", ShellOptions::default()).expect("spawn");
+        let _ = done.wait();
+        let live = spawn_shell(
+            "sleep 60",
+            ShellOptions {
+                detached: true,
+                ..Default::default()
+            },
+        )
+        .expect("spawn");
+        let live_pid = live.id();
+        {
+            let mut children = controller.children.lock().expect("children");
+            children.insert(
+                "old".to_owned(),
+                Held {
+                    child: done,
+                    url: String::new(),
+                    port: Some(3000),
+                },
+            );
+            children.insert(
+                "live".to_owned(),
+                Held {
+                    child: live,
+                    url: String::new(),
+                    port: Some(3000),
+                },
+            );
+            assert_eq!(
+                holder_for_port(&mut children, "new", 3000),
+                Some("live".to_owned())
+            );
+            assert!(!children.contains_key("old"));
+            assert!(children.contains_key("live"));
+        }
+        assert!(controller.stop("live"));
+        assert!(!process_alive(live_pid));
+    }
+
+    #[test]
+    fn only_all_1_opens_every_run() {
+        assert!(query_all("/t/x/?all=1"));
+        assert!(query_all("/t/x/?since=2d&all=1"));
+        assert!(!query_all("/t/x/?all=true"));
+        assert!(!query_all("/t/x/"));
+    }
+
+    #[test]
+    fn two_requests_do_not_refresh_reports_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        static PEAK: AtomicUsize = AtomicUsize::new(0);
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                thread::spawn(|| {
+                    with_refresh_lock(|| {
+                        let now = ACTIVE.fetch_add(1, Ordering::SeqCst) + 1;
+                        PEAK.fetch_max(now, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(100));
+                        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+                    });
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("refresh thread");
+        }
+        assert_eq!(PEAK.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_standalone_exe_is_recognised_as_the_gallery_server() {
+        assert!(is_gallery_command(
+            r#""C:\Program Files\x100\x100.exe" morning --serve --detach"#
+        ));
+        assert!(is_gallery_command("node /home/u/100x.mjs morning --serve"));
+        assert!(is_gallery_command("/usr/local/bin/100x morning --serve"));
+        assert!(!is_gallery_command("x100 morning --stop"));
+        assert!(!is_gallery_command("vim notes.txt"));
     }
 
     #[test]

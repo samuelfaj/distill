@@ -16,6 +16,13 @@ use crate::{git, project, solo, words};
 
 const MARK: [(&str, &str); 3] = [("open", "[ ]"), ("done", "[x]"), ("dropped", "[~]")];
 
+/// Upstream reads these files as text, so a byte that is not UTF-8 becomes U+FFFD and never hides the rest.
+fn read_text(file: &Path) -> String {
+    fs::read(file)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
+}
+
 const OWN_TERMS: [(&str, &str); 3] = [
     (
         "The builder's own rules. Check that the product keeps them",
@@ -180,7 +187,7 @@ fn earlier_rounds(root: &Path) -> Vec<String> {
     for entry in &entries {
         let slot = entry.get("slot").and_then(Value::as_i64).unwrap_or(0);
         let dir = rounds::round_dir(root, slot);
-        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+        let read = |name: &str| read_text(&dir.join(name));
         let findings = parse_findings(&read("findings.md")).findings;
         let triage = parse_triage(&read("triage.md"));
         lines.push(format!(
@@ -245,7 +252,7 @@ pub fn build_brief(
     now: DateTime<Utc>,
 ) -> String {
     let project_file = project::state_file(root, &["project.md"]);
-    let text = fs::read_to_string(&project_file).unwrap_or_default();
+    let text = read_text(&project_file);
     let run = project::read_run(root)
         .ok()
         .filter(Value::is_object)
@@ -664,7 +671,8 @@ pub fn build_brief(
     }
 
     let profile = global.join("profile.md");
-    if let Ok(text) = fs::read_to_string(&profile) {
+    if profile.exists() {
+        let text = read_text(&profile);
         lines.push("## What the owner cares about".to_owned());
         lines.push(String::new());
         lines.push(demote(&clip(text.trim(), 8000), 2));
@@ -681,6 +689,7 @@ pub fn build_brief(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_title_is_clipped_to_one_line() {
@@ -692,5 +701,27 @@ mod tests {
     fn headings_are_demoted_without_passing_six() {
         assert_eq!(demote("# A\n## B", 2), "### A\n#### B");
         assert_eq!(demote("##### A", 2), "###### A");
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_does_not_hide_the_project_name() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        let global = temp.path().join("global");
+        fs::create_dir_all(root.join(".100x")).expect("state");
+        fs::write(root.join(".100x/project.md"), b"# My App\n\xff\n").expect("project");
+        let config = json!({"review": {"enabled": true, "timeoutMinutes": 90, "rounds": 1}});
+        let brief = build_brief(
+            &root,
+            &global,
+            &config,
+            Some(BriefRound {
+                slot: 1,
+                total: 1,
+                lens: "ship",
+            }),
+            Utc::now(),
+        );
+        assert!(brief.contains("Product name. My App"), "{brief}");
     }
 }

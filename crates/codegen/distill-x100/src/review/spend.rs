@@ -13,9 +13,10 @@ use serde_json::Value;
 use crate::{Fail, config, project, words};
 
 fn rows(root: &Path) -> Vec<Value> {
-    let Ok(text) = fs::read_to_string(project::state_file(root, &["helpers.jsonl"])) else {
+    let Ok(bytes) = fs::read(project::state_file(root, &["helpers.jsonl"])) else {
         return Vec::new();
     };
+    let text = String::from_utf8_lossy(&bytes);
     text.split('\n')
         .filter_map(|line| {
             let line = line.trim();
@@ -207,6 +208,20 @@ mod tests {
             .join("\n");
         fs::write(temp.path().join(".100x/helpers.jsonl"), format!("{text}\n")).expect("ledger");
         temp
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_does_not_hide_the_rows_before_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(temp.path().join(".100x")).expect("state");
+        fs::write(
+            temp.path().join(".100x/helpers.jsonl"),
+            b"{\"at\":\"2026-11-21T10:00:00Z\",\"model\":\"alpha\",\"tokens\":10,\"seconds\":60}\n\xff\n",
+        )
+        .expect("ledger");
+        let total = spent_ledger(temp.path());
+        assert_eq!(total.runs, 1);
+        assert_eq!(total.tokens, 10.0);
     }
 
     #[test]

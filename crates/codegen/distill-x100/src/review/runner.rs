@@ -182,7 +182,8 @@ fn alive(record: &Value) -> bool {
 }
 
 fn read_record(root: &Path) -> Option<Value> {
-    let text = fs::read_to_string(file(root, "run.json")).ok()?;
+    let bytes = fs::read(file(root, "run.json")).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     serde_json::from_str::<Value>(&text)
         .ok()
         .filter(Value::is_object)
@@ -227,7 +228,8 @@ pub fn review_status(root: &Path, now: DateTime<Utc>) -> Value {
         return Value::Object(out);
     }
     let exit = file(root, "run.exit");
-    if let Ok(code) = fs::read_to_string(&exit) {
+    if let Ok(bytes) = fs::read(&exit) {
+        let code = String::from_utf8_lossy(&bytes);
         out.insert("state".to_owned(), json!("exited"));
         out.insert(
             "code".to_owned(),
@@ -390,6 +392,21 @@ mod tests {
             stop_review(temp.path(), Utc::now()).expect("stop"),
             json!({"state": "none"})
         );
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_does_not_hide_the_pid_record() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(review::rounds::review_dir(temp.path())).expect("review");
+        fs::write(
+            file(temp.path(), "run.json"),
+            b"{\"pid\": 999999, \"startedAt\": \"2026-11-21T10:00:00Z\", \"model\": \"m\xff\"}\n",
+        )
+        .expect("record");
+        fs::write(file(temp.path(), "run.exit"), "3\n").expect("exit");
+        let status = review_status(temp.path(), Utc::now());
+        assert_eq!(status["state"], json!("exited"));
+        assert_eq!(status["code"], json!(3));
     }
 
     #[test]

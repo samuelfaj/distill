@@ -215,7 +215,12 @@ fn url_port(url: &str) -> Option<u16> {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let (_, port) = split_authority(authority);
     let fallback = if url.starts_with("https:") { 443 } else { 80 };
-    Some(port.and_then(|port| port.parse().ok()).unwrap_or(fallback))
+    // `Number('0') || 80` upstream: a zero port means the scheme default.
+    Some(
+        port.and_then(|port| port.parse::<u16>().ok())
+            .filter(|port| *port != 0)
+            .unwrap_or(fallback),
+    )
 }
 
 fn set_url_port(url: &str, port: u16) -> String {
@@ -249,27 +254,60 @@ impl Held {
     }
 }
 
+/// A reserved id holds its place while its command starts, so two requests for the
+/// same run cannot both spawn a child. A `Starting` slot keeps the url the second
+/// request answers with.
+enum Slot {
+    Starting { url: String, port: Option<u16> },
+    Held(Held),
+}
+
 pub struct Controller {
-    children: Mutex<HashMap<String, Held>>,
+    children: Mutex<HashMap<String, Slot>>,
 }
 
 /// The run this page started on `port`, if any, while dropping the ones whose process
 /// has exited: upstream deletes a child when it exits, and a stale pid must not be
 /// signalled later.
-fn holder_for_port(children: &mut HashMap<String, Held>, id: &str, port: u16) -> Option<String> {
+fn holder_for_port(children: &mut HashMap<String, Slot>, id: &str, port: u16) -> Option<String> {
     let mut holder = None;
     let mut exited = Vec::new();
-    for (other, held) in children.iter_mut() {
-        if !held.running() {
-            exited.push(other.clone());
-        } else if holder.is_none() && other.as_str() != id && held.port == Some(port) {
-            holder = Some(other.clone());
+    for (other, slot) in children.iter_mut() {
+        match slot {
+            Slot::Starting {
+                port: starting_port,
+                ..
+            } => {
+                if holder.is_none() && other.as_str() != id && *starting_port == Some(port) {
+                    holder = Some(other.clone());
+                }
+            }
+            Slot::Held(held) => {
+                if !held.running() {
+                    exited.push(other.clone());
+                } else if holder.is_none() && other.as_str() != id && held.port == Some(port) {
+                    holder = Some(other.clone());
+                }
+            }
         }
     }
     for other in exited {
         children.remove(&other);
     }
     holder
+}
+
+/// Ends and reaps a child a new start is replacing, so it is not left running.
+fn end_replaced(slot: Option<Slot>) {
+    if let Some(Slot::Held(mut old)) = slot
+        && old.running()
+    {
+        let pid = old.child.id();
+        if !kill_tree(pid) {
+            let _ = old.child.kill();
+        }
+        reap(&mut old.child);
+    }
 }
 
 fn fail_result(status: i64, error: &str) -> Value {
@@ -316,12 +354,22 @@ impl Controller {
         }
         {
             let mut children = self.children.lock().expect("children");
-            if let Some(existing) = children.get_mut(id)
-                && existing.running()
-            {
-                return json!({ "ok": true, "url": existing.url });
+            let mut stale = false;
+            match children.get_mut(id) {
+                Some(Slot::Starting { url, .. }) => {
+                    return json!({ "ok": true, "url": url.clone() });
+                }
+                Some(Slot::Held(existing)) => {
+                    if existing.running() {
+                        return json!({ "ok": true, "url": existing.url.clone() });
+                    }
+                    stale = true;
+                }
+                None => {}
             }
-            children.remove(id);
+            if stale {
+                children.remove(id);
+            }
         }
         let url_text = entry
             .get("url")
@@ -350,7 +398,7 @@ impl Controller {
             port = Some(free);
             command = format!(
                 "{run_cmd} {}",
-                port_flag.replace("{port}", &free.to_string())
+                port_flag.replacen("{port}", &free.to_string(), 1)
             );
             url = Some(match url_text {
                 Some(original) => set_url_port(original, free),
@@ -418,6 +466,22 @@ impl Controller {
         if let Some(port) = port {
             env.push(("PORT".to_owned(), port.to_string()));
         }
+        let url_text = url.clone().unwrap_or_default();
+        {
+            let mut children = self.children.lock().expect("children");
+            match children.get_mut(id) {
+                Some(Slot::Starting { url, .. }) => {
+                    return json!({ "ok": true, "url": url.clone() });
+                }
+                Some(Slot::Held(existing)) => {
+                    if existing.running() {
+                        return json!({ "ok": true, "url": existing.url.clone() });
+                    }
+                }
+                None => {}
+            }
+            children.insert(id.to_owned(), Slot::Starting { url: url_text, port });
+        }
         let spawned = spawn_shell(
             &command,
             ShellOptions {
@@ -432,38 +496,49 @@ impl Controller {
         );
         let child = match spawned {
             Ok(child) => child,
-            Err(error) => return fail_result(500, &error.message),
+            Err(error) => {
+                self.children.lock().expect("children").remove(id);
+                return fail_result(500, &error.message);
+            }
         };
-        {
-            let mut children = self.children.lock().expect("children");
-            children.insert(
-                id.to_owned(),
-                Held {
-                    child,
-                    url: url.clone().unwrap_or_default(),
-                    port,
-                },
-            );
-        }
+        let spawned_pid = child.id();
+        let replaced = self.children.lock().expect("children").insert(
+            id.to_owned(),
+            Slot::Held(Held {
+                child,
+                url: url.clone().unwrap_or_default(),
+                port,
+            }),
+        );
+        end_replaced(replaced);
         let deadline = std::time::Instant::now() + Duration::from_secs(45);
         while std::time::Instant::now() < deadline {
             let exited = {
                 let mut children = self.children.lock().expect("children");
                 match children.get_mut(id) {
-                    Some(held) => match held.child.try_wait() {
-                        Ok(Some(status)) => Some(status.code()),
-                        _ => None,
-                    },
-                    None => Some(None),
+                    Some(Slot::Held(held)) if held.child.id() == spawned_pid => {
+                        match held.child.try_wait() {
+                            // A child killed by a signal has no code; upstream keeps
+                            // waiting for it, because `exitCode` stays null.
+                            Ok(Some(status)) => status.code(),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
                 }
             };
             if let Some(code) = exited {
-                self.children.lock().expect("children").remove(id);
+                {
+                    let mut children = self.children.lock().expect("children");
+                    if matches!(children.get(id), Some(Slot::Held(held)) if held.child.id() == spawned_pid)
+                    {
+                        children.remove(id);
+                    }
+                }
                 let mut result = fail_result(
                     500,
                     &format!(
-                        "the run command exited with code {}. See {}",
-                        code.unwrap_or(0),
+                        "the run command exited with code {code}. See {}",
                         log_file.display()
                     ),
                 );
@@ -499,7 +574,7 @@ impl Controller {
 
     pub fn stop(&self, id: &str) -> bool {
         let held = self.children.lock().expect("children").remove(id);
-        let Some(mut held) = held else {
+        let Some(Slot::Held(mut held)) = held else {
             return false;
         };
         if !held.running() {
@@ -532,16 +607,20 @@ impl Controller {
         let mut out = Map::new();
         for id in ids {
             let exited = match children.get_mut(&id) {
-                Some(held) => !held.running(),
+                Some(Slot::Held(held)) => !held.running(),
+                Some(Slot::Starting { .. }) => false,
                 None => true,
             };
             if exited {
                 children.remove(&id);
                 continue;
             }
-            if let Some(held) = children.get(&id) {
-                out.insert(id, json!({ "running": true, "url": held.url }));
-            }
+            let url = match children.get(&id) {
+                Some(Slot::Held(held)) => held.url.clone(),
+                Some(Slot::Starting { url, .. }) => url.clone(),
+                None => continue,
+            };
+            out.insert(id, json!({ "running": true, "url": url }));
         }
         Value::Object(out)
     }
@@ -626,6 +705,7 @@ enum ReadError {
     Closed,
     TimedOut,
     TooLarge,
+    NotUtf8,
 }
 
 struct Request {
@@ -642,28 +722,46 @@ fn read_head_line(
     deadline: Instant,
     line: &mut String,
 ) -> Result<(), ReadError> {
-    let left = deadline
-        .checked_duration_since(Instant::now())
-        .filter(|left| !left.is_zero())
-        .ok_or(ReadError::TimedOut)?;
-    stream
-        .set_read_timeout(Some(left))
-        .map_err(|_| ReadError::TimedOut)?;
+    // The read timeout is per read syscall, so recompute the time left before
+    // every fill: a client that drips a byte at a time still meets the deadline.
+    let mut bytes = Vec::new();
+    loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(ReadError::TimedOut)?;
+        stream
+            .set_read_timeout(Some(left))
+            .map_err(|_| ReadError::TimedOut)?;
+        let buf = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(error) => {
+                return Err(match error.kind() {
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                        ReadError::TimedOut
+                    }
+                    _ => ReadError::Closed,
+                });
+            }
+        };
+        if buf.is_empty() {
+            return Err(if reader.get_ref().limit() == 0 || !bytes.is_empty() {
+                ReadError::TooLarge
+            } else {
+                ReadError::Closed
+            });
+        }
+        let newline = buf.iter().position(|byte| *byte == b'\n');
+        let take = newline.map_or(buf.len(), |at| at + 1);
+        bytes.extend_from_slice(&buf[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            break;
+        }
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| ReadError::NotUtf8)?;
     line.clear();
-    let read = reader.read_line(line).map_err(|error| match error.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ReadError::TimedOut,
-        _ => ReadError::Closed,
-    })?;
-    if read == 0 {
-        return Err(if reader.get_ref().limit() == 0 {
-            ReadError::TooLarge
-        } else {
-            ReadError::Closed
-        });
-    }
-    if !line.ends_with('\n') {
-        return Err(ReadError::TooLarge);
-    }
+    line.push_str(text);
     Ok(())
 }
 
@@ -778,6 +876,14 @@ fn handle(
                 &mut stream,
                 408,
                 b"request timeout",
+                "text/plain; charset=utf-8",
+            );
+        }
+        Err(ReadError::NotUtf8) => {
+            return send(
+                &mut stream,
+                400,
+                b"request head is not valid UTF-8",
                 "text/plain; charset=utf-8",
             );
         }
@@ -1355,11 +1461,11 @@ mod tests {
         let pid = child.id();
         controller.children.lock().expect("children").insert(
             "run1".to_owned(),
-            Held {
+            Slot::Held(Held {
                 child,
                 url: String::new(),
                 port: None,
-            },
+            }),
         );
         assert!(controller.stop("run1"));
         assert!(!process_alive(pid));
@@ -1372,11 +1478,11 @@ mod tests {
         let _ = child.wait();
         controller.children.lock().expect("children").insert(
             "run1".to_owned(),
-            Held {
+            Slot::Held(Held {
                 child,
                 url: String::new(),
                 port: None,
-            },
+            }),
         );
         assert!(!controller.stop("run1"));
         assert!(controller.children.lock().expect("children").is_empty());
@@ -1401,19 +1507,19 @@ mod tests {
             let mut children = controller.children.lock().expect("children");
             children.insert(
                 "old".to_owned(),
-                Held {
+                Slot::Held(Held {
                     child: done,
                     url: String::new(),
                     port: Some(3000),
-                },
+                }),
             );
             children.insert(
                 "live".to_owned(),
-                Held {
+                Slot::Held(Held {
                     child: live,
                     url: String::new(),
                     port: Some(3000),
-                },
+                }),
             );
             assert_eq!(
                 holder_for_port(&mut children, "new", 3000),

@@ -908,7 +908,7 @@ impl<'a> Page<'a> {
             return false;
         };
         let expression = format!(
-            "(() => {{ {SELECTOR_JS}\nreturn x100Find(document, {quoted}).length > 0; }})()"
+            "(() => {{ {SELECTOR_JS}\nreturn x100Find(document, {quoted}).some({VISIBLE_JS}); }})()"
         );
         let mut deadline = Instant::now() + Duration::from_millis(timeout_ms);
         if let Some(page_deadline) = self.deadline {
@@ -1107,6 +1107,12 @@ fn drop_timeout(deadline: Option<Instant>) -> Duration {
 /// match, unquoted a trimmed case-insensitive substring), `css=`, `xpath=`,
 /// `id=`, `data-testid=`, `:has-text(...)` and `>>` chaining. Anything else is
 /// a CSS selector.
+const VISIBLE_JS: &str = r#"((el) => {
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+  const box = el.getBoundingClientRect();
+  return box.width > 0 && box.height > 0;
+})"#;
 const SELECTOR_JS: &str = r#"function x100Find(root, selector) {
   const normalize = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
   const unquote = (value) => {
@@ -1516,6 +1522,8 @@ mod tests {
 <button id="third">Third</button>
 <button id="fourth">Fourth</button>
 <div id="parent"><span id="chain">Chain Link</span></div>
+<div id="hidden" style="display:none">Hidden</div>
+<div id="invisible" style="visibility:hidden">Invisible</div>
 <p id="state">none</p>
 <script>
   for (const button of document.querySelectorAll('button')) {
@@ -1555,6 +1563,9 @@ mod tests {
             .expect("chained text= click");
         assert_eq!(state(&mut page), Value::from("chain"));
         assert!(!page.wait_for_selector("text=Nowhere", 100));
+        assert!(page.wait_for_selector("#fourth", 100));
+        assert!(!page.wait_for_selector("#hidden", 100));
+        assert!(!page.wait_for_selector("#invisible", 100));
         let error = page.click("text=Nowhere").expect_err("missing element");
         assert!(error.message.contains("text=Nowhere"), "{error:?}");
     }

@@ -136,10 +136,27 @@ pub fn extract(global: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
     for (name, bytes) in self::agents() {
         let target = agents.join(name);
         if fs::read(&target).ok().as_deref() != Some(bytes) {
-            fs::write(&target, bytes)?;
+            write_atomic(&target, bytes)?;
         }
     }
     Ok((skills, agents))
+}
+
+/// Writes a file through a temporary file in the same folder and renames it in,
+/// so a concurrent reader sees the old file or the new one, never a partial one.
+fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temp = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    if let Err(error) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    fs::rename(&temp, target).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }
 
 /// Extracts every skill to `<global>/skills/<name>/` and returns that folder.
@@ -472,6 +489,28 @@ mod tests {
             hash
         );
         assert!(!old.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_write_replaces_the_file_not_what_a_symlink_points_to() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let agents = temp.path().join("agents");
+        fs::create_dir_all(&agents).expect("agents");
+        let outside = temp.path().join("outside.md");
+        fs::write(&outside, "outside\n").expect("outside");
+        let target = agents.join("x100-judge.md");
+        symlink(&outside, &target).expect("symlink");
+        extract(temp.path()).expect("extract");
+        assert!(
+            !fs::symlink_metadata(&target)
+                .expect("meta")
+                .file_type()
+                .is_symlink(),
+            "the agent file is replaced, not written through"
+        );
+        assert_eq!(fs::read_to_string(&outside).expect("read"), "outside\n");
     }
 
     #[test]

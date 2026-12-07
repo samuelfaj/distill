@@ -79,9 +79,8 @@ fn parse_moment(text: &str) -> Option<DateTime<Utc>> {
 }
 
 fn read_json(file: &Path) -> Option<Value> {
-    fs::read_to_string(file)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+    let bytes = fs::read(file).ok()?;
+    serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()
 }
 
 fn write_plan(global: &Path, plan: &Value) -> Result<(), Fail> {
@@ -158,9 +157,9 @@ fn sound(plan: &Value) -> bool {
 pub fn load_plan(global: &Path, id: Option<&str>) -> Result<Value, Fail> {
     let name = match id {
         Some(id) => Some(id.to_owned()),
-        None => fs::read_to_string(current_file(global))
+        None => fs::read(current_file(global))
             .ok()
-            .map(|text| text.trim().to_owned())
+            .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
             .filter(|name| !name.is_empty()),
     };
     let plan = name
@@ -1392,6 +1391,30 @@ mod tests {
             .checked_add_signed(Duration::minutes(20))
             .expect("time");
         assert!(next(&global, &config, None, released)["slug"].is_string());
+    }
+
+    #[test]
+    fn a_plan_reads_lossily_so_one_bad_byte_does_not_hide_the_night() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let base = temp.path().join("folders");
+        start(&global, &base, at(22), &["one"], &[], 1.0, None, false).expect("start");
+        let id = night_status(&global, None, at(22)).expect("status")["id"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+        let file = plan_file(&global, &id);
+        let mut plan: Value = read_json(&file).expect("plan");
+        plan["base"] = json!("PLACEHOLDER");
+        let mut bytes = serde_json::to_vec(&plan).expect("json");
+        let position = bytes
+            .windows("PLACEHOLDER".len())
+            .position(|window| window == b"PLACEHOLDER")
+            .expect("placeholder");
+        bytes.splice(position..position + "PLACEHOLDER".len(), [0xff]);
+        fs::write(&file, bytes).expect("write");
+        let status = night_status(&global, None, at(22)).expect("status");
+        assert_eq!(slugs(&status), ["one"]);
     }
 
     #[test]

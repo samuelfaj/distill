@@ -76,8 +76,8 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         };
         let mut briefs: Vec<String> = parsed.values("brief").to_vec();
         if let Some(file) = parsed.value("file").filter(|file| !file.is_empty()) {
-            let text = std::fs::read_to_string(file)?;
-            briefs.extend(split_briefs(&text));
+            let bytes = std::fs::read(file)?;
+            briefs.extend(split_briefs(&String::from_utf8_lossy(&bytes)));
         }
         let effective = config::load(&ctx.cwd, &ctx.global)?.effective;
         let at_once = effective
@@ -350,6 +350,29 @@ mod tests {
         let (code, _, err) = run_in(&root, &global, &["start", "--brief", "x"]);
         assert_ne!(code, 0);
         assert!(err.contains("--until"));
+    }
+
+    #[test]
+    fn a_brief_file_with_a_byte_that_is_not_utf8_is_still_read() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        let global = temp.path().join("global");
+        std::fs::create_dir_all(root.join(".100x")).expect("project");
+        let file = temp.path().join("briefs.md");
+        std::fs::write(&file, b"A tiny budget tracker\xff\n---\nSecond idea\n").expect("briefs");
+        let (code, out, err) = run_in(
+            &root,
+            &global,
+            &[
+                "start",
+                "--until",
+                "+8h",
+                "--file",
+                file.to_str().expect("path"),
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("2 waiting"), "{out}");
     }
 
     #[test]

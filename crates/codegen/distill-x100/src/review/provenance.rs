@@ -30,9 +30,10 @@ fn string(value: Option<&Value>) -> Option<String> {
 
 /// The helpers recorded since `hours` ago, oldest first. Only Distill's own lines are read.
 pub fn recent_helpers(root: &Path, hours: f64, now: DateTime<Utc>) -> Vec<HelperStart> {
-    let Ok(text) = fs::read_to_string(project::state_file(root, &["helpers.jsonl"])) else {
+    let Ok(bytes) = fs::read(project::state_file(root, &["helpers.jsonl"])) else {
         return Vec::new();
     };
+    let text = String::from_utf8_lossy(&bytes);
     let cutoff = now - chrono::Duration::milliseconds((hours * 3_600_000.0) as i64);
     let mut helpers: Vec<HelperStart> = text
         .lines()
@@ -209,6 +210,23 @@ mod tests {
             verify_helper(&helpers, "second", Some("elsewhere")).status,
             "unknown"
         );
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_does_not_hide_the_helpers_before_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(temp.path().join(".100x")).expect("state");
+        fs::write(
+            temp.path().join(".100x/helpers.jsonl"),
+            b"{\"at\":\"2026-11-21T10:00:00.000Z\",\"agentId\":\"a1\",\"type\":\"x100-judge\",\"model\":\"m\",\"task\":\"judge\",\"source\":\"distill\"}\n\xff\n",
+        )
+        .expect("ledger");
+        let now = DateTime::parse_from_rfc3339("2026-11-21T11:00:00Z")
+            .expect("date")
+            .with_timezone(&Utc);
+        let helpers = recent_helpers(temp.path(), 24.0, now);
+        assert_eq!(helpers.len(), 1);
+        assert_eq!(helpers[0].model.as_deref(), Some("m"));
     }
 
     #[test]

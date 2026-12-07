@@ -898,8 +898,15 @@ pub(crate) fn run_command_with(
 ) -> Result<Ran, Fail> {
     let started = Instant::now();
     let mut process = if cfg!(windows) {
+        // `cmd` reads its own command line, so quotes inside the command have
+        // to reach it verbatim, as Node passes them to `cmd /d /s /c "<cmd>"`.
         let mut process = Command::new("cmd");
-        process.arg("/d").arg("/s").arg("/c").arg(command);
+        process.arg("/d").arg("/s").arg("/c");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            process.raw_arg(format!("\"{command}\""));
+        }
         process
     } else {
         let mut process = Command::new("sh");

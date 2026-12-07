@@ -278,6 +278,28 @@ fn a_corrupt_config_file_names_the_file() {
 }
 
 #[test]
+fn a_config_file_with_a_non_utf8_byte_is_read_lossily() {
+    let sandbox = Box::new();
+    fs::write(sandbox.global_file(), b"{\"review\":{\"model\":\"\xff\"}}").expect("write");
+    let (code, out, err) = sandbox.run(&["config", "get", "review.model"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "\u{FFFD}");
+}
+
+#[test]
+fn a_config_path_that_is_a_directory_is_reported_as_bad_json() {
+    let sandbox = Box::new();
+    fs::create_dir_all(sandbox.global_file()).expect("dir");
+    let (code, _, err) = sandbox.run(&["config", "print"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("Invalid JSON in"), "{err}");
+    assert!(
+        err.contains("config.json.bad` and the defaults apply again"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_json_typo_is_worded_the_way_node_words_it() {
     let sandbox = Box::new();
     for (shape, reason) in [
@@ -326,6 +348,32 @@ fn a_json_typo_is_worded_the_way_node_words_it() {
         assert_ne!(code, 0, "{shape}");
         assert!(err.contains(reason), "{shape}: {err}");
     }
+}
+
+#[test]
+fn config_get_indexes_an_array_by_a_canonical_integer_key() {
+    let sandbox = Box::new();
+    sandbox.write(
+        &sandbox.global_file(),
+        &serde_json::json!({"review": {"options": {"list": [10, 20]}}}).to_string(),
+    );
+    assert_eq!(
+        sandbox
+            .run(&["config", "get", "review.options.list.0"])
+            .1
+            .trim(),
+        "10"
+    );
+    assert_eq!(
+        sandbox
+            .run(&["config", "get", "review.options.list.1"])
+            .1
+            .trim(),
+        "20"
+    );
+    let (code, _, err) = sandbox.run(&["config", "get", "review.options.list.01"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("is not set"), "{err}");
 }
 
 #[test]
@@ -725,6 +773,42 @@ fn helper_only_is_a_string_or_null_so_a_number_cannot_drop_the_lock() {
             .0,
         0
     );
+}
+
+#[test]
+fn an_empty_helper_only_keeps_an_unset_review_judge_null() {
+    let sandbox = Box::new();
+    sandbox.write(
+        &sandbox.global_file(),
+        &serde_json::json!({"helper": {"only": ""}}).to_string(),
+    );
+    assert_eq!(
+        sandbox.run(&["config", "target", "review"]).1.trim(),
+        "null"
+    );
+}
+
+#[test]
+fn a_non_string_helper_only_is_refused_not_dropped() {
+    for only in [
+        serde_json::json!(["x"]),
+        serde_json::json!(5),
+        serde_json::json!(true),
+    ] {
+        let sandbox = Box::new();
+        sandbox.write(
+            &sandbox.global_file(),
+            &serde_json::json!({"helper": {"only": only.clone()}}).to_string(),
+        );
+        let (code, _, err) = sandbox.run(&["config", "target", "review"]);
+        assert_ne!(code, 0, "{only}");
+        assert!(
+            err.contains(&format!(
+                "helper.only must be a string like \"claude-opus-5-5 reasoning_effort=max context=300k\". It is {only}."
+            )),
+            "{only}: {err}"
+        );
+    }
 }
 
 #[test]

@@ -545,11 +545,21 @@ fn check_target(
 }
 
 pub(crate) fn helper_target(config: &Value, role: &str, what: &str) -> Result<Option<Value>, Fail> {
-    let only = config
-        .get("helper")
-        .and_then(|helper| helper.get("only"))
-        .and_then(Value::as_str);
+    let raw = config.get("helper").and_then(|helper| helper.get("only"));
     let mut target = target_for(config, role);
+    let only = match raw {
+        Some(Value::String(value)) if !value.is_empty() => Some(value.as_str()),
+        Some(value) if truthy(value) => {
+            if target.is_null() && role != "review" {
+                return Ok(None);
+            }
+            return Err(Fail::new(format!(
+                "helper.only must be a string like {EXAMPLE}. It is {}.",
+                compact(value)
+            )));
+        }
+        _ => None,
+    };
     if target.is_null() && only.is_some() && role == "review" {
         target = json!({});
     }

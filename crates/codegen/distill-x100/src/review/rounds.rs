@@ -171,9 +171,10 @@ fn write_state(root: &Path, state: &State) -> Result<(), Fail> {
 }
 
 static VERDICT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?im)^#{1,6}[ \t]*verdict\b.*$").expect("verdict"));
-static READY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)ready to (?:ship|sell)\W{0,6}(yes|no)\b").expect("ready"));
+    LazyLock::new(|| Regex::new(r"(?im)^#{1,6}[ \t]*verdict(?-u:\b).*$").expect("verdict"));
+static READY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)ready to (?:ship|sell)[^0-9A-Za-z_]{0,6}(yes|no)(?-u:\b)").expect("ready")
+});
 
 /// The judge's own answer to "is it ready to ship": true, false, or `None` when the line is missing.
 pub fn parse_ready(findings_text: &str) -> Option<bool> {
@@ -735,6 +736,16 @@ mod tests {
             parse_ready("## F1 [minor] Says ready to ship: yes\n\n## Verdict\nKeep going.\n"),
             None
         );
+    }
+
+    #[test]
+    fn the_answer_boundary_is_ascii_like_the_upstream_regex() {
+        assert_eq!(
+            parse_ready("## Verdict\nReady to ship: noです\n"),
+            Some(false)
+        );
+        assert_eq!(parse_ready("Ready to ship: はいyes\n"), Some(true));
+        assert!(VERDICT.is_match("## Verdictです"));
     }
 
     #[test]

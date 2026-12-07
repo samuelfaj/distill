@@ -169,7 +169,6 @@ fn rounds_done(review: &Value) -> String {
     let usual = rounds
         .get("usual")
         .and_then(Value::as_i64)
-        .filter(|usual| *usual > planned)
         .map(|usual| format!(" (this project's setting is lower than the usual {usual})"))
         .unwrap_or_default();
     format!("{held} of {planned} done, on {}{usual}", listed(&lenses))
@@ -219,7 +218,6 @@ fn rounds_chat(review: &Value) -> Vec<String> {
     let usual = rounds
         .get("usual")
         .and_then(Value::as_i64)
-        .filter(|usual| *usual > planned)
         .map(|usual| format!(" (this project's setting is lower than the usual {usual})"))
         .unwrap_or_default();
     let mut lenses: Vec<String> = Vec::new();
@@ -248,7 +246,12 @@ fn rounds_chat(review: &Value) -> Vec<String> {
 }
 
 fn polish_text(root: &Path, global: &Path, run: &Value) -> String {
-    let done = run.get("polishPasses").and_then(whole_number).unwrap_or(0);
+    let raw = run.get("polishPasses");
+    let done = match raw {
+        Some(value) if !value.is_null() => js_number(Some(value)),
+        _ => "0".to_owned(),
+    };
+    let done_value = raw.and_then(Value::as_f64).unwrap_or(0.0);
     let wanted = if text(run, "mode") == "mockup" {
         None
     } else {
@@ -263,8 +266,8 @@ fn polish_text(root: &Path, global: &Path, run: &Value) -> String {
             .and_then(|value| whole_number(&value))
     };
     match wanted {
-        Some(wanted) if done < wanted => format!("{done} of {wanted}"),
-        _ => done.to_string(),
+        Some(wanted) if done_value < wanted as f64 => format!("{done} of {wanted}"),
+        _ => done,
     }
 }
 
@@ -1112,6 +1115,35 @@ mod tests {
         assert_eq!(work_text(&work(117)), "1.9 h of 0 min asked for, 1 round");
         assert_eq!(work_text(&work(123)), "2 h of 0 min asked for, 1 round");
         assert_eq!(work_text(&work(129)), "2.1 h of 0 min asked for, 1 round");
+    }
+
+    #[test]
+    fn a_usual_round_count_is_said_even_when_grind_planned_as_many() {
+        let review = json!({
+            "rounds": {"held": 5, "planned": 5, "usual": 5, "lenses": ["code", "ship"]}
+        });
+        assert!(
+            rounds_done(&review).contains("lower than the usual 5"),
+            "{}",
+            rounds_done(&review)
+        );
+        assert!(
+            rounds_chat(&review)[0].contains("lower than the usual 5"),
+            "{:?}",
+            rounds_chat(&review)
+        );
+    }
+
+    #[test]
+    fn a_fractional_polish_pass_count_is_printed_as_written() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        let global = temp.path().join("global");
+        std::fs::create_dir_all(&root).expect("root");
+        let run = json!({"polishPasses": 2.5, "mode": "standard", "verdict": "ship"});
+        assert_eq!(polish_text(&root, &global, &run), "2.5 of 3");
+        let missing = json!({"mode": "standard", "verdict": "ship"});
+        assert_eq!(polish_text(&root, &global, &missing), "0 of 3");
     }
 
     #[test]

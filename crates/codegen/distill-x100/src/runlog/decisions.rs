@@ -92,10 +92,10 @@ pub fn is_run_start(row: &tsv::Row) -> bool {
     let Some(rest) = decision.strip_prefix("Run ") else {
         return false;
     };
-    let Some(space) = rest.find(char::is_whitespace) else {
+    let Some((id, tail)) = rest.split_once(' ') else {
         return false;
     };
-    space > 0 && rest[space..].trim_start().starts_with("began.")
+    !id.is_empty() && !id.chars().any(char::is_whitespace) && tail.starts_with("began.")
 }
 
 /// Writes this row, naming the range of rows before it.
@@ -344,6 +344,23 @@ mod tests {
             rows[1].get("ts").map(String::as_str),
             Some("looks like a row")
         );
+    }
+
+    #[test]
+    fn a_run_start_needs_one_space_and_a_plain_run_id() {
+        let row = |decision: &str| {
+            let mut row = tsv::Row::new();
+            row.insert("phase".to_owned(), "start".to_owned());
+            row.insert("decision".to_owned(), decision.to_owned());
+            row
+        };
+        assert!(is_run_start(&row(
+            "Run a began. Rows before this one, none."
+        )));
+        assert!(!is_run_start(&row("Run  a began.")));
+        assert!(!is_run_start(&row("Run\ta began.")));
+        assert!(!is_run_start(&row("Run a\tbegan.")));
+        assert!(!is_run_start(&row("Run  began.")));
     }
 
     #[test]

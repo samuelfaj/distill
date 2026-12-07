@@ -347,12 +347,9 @@ fn lock_id_with_selection(only: &str) -> LockSelection {
 /// The target a role starts on, checked against `helper.only`. A role with no model is `None`:
 /// only a review judge becomes the locked selection in that case, as upstream does for a null target.
 pub fn helper_target(config: &Value, role: &str, what: &str) -> Result<Option<Value>, Fail> {
-    let only = config
-        .get("helper")
-        .and_then(|helper| helper.get("only"))
-        .and_then(Value::as_str)
-        .filter(|only| !only.is_empty());
-    if config::target_for(config, role).is_null() && !(only.is_some() && role == "review") {
+    let only = config.get("helper").and_then(|helper| helper.get("only"));
+    let locked = only.is_some_and(truthy);
+    if config::target_for(config, role).is_null() && !(locked && role == "review") {
         return Ok(None);
     }
     config::helper_target(config, role, what)
@@ -505,6 +502,26 @@ mod tests {
                 "model": "muse-wonder-1.0",
                 "options": {"reasoning_effort": "max"}
             }))
+        );
+    }
+
+    #[test]
+    fn a_non_string_lock_is_refused_for_a_review_judge_with_no_model() {
+        let config = json!({"review": {"model": null}, "helper": {"only": 5}});
+        let error = helper_target(&config, "review", "judge").expect_err("refused");
+        assert!(
+            error.message.contains("helper.only must be a string like"),
+            "{}",
+            error.message
+        );
+        let other = json!({
+            "review": {"model": null},
+            "fallback": {"model": null},
+            "helper": {"only": 5}
+        });
+        assert_eq!(
+            helper_target(&other, "fallback", "fallback judge").expect("fallback"),
+            None
         );
     }
 

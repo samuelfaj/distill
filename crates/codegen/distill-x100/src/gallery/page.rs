@@ -267,7 +267,7 @@ fn card(entry: &Value, index: usize, mode: &str) -> String {
             if !after.is_empty() && together.is_empty() {
                 format!(
                     "<span class=\"state {}\">{}</span>",
-                    item.state,
+                    esc(&item.state),
                     esc(&after)
                 )
             } else {
@@ -428,7 +428,11 @@ fn card(entry: &Value, index: usize, mode: &str) -> String {
         ) + &if together.is_empty() {
             String::new()
         } else {
-            format!("<p class=\"state {}\">{}</p>", all[0].state, esc(&together))
+            format!(
+                "<p class=\"state {}\">{}</p>",
+                esc(&all[0].state),
+                esc(&together)
+            )
         }
     };
     let report_link = url
@@ -1026,6 +1030,28 @@ mod tests {
     fn escaping_and_breaking_follow_the_page_rules() {
         assert_eq!(esc("a&<>\"'"), "a&amp;&lt;&gt;&quot;&#39;");
         assert_eq!(breakable("a/b-c"), "a/<wbr>b-<wbr>c");
+    }
+
+    #[test]
+    fn a_stored_reason_state_cannot_break_out_of_its_class() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let entry = |state: &str| {
+            serde_json::json!({
+                "id": "run1",
+                "title": "A run",
+                "path": temp.path(),
+                "verdict": "ship",
+                "finishedAt": "2026-11-15T03:00:00Z",
+                "review": { "status": "reviewed", "rounds": {
+                    "lastReady": false,
+                    "why": [{ "title": "A reason", "state": state }]
+                } }
+            })
+        };
+        let normal = card(&entry("left"), 0, "open");
+        assert!(normal.contains("class=\"state left\""), "{normal}");
+        let hostile = card(&entry("\"><script>alert(1)</script>"), 0, "open");
+        assert!(!hostile.contains("><script>alert(1)</script>"), "{hostile}");
     }
 
     #[test]

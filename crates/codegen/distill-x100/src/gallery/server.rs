@@ -579,7 +579,14 @@ impl Controller {
     }
 
     pub fn stop(&self, id: &str) -> bool {
-        let held = self.children.lock().expect("children").remove(id);
+        let held = {
+            let mut children = self.children.lock().expect("children");
+            if matches!(children.get(id), Some(Slot::Held(_))) {
+                children.remove(id)
+            } else {
+                None
+            }
+        };
         let Some(Slot::Held(mut held)) = held else {
             return false;
         };
@@ -1537,6 +1544,23 @@ mod tests {
         );
         assert!(controller.stop("run1"));
         assert!(!process_alive(pid));
+    }
+
+    #[test]
+    fn stopping_while_a_run_starts_keeps_its_reservation() {
+        let controller = Controller::new();
+        controller.children.lock().expect("children").insert(
+            "run1".to_owned(),
+            Slot::Starting {
+                url: "http://localhost:3000".to_owned(),
+                port: Some(3000),
+            },
+        );
+        assert!(!controller.stop("run1"));
+        assert!(matches!(
+            controller.children.lock().expect("children").get("run1"),
+            Some(Slot::Starting { .. })
+        ));
     }
 
     #[test]

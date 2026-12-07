@@ -85,8 +85,15 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+/// Cuts text at `max` UTF-16 units, as JavaScript `slice` does.
 fn slice(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= max
+        })
+        .collect()
 }
 
 fn within(parent: &Path, child: &Path) -> bool {
@@ -1325,4 +1332,15 @@ pub fn refresh_checked(root: &Path, state_dir: &Path) -> Result<(), Fail> {
         fs::write(&file, html)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn text_is_cut_at_forty_eight_utf16_units() {
+        let emoji = "😀";
+        let text = format!("{}{}{}", "a".repeat(47), emoji, "b");
+        assert_eq!(super::slice(&text, 48), "a".repeat(47));
+        assert_eq!(super::slice("abcdefghij", 48), "abcdefghij");
+    }
 }

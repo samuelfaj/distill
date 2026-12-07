@@ -622,6 +622,11 @@ fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
     let run_action = positionals.next().cloned();
     if action == "init" {
         let dir = need_dir(ctx, target.as_ref(), "init")?;
+        // Asks Distill to write a sealed receipt for every subagent it runs,
+        // in any mode, so the arms and judges have one to copy.
+        let receipts = ctx.global.join("receipts");
+        fs::create_dir_all(&receipts)?;
+        fs::write(receipts.join(".bakeoff"), "")?;
         let file = parsed.value("briefs").map(|text| absolute(ctx, text));
         let all = match &file {
             Some(file) => read_json(file, "the briefs")?,

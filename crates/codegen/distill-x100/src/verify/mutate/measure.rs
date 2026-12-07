@@ -577,7 +577,9 @@ pub fn measure(
 ) -> Result<Measured, Fail> {
     let id = row.get("id").map_or("", String::as_str).to_owned();
     let command = row.get("command").map_or("", String::as_str).to_owned();
-    if row.get("kind").map_or("", String::as_str) == "waived" || command.trim().is_empty() {
+    if row.get("kind").map_or("", String::as_str) == "waived"
+        || command.trim_matches(js_space).is_empty()
+    {
         return Ok(Measured::refused(
             vec![format!(
                 "{id} has no command to run, so there is nothing to measure"

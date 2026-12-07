@@ -1637,7 +1637,15 @@ document.getElementById('reveal').onclick = () => { document.getElementById('sec
                 "standard".to_owned(),
             ],
         );
-        assert_eq!(json["viewports"].as_array().expect("viewports").len(), 6);
+        let listed = json["viewports"].as_array().expect("viewports");
+        assert_eq!(listed.len(), 6);
+        for viewport in listed {
+            assert_eq!(viewport["dpr"].to_string(), viewport["dpr"].as_i64().expect("whole dpr").to_string());
+            assert_eq!(
+                viewport["states"][0]["size"]["dpr"].to_string(),
+                viewport["dpr"].to_string()
+            );
+        }
         assert_eq!(
             json["summary"]["totals"],
             json!({"broken": 0, "weak": 0, "info": 0}),

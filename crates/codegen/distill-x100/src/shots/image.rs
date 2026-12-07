@@ -157,7 +157,14 @@ fn decode_png_pixels(buffer: &[u8], width: u32, height: u32) -> Result<Vec<u8>, 
     if decoded_width != width || decoded_height != height {
         return Err(());
     }
-    let mut pixels = vec![0; decoder.total_bytes() as usize];
+    // A crafted IHDR can name a size that would allocate until the process
+    // dies; upstream fails such a file as "has damaged pixel data".
+    const MAX_PIXEL_BYTES: u64 = 512 * 1024 * 1024;
+    let total = decoder.total_bytes();
+    if total > MAX_PIXEL_BYTES {
+        return Err(());
+    }
+    let mut pixels = vec![0; total as usize];
     decoder.read_image(&mut pixels).map_err(|_| ())?;
     Ok(pixels)
 }
@@ -369,6 +376,55 @@ mod tests {
             .write_image(&bytes, width, height, ::image::ExtendedColorType::Rgba8)
             .expect("encode");
         out
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend(kind);
+        out.extend(data);
+        let mut checked = kind.to_vec();
+        checked.extend(data);
+        out.extend(crc32(&checked).to_be_bytes());
+        out
+    }
+
+    fn huge_png() -> Vec<u8> {
+        let mut header = Vec::new();
+        header.extend(0x7fff_ffffu32.to_be_bytes());
+        header.extend(0x7fff_ffffu32.to_be_bytes());
+        header.extend([8, 6, 0, 0, 0]);
+        let mut bytes = PNG_SIGNATURE.to_vec();
+        bytes.extend(png_chunk(b"IHDR", &header));
+        bytes.extend(png_chunk(b"IDAT", &[]));
+        bytes.extend(png_chunk(b"IEND", &[]));
+        bytes
+    }
+
+    #[test]
+    fn a_huge_header_is_damaged_pixel_data_instead_of_an_allocation_panic() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = save(temp.path(), "huge.png", &huge_png());
+        let image = inspect_image(&file);
+        assert!(
+            image["problems"]
+                .as_array()
+                .expect("problems")
+                .iter()
+                .any(|problem| problem.as_str() == Some("has damaged pixel data")),
+            "{image}"
+        );
     }
 
     #[test]

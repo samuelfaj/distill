@@ -37,8 +37,8 @@ pub struct Rect {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ViewportSize {
-    pub w: f64,
-    pub h: f64,
+    pub w: u32,
+    pub h: u32,
     pub dpr: f64,
 }
 

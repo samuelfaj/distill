@@ -949,7 +949,7 @@ pub fn say(site: &Site) -> String {
     format!("{}: {}", site.op, edit)
 }
 
-fn js_number(value: f64) -> String {
+pub(super) fn js_number(value: f64) -> String {
     if !value.is_finite() {
         return "NaN".to_owned();
     }

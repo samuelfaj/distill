@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
 use super::plan::{self, BIGGEST_FILE, TIMEOUT_MOST};
-use super::tokenizer::{Site, apply, sample, say};
+use super::tokenizer::{Site, apply, js_number, sample, say};
 use crate::tsv::Row;
 use crate::verify::run_command;
 use crate::{Ctx, Fail};
@@ -102,7 +102,7 @@ pub struct Measured {
     pub command: String,
     pub files: Vec<String>,
     pub lines: Option<(usize, usize)>,
-    pub seed: u32,
+    pub seed: f64,
     pub max: Option<usize>,
     pub edits: bool,
     pub possible: usize,
@@ -149,7 +149,7 @@ impl Measured {
                 }
             },
         );
-        map.insert("seed".into(), Value::from(self.seed));
+        map.insert("seed".into(), number_value(self.seed));
         map.insert("max".into(), self.max.map_or(Value::Null, Value::from));
         map.insert("edits".into(), Value::from(self.edits));
         map.insert("possible".into(), Value::from(self.possible));
@@ -199,7 +199,7 @@ pub struct MeasureOptions {
     pub files: Vec<String>,
     pub lines: Option<(usize, usize)>,
     pub max: usize,
-    pub seed: u32,
+    pub seed: f64,
     pub jobs: usize,
     pub timeout_sec: Option<u32>,
     pub edits_file: Option<String>,
@@ -615,7 +615,7 @@ pub fn measure(
     let planted = if options.edits_file.is_some() {
         all.iter().take(1000).cloned().collect::<Vec<_>>()
     } else {
-        sample(all.clone(), options.max, options.seed)
+        sample(all.clone(), options.max, plan::seed_bits(options.seed))
     };
     let sources: HashMap<String, String> = targets
         .iter()
@@ -916,7 +916,7 @@ pub fn summary(result: &Measured) -> Vec<String> {
             "planted {} of {} possible edits (sampled, seed {}, at most {})",
             result.planted,
             result.possible,
-            result.seed,
+            js_number(result.seed),
             match result.max {
                 Some(max) => max.to_string(),
                 None => "null".to_owned(),
@@ -1189,7 +1189,7 @@ pub fn record(
         result.invalid,
         result.planted,
         if result.possible > result.planted {
-            format!(" of {} possible, seed {}", result.possible, result.seed)
+            format!(" of {} possible, seed {}", result.possible, js_number(result.seed))
         } else {
             String::new()
         },
@@ -1273,7 +1273,7 @@ mod tests {
             id: "order".to_owned(),
             command: "node check.mjs".to_owned(),
             files: vec!["lib/pay.mjs".to_owned()],
-            seed: 1,
+            seed: 1.0,
             max: Some(300),
             possible: results.len(),
             planted: results.len(),

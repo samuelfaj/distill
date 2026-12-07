@@ -940,7 +940,7 @@ fn a_lock_id_is_cleaned_the_way_the_target_model_is() {
     let sandbox = Box::new();
     let run = |args: &[&str]| sandbox.run(args);
     assert_eq!(
-        run(&["config", "set", "helper.only", "GPT-5 effort=high", "--global"]).0,
+        run(&["config", "set", "helper.only", "GPT-5 effort=high context=300k", "--global"]).0,
         0
     );
     assert_eq!(

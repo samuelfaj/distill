@@ -211,6 +211,9 @@ pub struct MeasureOptions {
     pub edits_file: Option<String>,
     pub keep: bool,
     pub quiet: bool,
+    /// When the progress line's clock started. Upstream builds one progress
+    /// writer before measuring, so `--all` shares it across every property.
+    pub progress_started: Option<Instant>,
 }
 
 /// A covered file as upstream reads it: invalid bytes become U+FFFD instead of
@@ -595,6 +598,7 @@ pub fn measure(
     row: &Row,
     options: MeasureOptions,
 ) -> Result<Measured, Fail> {
+    let progress_started = options.progress_started.unwrap_or_else(Instant::now);
     let id = row.get("id").map_or("", String::as_str).to_owned();
     let command = row.get("command").map_or("", String::as_str).to_owned();
     if row.get("kind").map_or("", String::as_str) == "waived"
@@ -754,7 +758,7 @@ pub fn measure(
         Arc::new(Mutex::new((0..planted.len()).map(|_| None).collect()));
     let row = Arc::new(row.clone());
     let progress = Arc::new(Mutex::new(Progress {
-        said: Instant::now(),
+        said: progress_started,
         done: 0,
         alive: 0,
         of: planted.len(),

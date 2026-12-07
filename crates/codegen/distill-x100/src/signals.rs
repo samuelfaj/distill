@@ -33,6 +33,14 @@ thread_local! {
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static INSTALL: Once = Once::new();
+/// Set by `run_all` before it takes the registry, so a cleanup registered just
+/// after (a child spawned while the signal arrived) still runs.
+#[cfg(not(test))]
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static CLOSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// No command asked for an exit code, so the shell convention (128 plus the
 /// signal number) applies. A command can ask for 0, as `morning --serve` does.
 const NO_EXIT_CODE: i32 = i32::MIN;
@@ -61,6 +69,35 @@ fn remove(id: u64) {
     });
 }
 
+fn take(id: u64) -> Option<Cleanup> {
+    #[cfg(not(test))]
+    {
+        CLEANUPS.lock().ok()?.remove(&id)
+    }
+    #[cfg(test)]
+    {
+        CLEANUPS.with(|cleanups| cleanups.borrow_mut().remove(&id))
+    }
+}
+
+fn mark_closing() {
+    #[cfg(not(test))]
+    CLOSING.store(true, Ordering::SeqCst);
+    #[cfg(test)]
+    CLOSING.with(|closing| closing.set(true));
+}
+
+fn closing() -> bool {
+    #[cfg(not(test))]
+    {
+        CLOSING.load(Ordering::SeqCst)
+    }
+    #[cfg(test)]
+    {
+        CLOSING.with(std::cell::Cell::get)
+    }
+}
+
 /// Removes its cleanup when dropped, after the work finished normally.
 #[must_use = "the cleanup is removed as soon as the guard is dropped"]
 pub struct Guard(u64);
@@ -84,6 +121,14 @@ pub fn install_handlers() {
 pub fn on_interrupt(cleanup: impl Fn() + Send + 'static) -> Guard {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     register(id, Box::new(cleanup));
+    // `run_all` may have taken the registry between the child's spawn and this
+    // call; the signal thread then exits without another run, so this cleanup
+    // must run now. `take` decides which side runs it, so it runs once.
+    if closing()
+        && let Some(cleanup) = take(id)
+    {
+        cleanup();
+    }
     Guard(id)
 }
 
@@ -116,6 +161,7 @@ fn interrupt_code() -> Option<i32> {
 /// that is still running in another thread (the lock is held) is skipped
 /// rather than waited on; a test thread has no other thread's cleanups.
 fn run_all() {
+    mark_closing();
     #[cfg(not(test))]
     let taken = match CLEANUPS.try_lock() {
         Ok(mut cleanups) => std::mem::take(&mut *cleanups),
@@ -218,6 +264,21 @@ mod tests {
         run_all();
         assert_eq!(count.load(Ordering::SeqCst), 1);
         drop(kept);
+    }
+
+    #[test]
+    fn a_cleanup_registered_after_run_all_runs_at_once() {
+        let _serial = serial();
+        run_all();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let guard = {
+            let ran = Arc::clone(&ran);
+            on_interrupt(move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        drop(guard);
     }
 
     #[test]

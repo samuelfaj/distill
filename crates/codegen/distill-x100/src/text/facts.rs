@@ -909,7 +909,11 @@ fn prose_parts(line: &str) -> Vec<String> {
 }
 
 fn is_name_word(word: &str) -> bool {
-    let mut chars = word.chars();
+    let base = word
+        .strip_suffix("'s")
+        .or_else(|| word.strip_suffix("’s"))
+        .unwrap_or(word);
+    let mut chars = base.chars();
     let Some(first) = chars.next() else {
         return false;
     };
@@ -917,13 +921,10 @@ fn is_name_word(word: &str) -> bool {
         return false;
     }
     let mut rest = chars.peekable();
-    let Some(second) = rest.next() else {
-        return false;
-    };
-    if !second.is_lowercase() {
+    if rest.next().is_none() {
         return false;
     }
-    rest.all(|c| c.is_alphabetic())
+    rest.all(|c| c.is_lowercase())
 }
 
 pub fn entities_of(text: &str) -> Vec<String> {
@@ -953,36 +954,14 @@ pub fn entities_of(text: &str) -> Vec<String> {
 }
 
 fn trim_name_word(word: &str) -> String {
-    let mut value = word.trim_start_matches(|c| {
-        matches!(
-            c,
-            '(' | ')' | '"' | '\'' | '“' | '”' | '‘' | '’' | '[' | ']'
-        )
-    });
-    loop {
-        let chars: Vec<char> = value.chars().collect();
-        match chars.last() {
-            Some(c)
-                if matches!(
-                    c,
-                    ')' | '"' | '\'' | '”' | '’' | ']' | '.' | ',' | ';' | ':' | '!' | '?'
-                ) =>
-            {
-                let before = chars.get(chars.len().saturating_sub(2));
-                if before.is_some_and(|b| {
-                    matches!(
-                        b,
-                        ')' | '"' | '\'' | '”' | '’' | ']' | '.' | ',' | ';' | ':' | '!' | '?'
-                    )
-                }) {
-                    break;
-                }
-                value = &value[..value.len() - c.len_utf8()];
-            }
-            _ => break,
-        }
-    }
-    value.to_owned()
+    word.trim_start_matches(|c| matches!(c, '(' | '"' | '\'' | '“' | '‘' | '['))
+        .trim_end_matches(|c| {
+            matches!(
+                c,
+                ')' | '"' | '\'' | '”' | '’' | ']' | '.' | ',' | ';' | ':' | '!' | '?'
+            )
+        })
+        .to_owned()
 }
 
 fn shouted(line: &str) -> bool {
@@ -2070,5 +2049,16 @@ mod tests {
         assert_eq!(numbers_of("2020,the", false), ["2020"]);
         assert_eq!(numbers_of("1,2.5em", false), ["12"]);
         assert!(numbers_of("1,234em", false).is_empty());
+    }
+
+    #[test]
+    fn entities_strip_a_trailing_punctuation_run() {
+        assert_eq!(entities_of("I met Alice,\" said Bob."), ["Alice", "Bob"]);
+    }
+
+    #[test]
+    fn entities_accept_possessive_names_but_not_camel_case() {
+        assert_eq!(entities_of("I met Alice's car today."), ["Alice"]);
+        assert!(entities_of("I like JavaScript a lot.").is_empty());
     }
 }

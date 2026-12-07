@@ -134,7 +134,7 @@ fn options_asked(options: Option<&Value>) -> Asked {
 }
 
 fn lock_id(only: &str) -> String {
-    only.split_whitespace().next().unwrap_or("").to_lowercase()
+    only.split_whitespace().next().unwrap_or("").to_owned()
 }
 
 /// Shell quotes, `$'...'` and `$IFS` are only spelling, so the flags they carry are still read (upstream `unquoted`).
@@ -554,6 +554,18 @@ mod tests {
             helper_target(&other, "fallback", "fallback judge").expect("fallback"),
             None
         );
+    }
+
+    #[test]
+    fn the_lock_is_named_in_the_message_as_it_was_written() {
+        let error = check_command(
+            "judge --model other-model",
+            Some(&json!("cursor")),
+            "review",
+            Some("Muse-Wonder-1.0 reasoning_effort=max"),
+        )
+        .expect_err("locked");
+        assert!(error.message.contains("locked to Muse-Wonder-1.0"));
     }
 
     #[test]

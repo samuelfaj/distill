@@ -169,8 +169,9 @@ fn merge_subagents(
 /// The 100x folder: `$X100_HOME` when set and non-empty, else `<distill_home>/x100`.
 /// Without a distill home it falls back to [`distill_x100::paths::global_dir`], which resolves the same way.
 pub(crate) fn x100_global_dir(distill_home: Option<&Path>) -> PathBuf {
-    if let Some(dir) = std::env::var_os("X100_HOME").filter(|dir| !dir.is_empty()) {
-        return PathBuf::from(dir);
+    if std::env::var_os("X100_HOME").is_some_and(|dir| !dir.is_empty()) {
+        // `global_dir` makes a relative `$X100_HOME` absolute.
+        return distill_x100::paths::global_dir();
     }
     distill_home.map_or_else(distill_x100::paths::global_dir, |home| home.join("x100"))
 }

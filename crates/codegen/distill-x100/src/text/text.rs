@@ -40,10 +40,7 @@ pub fn count_words(text: &str) -> usize {
     let mut index = 0;
     while index < tokens.len() {
         count += 1;
-        if tokens[index]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_digit())
+        if tokens[index].chars().next().is_some_and(|c| c.is_numeric())
             && let Some(next) = tokens.get(index + 1)
             && units.contains(next.to_lowercase().as_str())
         {
@@ -115,7 +112,7 @@ fn is_boundary(before: &str, punctuation: &str, after: &str) -> bool {
         return true;
     };
     let opens = next.is_uppercase()
-        || next.is_ascii_digit()
+        || next.is_numeric()
         || matches!(next, '"' | '\'' | '“' | '‘' | '(' | '[' | '¿' | '¡');
     if !opens {
         return false;
@@ -143,7 +140,7 @@ fn is_boundary(before: &str, punctuation: &str, after: &str) -> bool {
     if ABBREVIATIONS.contains(&last_word.as_str()) {
         return last_word == "etc" && next.is_uppercase();
     }
-    if NUMBERED.contains(&last_word.as_str()) && next.is_ascii_digit() {
+    if NUMBERED.contains(&last_word.as_str()) && next.is_numeric() {
         return false;
     }
     true
@@ -253,6 +250,13 @@ mod tests {
             vec!["Don't", "wait", "3.5", "ms", "for", "12", "files"]
         );
         assert_eq!(count_words("Don't wait 3.5 ms for 12 files."), 6);
+    }
+
+    #[test]
+    fn non_ascii_digits_count_as_numbers() {
+        assert_eq!(count_words("٣ ms"), 1);
+        assert_eq!(split_sentences("Done. ٣ things remain.").len(), 2);
+        assert_eq!(split_sentences("See sec. ٣ for details.").len(), 1);
     }
 
     #[test]

@@ -10,6 +10,7 @@ enum Follow {
     Any,
     Required(&'static [&'static str]),
     Forbidden(&'static [&'static str]),
+    ForbiddenBounded(&'static [&'static str]),
     NotPreceded(&'static [&'static str]),
 }
 
@@ -65,6 +66,19 @@ const fn forbid(
         pattern,
         skip: &[],
         follow: Follow::Forbidden(words),
+    }
+}
+
+const fn forbid_bounded(
+    tier: &'static str,
+    pattern: &'static str,
+    words: &'static [&'static str],
+) -> Entry {
+    Entry {
+        tier,
+        pattern,
+        skip: &[],
+        follow: Follow::ForbiddenBounded(words),
     }
 }
 
@@ -218,7 +232,7 @@ const VOCAB: &[Entry] = &[
     entry("medium", r"valuable"),
     entry("medium", r"notabl(?:y|e)"),
     entry("medium", r"ultimately"),
-    forbid("medium", r"foster(?:s|ed|ing)?", FOSTER_WORDS),
+    forbid_bounded("medium", r"foster(?:s|ed|ing)?", FOSTER_WORDS),
     not_preceded(r"harness(?:es|ed|ing)?", HARNESS_WORDS),
     entry("medium", r"prioriti[sz](?:e|es|ed|ing)"),
     skipped("medium", r"unlock(?:s|ed|ing)? (?:the |your |its |their |new |full |hidden )?(?:potential|power|value|insights?|possibilities|opportunit(?-u:\w)+|secrets?|growth|creativity|success|benefits|capabilit(?-u:\w)+)", &["ui", "narrative"]),
@@ -243,6 +257,7 @@ enum FollowCompiled {
     Any,
     Required(String),
     Forbidden(String),
+    ForbiddenBounded(String),
     NotPreceded(&'static [&'static str]),
 }
 
@@ -271,6 +286,9 @@ fn compile_vocab(profile: &str) -> Vec<Compiled> {
             Follow::Forbidden(words) => {
                 FollowCompiled::Forbidden(format!("^ (?:{})", words.join("|")))
             }
+            Follow::ForbiddenBounded(words) => {
+                FollowCompiled::ForbiddenBounded(format!("^ (?:{})(?-u:\\b)", words.join("|")))
+            }
             Follow::NotPreceded(words) => FollowCompiled::NotPreceded(words),
         };
         compiled.push(Compiled {
@@ -297,7 +315,7 @@ pub fn find_vocab(text: &str, profile: &str) -> Vec<Found> {
             if is_name_use(text, m.start()) {
                 continue;
             }
-            if !follow_ok(text, m.end(), entry) {
+            if !follow_ok(text, m.start(), m.end(), entry) {
                 continue;
             }
             found.push(Found {
@@ -323,17 +341,25 @@ pub fn find_vocab(text: &str, profile: &str) -> Vec<Found> {
     kept
 }
 
-fn follow_ok(text: &str, end: usize, entry: &Compiled) -> bool {
+fn follow_ok(text: &str, start: usize, end: usize, entry: &Compiled) -> bool {
     let suffix = &text[end..];
     match &entry.follow {
         FollowCompiled::Any => true,
         FollowCompiled::Required(pattern) => lookahead_match(pattern, suffix),
         FollowCompiled::Forbidden(pattern) => !lookahead_match(pattern, suffix),
+        FollowCompiled::ForbiddenBounded(pattern) => !lookahead_match(pattern, suffix),
         FollowCompiled::NotPreceded(words) => {
-            let prefix = &text[..end];
+            let prefix = &text[..start];
             !words.iter().any(|word| {
                 let needle = format!("{word} ");
-                if !prefix.ends_with(&needle) {
+                let Some(tail) = prefix
+                    .len()
+                    .checked_sub(needle.len())
+                    .and_then(|at| prefix.get(at..))
+                else {
+                    return false;
+                };
+                if !tail.eq_ignore_ascii_case(&needle) {
                     return false;
                 }
                 let start = prefix.len() - needle.len();
@@ -556,4 +582,28 @@ pub fn nominalization_pattern() -> String {
         r"(?-u:\b)(?:make|makes|made|making|take|takes|took|taking|give|gives|gave|giving|perform|performs|performed|performing|conduct|conducts|conducted|conducting|carry out|carries out|carried out|carrying out|undertake|undertakes|undertook|provide|provides|provided|providing|offer|offers|offered|offering|reach|reaches|reached|reaching|come to|comes to|came to|have|has|had|having)\s+(?:a|an|the)\s+(?:(?-u:\w)+\s+)?({})(?-u:\b)",
         keys.join("|")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_vocab;
+
+    #[test]
+    fn harness_after_a_test_word_is_not_stock_vocabulary() {
+        for text in ["We leverage a test harness.", "We leverage a TEST harness."] {
+            let found = find_vocab(text, "docs");
+            assert!(!found.iter().any(|f| f.word == "harness"), "{text}");
+        }
+    }
+
+    #[test]
+    fn foster_is_flagged_before_a_word_that_only_starts_with_a_care_word() {
+        let found = find_vocab(
+            "We leverage the program to foster careers for graduates.",
+            "docs",
+        );
+        assert!(found.iter().any(|f| f.word == "foster"));
+        let care = find_vocab("They foster care for children.", "docs");
+        assert!(!care.iter().any(|f| f.word == "foster"));
+    }
 }

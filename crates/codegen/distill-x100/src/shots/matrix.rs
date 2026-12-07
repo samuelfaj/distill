@@ -304,8 +304,20 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").to_owned()
 }
 
+/// Cuts text to the `max` UTF-16 units upstream's `slice(0, max)` keeps,
+/// without splitting a surrogate pair.
 fn truncate(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
+    let mut kept = String::new();
+    let mut units = 0;
+    for character in text.chars() {
+        let width = character.len_utf16();
+        if units + width > max {
+            break;
+        }
+        kept.push(character);
+        units += width;
+    }
+    kept
 }
 
 fn slug(text: &str) -> String {
@@ -1601,6 +1613,24 @@ mod tests {
         let steps =
             parse_steps(Some("steps.json"), temp.path()).expect("steps from the command cwd");
         assert_eq!(steps[0]["shot"], json!("playing"));
+    }
+
+    #[test]
+    fn a_console_error_is_cut_to_240_utf16_units() {
+        let text = format!("{}😀{}", "a".repeat(239), "b".repeat(10));
+        let finding = problem_finding(super::super::PageProblem {
+            kind: "console",
+            text: text.clone(),
+        });
+        assert_eq!(
+            finding.detail,
+            format!("console.error. {}", "a".repeat(239))
+        );
+        let short = problem_finding(super::super::PageProblem {
+            kind: "pageerror",
+            text: "x".repeat(240),
+        });
+        assert_eq!(short.detail, format!("pageerror. {}", "x".repeat(240)));
     }
 
     #[test]

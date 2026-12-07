@@ -1186,13 +1186,22 @@ pub fn amend_row(
     Ok(())
 }
 
-pub fn retire_row(root: &Path, id: &str, why: &str, now: DateTime<Utc>) -> Result<(), Fail> {
+pub fn retire_row(
+    root: &Path,
+    id: Option<&str>,
+    why: &str,
+    now: DateTime<Utc>,
+) -> Result<(), Fail> {
     let said = why.trim();
     if text_len(said) < 12 {
         return Err(join_errors(vec![
             "--why must say why this property no longer applies".to_owned(),
         ]));
     }
+    // Upstream compares the id against JS undefined, which matches no row.
+    let Some(id) = id else {
+        return Err(join_errors(vec!["no such property: undefined".to_owned()]));
+    };
     let rows = read_ledger_checked(root)?;
     let keep: Vec<Row> = rows
         .iter()
@@ -1470,14 +1479,16 @@ fn root_of(ctx: &Ctx<'_>, asked: Option<&str>) -> PathBuf {
     }
 }
 
+fn no_property(id: &str) -> Fail {
+    Fail::new(format!(
+        "no property called {id}. 100x verify status lists them."
+    ))
+}
+
 fn find_index(rows: &[Row], id: &str) -> Result<usize, Fail> {
     rows.iter()
         .position(|row| cell(row, "id") == id)
-        .ok_or_else(|| {
-            Fail::new(format!(
-                "no property called {id}. 100x verify status lists them."
-            ))
-        })
+        .ok_or_else(|| no_property(id))
 }
 
 fn kind_line(row: &Row) -> String {
@@ -1757,7 +1768,10 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(if failed > 0 { 1 } else { 0 })
         }
         Some("sync") => {
-            let id = rest.first().copied().unwrap_or("undefined");
+            // Upstream compares the id against JS undefined, which matches no row.
+            let Some(id) = rest.first().copied() else {
+                return Err(no_property("undefined"));
+            };
             let index = find_index(&rows, id)?;
             sync_row(
                 &root,
@@ -1770,7 +1784,9 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(0)
         }
         Some("amend") => {
-            let id = rest.first().copied().unwrap_or("undefined");
+            let Some(id) = rest.first().copied() else {
+                return Err(no_property("undefined"));
+            };
             let index = find_index(&rows, id)?;
             amend_row(
                 &root,
@@ -1791,9 +1807,11 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(0)
         }
         Some("retire") => {
-            let id = rest.first().copied().unwrap_or("undefined");
+            let id = rest.first().copied();
             retire_row(&root, id, parsed.value("why").unwrap_or_default(), now)?;
-            ctx.say(format!("retired {id}. verify/history.tsv keeps the row"));
+            if let Some(id) = id {
+                ctx.say(format!("retired {id}. verify/history.tsv keeps the row"));
+            }
             Ok(0)
         }
         Some("history") => {
@@ -2288,7 +2306,15 @@ mod tests {
             ]
         );
 
-        assert!(retire_row(root, "pay-rule", "orders moved to another service", now).is_ok());
+        assert!(
+            retire_row(
+                root,
+                Some("pay-rule"),
+                "orders moved to another service",
+                now
+            )
+            .is_ok()
+        );
         assert!(read_ledger(root).is_empty());
         assert_eq!(
             read_history(root).last().map(|line| cell(line, "result")),
@@ -2320,7 +2346,7 @@ mod tests {
         assert!(!refused.message.contains("--note"), "{}", refused.message);
         let mut current = value.clone();
         amend_row(root, &mut current, Amend::default(), "looks fine👍", now).expect("amend");
-        retire_row(root, "pay-rule", "looks fine👍", now).expect("retire");
+        retire_row(root, Some("pay-rule"), "looks fine👍", now).expect("retire");
         assert!(waive(root, &["src/pay.mjs".to_owned()], "looks fine👍", now).is_ok());
     }
 

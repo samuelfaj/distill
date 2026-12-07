@@ -934,27 +934,7 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
                 are(array(aside.get("briefs")).len())
             )
         });
-        let why = if n < options.min_decisive {
-            if aside.is_some() {
-                format!(
-                    "{} left and {} needed",
-                    plural(n as usize, "decisive pair"),
-                    options.min_decisive
-                )
-            } else {
-                format!(
-                    "{}, {} needed",
-                    plural(n as usize, "decisive pair"),
-                    options.min_decisive
-                )
-            }
-        } else {
-            format!(
-                "p = {counted_p} over {}{}, not under {ALPHA}",
-                if aside.is_some() { "the " } else { "" },
-                plural(n as usize, "decisive pair")
-            )
-        };
+        let why = not_shown_reason(n, options.min_decisive, counted_p, aside.is_some());
         json!({ "word": "not shown", "withheld": false, "reasons": [format!("{kept}{why}")] })
     };
 
@@ -1339,6 +1319,35 @@ fn model_with_settings(model: &Value) -> String {
     }
 }
 
+/// Why a count did not reach "ahead", with the words upstream prints.
+fn not_shown_reason(n: u64, min_decisive: u64, p: f64, aside: bool) -> String {
+    if n < min_decisive {
+        if aside {
+            format!(
+                "{} {} left and {} {} needed",
+                plural(n as usize, "decisive pair"),
+                are(n as usize),
+                min_decisive,
+                are(min_decisive as usize)
+            )
+        } else {
+            format!(
+                "{}, {} {} needed",
+                plural(n as usize, "decisive pair"),
+                min_decisive,
+                are(min_decisive as usize)
+            )
+        }
+    } else {
+        format!(
+            "p = {p} over {}{}{}, not under {ALPHA}",
+            if aside { "the " } else { "" },
+            plural(n as usize, "decisive pair"),
+            if aside { " left" } else { "" }
+        )
+    }
+}
+
 fn pct(value: f64) -> String {
     format!("{value:.3}")
 }
@@ -1700,6 +1709,30 @@ mod tests {
             mtime_ms: None,
         };
         assert_eq!(decide(&item, &first, &second).outcome, "win");
+    }
+
+    #[test]
+    fn a_count_short_of_ahead_says_are_and_left_as_upstream_does() {
+        assert_eq!(
+            not_shown_reason(3, 6, 0.5, false),
+            "3 decisive pairs, 6 are needed"
+        );
+        assert_eq!(
+            not_shown_reason(1, 6, 0.5, false),
+            "1 decisive pair, 6 are needed"
+        );
+        assert_eq!(
+            not_shown_reason(3, 6, 0.5, true),
+            "3 decisive pairs are left and 6 are needed"
+        );
+        assert_eq!(
+            not_shown_reason(6, 6, 0.03125, false),
+            "p = 0.03125 over 6 decisive pairs, not under 0.05"
+        );
+        assert_eq!(
+            not_shown_reason(6, 6, 0.5, true),
+            "p = 0.5 over the 6 decisive pairs left, not under 0.05"
+        );
     }
 
     #[test]

@@ -796,40 +796,40 @@ fn run_viewport(
         if page.deadline_passed() {
             return Err(Fail::new(super::cdp::VIEWPORT_STOPPED));
         }
-        match run_step(
-            &mut page,
-            step,
-            &options.target,
-            options.timeout_ms,
-            touch,
-            &mut runner.current_width,
-        ) {
-            Ok(Some(shot)) => {
+        let outcome = (|| -> Result<(), Fail> {
+            if let Some(shot) = run_step(
+                &mut page,
+                step,
+                &options.target,
+                options.timeout_ms,
+                touch,
+                &mut runner.current_width,
+            )? {
                 page.sleep(Duration::from_millis(options.settle_ms / 2))?;
                 runner.snap(&mut page, options, texts, &shot, Vec::new(), true)?;
             }
-            Ok(None) => {}
-            Err(error) => {
-                if error.message == super::cdp::VIEWPORT_STOPPED {
-                    return Err(error);
-                }
-                let label = recipe::step_label(step);
-                runner.snap(
-                    &mut page,
-                    options,
-                    texts,
-                    &format!("step-{}-failed", index + 1),
-                    vec![finding(
-                        "stepFailed",
-                        "broken",
-                        "",
-                        "",
-                        format!("step {label} failed. {}", first_line(&error.message)),
-                    )],
-                    true,
-                )?;
-                break;
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            if error.message == super::cdp::VIEWPORT_STOPPED {
+                return Err(error);
             }
+            let label = recipe::step_label(step);
+            runner.snap(
+                &mut page,
+                options,
+                texts,
+                &format!("step-{}-failed", index + 1),
+                vec![finding(
+                    "stepFailed",
+                    "broken",
+                    "",
+                    "",
+                    format!("step {label} failed. {}", first_line(&error.message)),
+                )],
+                true,
+            )?;
+            break;
         }
         if page.deadline_passed() {
             return Err(Fail::new(super::cdp::VIEWPORT_STOPPED));
@@ -1483,6 +1483,55 @@ mod tests {
                 .unwrap_or_default()
                 .contains("took longer"),
             "{state}"
+        );
+    }
+
+    #[test]
+    fn a_failed_shot_keeps_the_earlier_states_and_names_the_step() {
+        let Some(path) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the failed-shot test did not run");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let page = temp.path().join("index.html");
+        fs::write(&page, "<h1>hi</h1>").expect("page");
+        let out = temp.path().join("shots");
+        fs::create_dir_all(&out).expect("out");
+        // A folder takes the second state's file name, so writing its screenshot fails.
+        fs::create_dir_all(out.join("custom-390x844-1x__second.png")).expect("blocking folder");
+        let launch = LaunchOptions { sound: false };
+        let mut browser = Browser::launch(&path, &launch).expect("launch");
+        let options = Options {
+            out_dir: out,
+            target: file_url(&page),
+            matrix_name: "custom".to_owned(),
+            viewports: parse_viewports("390x844").expect("viewport"),
+            steps: vec![json!({"shot": "second"})],
+            init_script: None,
+            init_script_file: None,
+            wait_for: None,
+            resize_test: false,
+            full_page: false,
+            checks: true,
+            sound: false,
+            settle_ms: 600,
+            timeout_ms: 20_000,
+            viewport_timeout_ms: 240_000,
+        };
+        let mut texts = Vec::new();
+        let viewports =
+            run_viewports(&mut browser, &path, &launch, &options, &mut texts).expect("run");
+        let states = viewports[0]["states"].as_array().expect("states");
+        assert_eq!(states.len(), 2, "{states:?}");
+        assert_eq!(states[0]["name"], "initial");
+        assert_eq!(states[1]["name"], "step-1-failed");
+        assert!(
+            states[1]["findings"][0]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("step {\"shot\":\"second\"} failed."),
+            "{}",
+            states[1]
         );
     }
 

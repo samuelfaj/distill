@@ -522,7 +522,8 @@ fn parse_url(input: &str) -> Option<Url> {
         });
     }
 
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    // WHATWG reads a backslash as a slash in an http or https address, so it ends the host too.
+    let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let host_port = authority
         .rsplit_once('@')
@@ -821,6 +822,7 @@ mod tests {
             "http://11.0.0.1/",
             "http://192.169.1.1/",
             "http://notlocal.com/",
+            "http://evil.com\\@localhost/",
             "ftp://192.168.1.1/",
         ] {
             assert!(!target_is_ours(root, target, None), "{target}");

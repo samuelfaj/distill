@@ -5,6 +5,7 @@ mod align;
 mod changes;
 mod check;
 mod claims;
+mod demo;
 mod diff;
 mod facts;
 mod info;
@@ -13,6 +14,7 @@ mod lint;
 mod markdown;
 mod model;
 mod moved;
+mod plan;
 mod profiles;
 mod report;
 mod rules;
@@ -22,6 +24,7 @@ mod strength;
 mod text;
 mod vocab;
 mod voice;
+mod voice_sheet;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -140,9 +143,12 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         "restore" => run_restore(ctx, rest),
         "claims" => ledger::run_claims(ctx, rest),
         "diff" => ledger::run_diff(ctx, rest),
+        "voice" => voice_sheet::run_voice(ctx, rest),
+        "plan" => plan::run_plan(ctx, rest),
         "words" => info::run_words(ctx, rest),
         "rules" => info::run_rules(ctx, rest),
         "profiles" => info::run_profiles(ctx, rest),
+        "demo" => demo::run_demo(ctx, rest),
         "--help" | "-h" | "help" => {
             ctx.say(USAGE);
             Ok(0)
@@ -513,7 +519,7 @@ pub(crate) fn no_arguments(command: &str, positionals: &[String]) -> Result<(), 
     }
 }
 
-fn number_option(
+pub(crate) fn number_option(
     value: Option<&str>,
     name: &str,
     fallback: Option<f64>,
@@ -567,7 +573,7 @@ fn read_pair(base: &Path, before: &str, after: &str) -> Result<(String, String),
     Ok((read_source_in(base, before)?, read_source_in(base, after)?))
 }
 
-fn structured_failure(command: &str, paths: &[String]) -> Option<Fail> {
+pub(crate) fn structured_failure(command: &str, paths: &[String]) -> Option<Fail> {
     for path in paths {
         if path != "-"
             && let Some(extension) = structured_extension(path)

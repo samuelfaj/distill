@@ -1438,18 +1438,32 @@ fn history_line(row: &Row) -> String {
 /// (upstream parses them all in one `parseArgs` call), so `mutate` accepts them
 /// too even though it uses only the root.
 fn without_verify_options(args: &[String]) -> Vec<String> {
+    const VALUES: &[&str] = &[
+        "file", "lines", "max", "seed", "jobs", "timeout", "edits", "min",
+    ];
     let mut kept = Vec::new();
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         index += 1;
-        let name = arg
-            .strip_prefix("--")
-            .map(|body| body.split('=').next().unwrap_or(body));
-        if matches!(name, Some("root" | "base" | "why")) {
-            if !arg.contains('=') {
-                index += 1;
+        if let Some(body) = arg.strip_prefix("--") {
+            let (name, inline) = match body.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (body, None),
+            };
+            if matches!(name, "root" | "base" | "why") {
+                if inline.is_none() {
+                    index += 1;
+                }
+                continue;
             }
-            continue;
+            if inline.is_none() && VALUES.contains(&name) {
+                kept.push(arg.clone());
+                if let Some(value) = args.get(index) {
+                    kept.push(value.clone());
+                    index += 1;
+                }
+                continue;
+            }
         }
         kept.push(arg.clone());
     }
@@ -2363,6 +2377,14 @@ mod tests {
         .map(|arg| (*arg).to_owned())
         .collect();
         assert_eq!(without_verify_options(&args), vec!["order".to_owned()]);
+        let args: Vec<String> = ["order", "--file", "--root", "--base", "main"]
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect();
+        assert_eq!(
+            without_verify_options(&args),
+            vec!["order".to_owned(), "--file".to_owned(), "--root".to_owned()]
+        );
     }
 
     #[test]

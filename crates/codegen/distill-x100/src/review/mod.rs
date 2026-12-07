@@ -1006,13 +1006,7 @@ mod tests {
         let (code, out, _) = run_in(
             project.path(),
             global.path(),
-            &[
-                "review-verify",
-                "--requested",
-                "m",
-                "--hours",
-                "1e12",
-            ],
+            &["review-verify", "--requested", "m", "--hours", "1e12"],
         );
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("unknown"), "{out}");

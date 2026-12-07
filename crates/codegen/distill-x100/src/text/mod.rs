@@ -145,7 +145,14 @@ Run "100x text --help" for every command."#;
 pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     match dispatch(ctx, argv) {
         Err(fail) => {
-            ctx.warn(format!("100x text: {}", fail.message));
+            if argv.iter().any(|arg| arg == "--json") {
+                let text =
+                    serde_json::to_string_pretty(&serde_json::json!({ "error": fail.message }))
+                        .unwrap_or_default();
+                ctx.say(text);
+            } else {
+                ctx.warn(format!("100x text: {}", fail.message));
+            }
             Ok(fail.code)
         }
         done => done,
@@ -1065,6 +1072,19 @@ mod tests {
             &["text", "lint", file, "--json", "--fail-above", "1000"],
         );
         assert_eq!(code, 0, "stderr: {err}");
+    }
+
+    #[test]
+    fn an_error_with_json_goes_to_stdout_as_json() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (code, out, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", "missing.md", "--json"],
+        );
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(err.is_empty(), "stderr: {err}");
+        assert_eq!(out, "{\n  \"error\": \"no such file: missing.md\"\n}\n");
     }
 
     #[test]

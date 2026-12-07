@@ -988,7 +988,7 @@ fn path_error(path: &Path, error: std::io::Error) -> Fail {
     if error.kind() == std::io::ErrorKind::NotFound {
         Fail::code(2, format!("no such file: {}", path.display()))
     } else {
-        Fail::from(error)
+        Fail::code(2, error.to_string())
     }
 }
 

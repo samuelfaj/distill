@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use super::check::{CheckOptions, check_rewrite};
 use super::lint::{LintOptions, lint_source};
+use super::path_error;
 use crate::{Fail, jsonfile};
 
 const ROOT: &str = ".unslop";
@@ -233,18 +234,20 @@ pub(crate) fn begin(
         .map_err(|message| Fail::code(2, format!("{file}: {message}")))?;
         sources.push((file.clone(), source, report));
     }
-    std::fs::create_dir_all(cwd.join(ROOT))?;
-    std::fs::write(cwd.join(ROOT).join(".gitignore"), "*\n")?;
+    let root_dir = cwd.join(ROOT);
+    std::fs::create_dir_all(&root_dir).map_err(|error| path_error(&root_dir, error))?;
+    let ignore = root_dir.join(".gitignore");
+    std::fs::write(&ignore, "*\n").map_err(|error| path_error(&ignore, error))?;
     let files_root = root.join("files");
-    std::fs::create_dir_all(&files_root)?;
+    std::fs::create_dir_all(&files_root).map_err(|error| path_error(&files_root, error))?;
     let mut entries = Vec::new();
     for (file, source, report) in &sources {
         let stored = stored_path(cwd, file);
         let target = files_root.join(&stored);
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).map_err(|error| path_error(parent, error))?;
         }
-        std::fs::copy(cwd.join(file), &target)?;
+        std::fs::copy(cwd.join(file), &target).map_err(|error| path_error(&target, error))?;
         let mut entry = Map::new();
         entry.insert("path".to_owned(), Value::String(file.clone()));
         entry.insert("stored".to_owned(), Value::String(stored));
@@ -523,7 +526,7 @@ pub(crate) fn restore(
     }
     for (path, (saved, file, _)) in &opened {
         let _ = path;
-        std::fs::copy(saved, file)?;
+        std::fs::copy(saved, file).map_err(|error| path_error(Path::new(file), error))?;
     }
     Ok(opened.into_iter().map(|(path, _)| path).collect())
 }

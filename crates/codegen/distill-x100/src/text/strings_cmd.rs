@@ -2,6 +2,7 @@
 //! `100x text strings`: export the editable strings of a file (upstream
 //! `lib/strings.mjs` and `runStrings`).
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -209,7 +210,7 @@ pub(crate) fn run_strings(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         listed.total - listed.editable.len()
     );
     if let Some(out) = parsed.value("out") {
-        std::fs::write(out, body)?;
+        std::fs::write(out, body).map_err(|error| super::path_error(Path::new(out), error))?;
         ctx.say(format!("wrote {out}: {summary}"));
         if let Some(note) = &listed.note {
             ctx.say(format!("note: {note}"));
@@ -227,6 +228,30 @@ pub(crate) fn run_strings(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn a_failed_write_exits_two_with_the_upstream_words() {
+        let temp = tempfile::tempdir().expect("temp");
+        let file = temp.path().join("en.json");
+        std::fs::write(&file, "{\"greeting\":\"Hello\"}\n").expect("write");
+        let out = temp.path().join("missing/en.json");
+        let (code, _, err) = run_in(
+            temp.path(),
+            temp.path(),
+            &[
+                "text",
+                "strings",
+                file.to_str().expect("path"),
+                "--out",
+                out.to_str().expect("path"),
+            ],
+        );
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(
+            err.contains(&format!("no such file: {}", out.display())),
+            "stderr: {err}"
+        );
+    }
 
     #[test]
     fn a_huge_offset_lists_no_strings_instead_of_panicking() {

@@ -25,10 +25,31 @@ fn option_name(id: &str) -> String {
     format!("X100_OPT_{id}")
 }
 
+/// `String(value)` in JavaScript: numbers lose a trailing `.0`, arrays join and objects are opaque.
 fn option_text(value: &Value) -> String {
     match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
         Value::String(text) => text.clone(),
-        other => other.to_string(),
+        Value::Number(number) => {
+            let float = number.as_f64().unwrap_or(0.0);
+            if float == 0.0 {
+                return "0".to_owned();
+            }
+            if float.fract() == 0.0 && float.abs() < 1e21 {
+                return format!("{float:.0}");
+            }
+            number.to_string()
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                other => option_text(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
     }
 }
 
@@ -430,9 +451,12 @@ mod tests {
     }
 
     #[test]
-    fn a_null_option_is_string_null_like_javascript() {
+    fn option_values_stringify_like_javascript() {
         assert_eq!(option_text(&Value::Null), "null");
         assert_eq!(option_text(&json!(true)), "true");
+        assert_eq!(option_text(&json!(1.0)), "1");
+        assert_eq!(option_text(&json!([1, "a", null, true])), "1,a,,true");
+        assert_eq!(option_text(&json!({"a": 1})), "[object Object]");
     }
 
     #[test]

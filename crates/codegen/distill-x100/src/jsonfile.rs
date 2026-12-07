@@ -43,11 +43,12 @@ pub fn bad_json(path: &Path, reason: &str, afterwards: &str) -> Fail {
 /// `Ok(None)`; a file that does not parse is a failure naming the file, worded
 /// the way Node words a syntax error.
 pub fn read_value(path: &Path, afterwards: &str) -> Result<Option<Value>, Fail> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(bad_json(path, &error.to_string(), afterwards)),
     };
+    let text = String::from_utf8_lossy(&bytes);
     serde_json::from_str(&text).map(Some).map_err(|error| {
         bad_json(
             path,
@@ -104,6 +105,31 @@ mod tests {
             format!(
                 "Invalid JSON in {shown}. Unexpected token ']', \"[1,]\" is not valid JSON. Fix the typo, or move the file aside with `mv {shown} {shown}.bad` and x."
             )
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_byte_is_replaced_not_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("run.json");
+        fs::write(&path, b"{\"a\":\"\xff\"}").expect("write");
+        let value = read_value(&path, "x").expect("ok").expect("some");
+        assert_eq!(
+            value.get("a").and_then(Value::as_str),
+            Some("\u{FFFD}")
+        );
+    }
+
+    #[test]
+    fn a_directory_named_like_a_json_file_is_a_bad_json_failure() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("run.json");
+        fs::create_dir_all(&path).expect("dir");
+        let error = read_value(&path, "x").expect_err("bad");
+        assert!(
+            error.message.starts_with("Invalid JSON in"),
+            "{}",
+            error.message
         );
     }
 }

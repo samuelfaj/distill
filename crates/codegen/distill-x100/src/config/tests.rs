@@ -278,6 +278,32 @@ fn a_corrupt_config_file_names_the_file() {
 }
 
 #[test]
+fn a_config_file_with_a_non_utf8_byte_is_read_lossily() {
+    let sandbox = Box::new();
+    fs::write(
+        sandbox.global_file(),
+        b"{\"review\":{\"model\":\"\xff\"}}",
+    )
+    .expect("write");
+    let (code, out, err) = sandbox.run(&["config", "get", "review.model"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "\u{FFFD}");
+}
+
+#[test]
+fn a_config_path_that_is_a_directory_is_reported_as_bad_json() {
+    let sandbox = Box::new();
+    fs::create_dir_all(sandbox.global_file()).expect("dir");
+    let (code, _, err) = sandbox.run(&["config", "print"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("Invalid JSON in"), "{err}");
+    assert!(
+        err.contains("config.json.bad` and the defaults apply again"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_json_typo_is_worded_the_way_node_words_it() {
     let sandbox = Box::new();
     for (shape, reason) in [

@@ -86,6 +86,7 @@ const OPPOSITES: &[(&str, &str)] = &[
     ("inside", "outside"),
     ("internal", "external"),
     ("local", "remote"),
+    ("faster quicker", "slower"),
     ("same", "different"),
 ];
 
@@ -440,6 +441,14 @@ pub(crate) fn swapped_modals(was: &[Modal], now: &[Modal]) -> Option<(String, St
 #[cfg(test)]
 mod tests {
     use super::rule_words_of;
+
+    #[test]
+    fn faster_and_slower_form_an_opposite_pair() {
+        let words = rule_words_of("faster slower");
+        assert_eq!(words.opposites.len(), 2);
+        assert_eq!(words.opposites[0].pair, words.opposites[1].pair);
+        assert_ne!(words.opposites[0].side, words.opposites[1].side);
+    }
 
     #[test]
     fn month_after_multibyte_window_does_not_panic() {

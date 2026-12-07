@@ -1148,6 +1148,24 @@ mod tests {
         )
     }
 
+    /// True when the server holding `token` still answers on `port`. A failed
+    /// connect alone cannot prove it stopped: another test's server may bind
+    /// the port as soon as this one frees it.
+    fn still_answers(port: u16, token: &str) -> bool {
+        let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.write_all(
+            format!("GET /t/{token}/api/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .as_bytes(),
+        );
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut reply = Vec::new();
+        let _ = stream.read_to_end(&mut reply);
+        status(&reply) == 200
+    }
+
     #[test]
     fn a_request_that_arrives_after_accept_is_still_read() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -1316,9 +1334,10 @@ mod tests {
         fs::create_dir_all(info.parent().expect("morning folder")).expect("folder");
         fs::write(&info, info_record(server.port, &server.url).to_string()).expect("record");
         let port = server.port;
+        let token = server.token.clone();
         shutdown(temp.path(), &mut server);
         assert!(!info.exists());
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(!still_answers(port, &token));
     }
 
     #[cfg(unix)]

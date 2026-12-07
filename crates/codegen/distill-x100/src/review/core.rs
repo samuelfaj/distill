@@ -496,9 +496,9 @@ fn model_of(target: Option<&Value>) -> Option<&str> {
 fn loop_json(info: &super::LoopInfo) -> Value {
     json!({
         "name": info.name.clone(),
-        "ask": info.ask.clone(),
-        "findings": info.findings.clone(),
-        "answers": info.answers.clone(),
+        "ask": info.ask.to_string_lossy(),
+        "findings": info.findings.to_string_lossy(),
+        "answers": info.answers.to_string_lossy(),
     })
 }
 
@@ -794,6 +794,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn loop_json_keeps_a_path_that_is_not_utf8() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        use std::path::PathBuf;
+
+        let path = PathBuf::from(OsString::from_vec(vec![b'/', 0xff, b'l']));
+        let info = super::super::LoopInfo {
+            name: "pass-1".to_owned(),
+            ask: path.clone(),
+            findings: path.clone(),
+            answers: path.clone(),
+        };
+        let value = loop_json(&info);
+        assert_eq!(value["ask"].as_str(), Some(path.to_string_lossy().as_ref()));
+    }
 
     #[test]
     fn findings_parse_from_headings_and_bullets() {

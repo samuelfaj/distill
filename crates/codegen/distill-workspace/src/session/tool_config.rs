@@ -10,13 +10,13 @@
 use crate::capability::{CapabilityMode, kind_allowed};
 use crate::config::SessionContextFactory;
 use crate::error::{WorkspaceError, WorkspaceResult};
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Arc;
 use distill_tools::registry::types::{
     FinalizedToolset, ToolConfig, ToolRegistryBuilder, ToolServerConfig,
 };
 use distill_tools::types::tool::ToolKind;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 /// Entry point for session creation: runs [`resolve_session_toolset_rebuild`] around a fresh factory-built terminal backend.
 /// The backend lives for the session; it is returned so the caller can store it on the session being created.
 /// Session-less resolves (the `__template__` catalog resolve in `connect_hub`) also use this entry and drop the returned backend with the toolset.
@@ -302,7 +302,10 @@ impl WorkspaceSessionContextFactory {
         }
     }
     /// Factory with auth: gen tools use the provider's live token.
-    pub fn with_auth(auth: distill_computer_hub_sdk::SharedAuthProvider, api_base_url: String) -> Self {
+    pub fn with_auth(
+        auth: distill_computer_hub_sdk::SharedAuthProvider,
+        api_base_url: String,
+    ) -> Self {
         Self {
             auth: Some(auth),
             api_base_url: Some(api_base_url),
@@ -496,8 +499,7 @@ fn build_proxy_headers(base_url: &str) -> indexmap::IndexMap<String, String> {
     headers
 }
 /// Enabled with default params unless `GROK_DISABLE_WEB_FETCH=1` is set.
-fn build_web_fetch_config() -> distill_tools::implementations::distill::web_fetch::WebFetchConfig
-{
+fn build_web_fetch_config() -> distill_tools::implementations::distill::web_fetch::WebFetchConfig {
     use distill_tools::implementations::distill::web_fetch::{WebFetchConfig, WebFetchParams};
     if std::env::var("GROK_DISABLE_WEB_FETCH").is_ok_and(|v| v == "1" || v == "true") {
         return WebFetchConfig::Disabled;
@@ -517,16 +519,16 @@ fn default_web_search_model() -> String {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use crate::config::SessionContextFactory;
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-    use tempfile::TempDir;
     use distill_tools::computer::local::{LocalFs, LocalTerminalBackend};
     use distill_tools::notification::ToolNotificationHandle;
     use distill_tools::registry::types::{
         SessionContext, ToolConfig, ToolRegistryBuilder, ToolServerConfig,
     };
     use distill_tools::types::tool::ToolKind;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use tempfile::TempDir;
     /// Test factory: builds a `SessionContext` rooted at a per-test temp dir.
     pub struct TestSessionContextFactory {
         pub temp: TempDir,
@@ -630,10 +632,10 @@ pub mod test_support {
 mod tests {
     use super::*;
     use crate::config::SessionContextFactory;
+    use distill_tools::types::tool::ToolKind;
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use distill_tools::types::tool::ToolKind;
     fn factory_for_test() -> Arc<dyn SessionContextFactory> {
         Arc::new(test_support::TestSessionContextFactory::new())
     }
@@ -674,10 +676,7 @@ mod tests {
     async fn resolve_session_toolset_mcp_merge_dedup_by_id_baseline_wins() {
         let factory = factory_for_test();
         let baseline = ToolServerConfig {
-            tools: vec![test_support::tc(
-                "Distill:read_file",
-                Some(ToolKind::Read),
-            )],
+            tools: vec![test_support::tc("Distill:read_file", Some(ToolKind::Read))],
             behavior_preset: None,
         };
         let mut mcp_dup = test_support::tc("Distill:read_file", Some(ToolKind::Read));
@@ -799,10 +798,7 @@ mod tests {
     #[test]
     fn resolve_session_toolset_mcp_edit_dropped_under_readonly() {
         let baseline = ToolServerConfig {
-            tools: vec![test_support::tc(
-                "Distill:read_file",
-                Some(ToolKind::Read),
-            )],
+            tools: vec![test_support::tc("Distill:read_file", Some(ToolKind::Read))],
             behavior_preset: None,
         };
         let mcp_edit = test_support::tc("mcp.editor", Some(ToolKind::Edit));
@@ -904,10 +900,7 @@ mod tests {
     #[test]
     fn hub_tool_dropped_under_readonly_because_kind_none() {
         let baseline = ToolServerConfig {
-            tools: vec![test_support::tc(
-                "Distill:read_file",
-                Some(ToolKind::Read),
-            )],
+            tools: vec![test_support::tc("Distill:read_file", Some(ToolKind::Read))],
             behavior_preset: None,
         };
         let hub = vec![test_support::tc("hub:remote_exec", None)];
@@ -958,10 +951,7 @@ mod tests {
     #[test]
     fn hub_tool_name_collision_with_baseline_skipped() {
         let baseline = ToolServerConfig {
-            tools: vec![test_support::tc(
-                "Distill:read_file",
-                Some(ToolKind::Read),
-            )],
+            tools: vec![test_support::tc("Distill:read_file", Some(ToolKind::Read))],
             behavior_preset: None,
         };
         let mut hub_tool = test_support::tc("hub:read_file_v2", None);

@@ -204,12 +204,7 @@ const fn tier_above(tier: Tier) -> Option<Tier> {
 }
 
 const fn mode_id(mode: ExecutionMode) -> &'static str {
-    match mode {
-        ExecutionMode::Normal => "normal",
-        ExecutionMode::Ultrafast => "ultrafast",
-        ExecutionMode::Ultracode => "ultracode",
-        ExecutionMode::Ultrasave => "ultrasave",
-    }
+    mode.id()
 }
 
 /// Lean modes, then Normal, then UltraCode.
@@ -217,7 +212,7 @@ pub(super) const fn mode_rank(mode: ExecutionMode) -> u8 {
     match mode {
         ExecutionMode::Ultrasave | ExecutionMode::Ultrafast => 0,
         ExecutionMode::Normal => 1,
-        ExecutionMode::Ultracode => 2,
+        ExecutionMode::Ultracode | ExecutionMode::X100 => 2,
     }
 }
 

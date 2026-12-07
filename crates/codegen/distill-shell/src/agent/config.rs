@@ -1081,7 +1081,9 @@ pub(crate) fn pinned_mode_settings(
     let section = match mode {
         ExecutionMode::Ultrasave => "ultrasave",
         ExecutionMode::Ultrafast => "ultrafast",
-        ExecutionMode::Normal | ExecutionMode::Ultracode => return PinnedModeSettings::default(),
+        ExecutionMode::Normal | ExecutionMode::Ultracode | ExecutionMode::X100 => {
+            return PinnedModeSettings::default();
+        }
     };
     let text = |value: &toml::Value| {
         Some(value.as_str()?.trim().to_owned()).filter(|value| !value.is_empty())
@@ -2496,6 +2498,13 @@ impl Config {
         self.resolve_subagent_limits(&sa, remote_settings.as_ref());
         self.subagents_enabled = sa.enabled;
         self.subagent_model_overrides = sa.models;
+        // The 100x judge falls back to the code reviewer's model.
+        if !self.subagent_model_overrides.contains_key("x100-judge")
+            && let Some(model) = self.subagent_model_overrides.get("code-reviewer").cloned()
+        {
+            self.subagent_model_overrides
+                .insert("x100-judge".to_owned(), model);
+        }
         self.subagent_toggle = sa.toggle;
         self.subagent_roles = sa.roles;
         self.subagent_personas = sa.personas;

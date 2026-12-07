@@ -315,7 +315,9 @@ fn format_cache_break(
             format!("tools or settings changed (items intact) · {gap} after the previous call")
         }
         (None, _) if cache_lifetime_secs.is_some_and(|lifetime| secs_since_previous < lifetime) => {
-            format!("items intact, not expired (request changed or evicted) · {gap} after the previous call")
+            format!(
+                "items intact, not expired (request changed or evicted) · {gap} after the previous call"
+            )
         }
         (None, _) => format!("expired (prefix intact) · {gap} after the previous call"),
     }

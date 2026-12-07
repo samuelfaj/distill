@@ -12,18 +12,18 @@ use crate::config::{MemoryConfig, SessionContextFactory};
 use crate::file_system::{AsyncFsWrapper, LocalFs};
 use crate::hub::{HubConfig, HubHandle};
 use crate::session::file_state::FileStateTracker;
+use distill_computer_hub_mcp_adapter::McpBridgeHandle;
+use distill_hunk_tracker::HunkTrackerHandle;
+use distill_mcp::servers::McpState;
+use distill_tool_protocol::ToolId;
+use distill_tool_runtime::WorkspaceViewerContext;
+use distill_tools::notification::AcknowledgedToolNotification;
+use distill_tools::notification::types::ToolNotificationHandle;
+use distill_tools::registry::types::{FinalizedToolset, ToolConfig, ToolServerConfig};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use distill_computer_hub_mcp_adapter::McpBridgeHandle;
-use distill_mcp::servers::McpState;
-use distill_tools::notification::AcknowledgedToolNotification;
-use distill_tools::notification::types::ToolNotificationHandle;
-use distill_tools::registry::types::{FinalizedToolset, ToolConfig, ToolServerConfig};
-use distill_hunk_tracker::HunkTrackerHandle;
-use distill_tool_protocol::ToolId;
-use distill_tool_runtime::WorkspaceViewerContext;
 /// Minimal result types for git error reporting (duplicated from shell session/result).
 pub mod result {
     use serde::Serialize;

@@ -1554,9 +1554,7 @@ pub(super) fn dispatch_dashboard_dispatch_slash(app: &mut AppView, text: String)
             vec![]
         }
         // The worker model is a saved preference, not a per-spawn choice.
-        CommandResult::Action(
-            action @ (Action::SetWorkerModel(..) | Action::ClearWorkerModel),
-        ) => {
+        CommandResult::Action(action @ (Action::SetWorkerModel(..) | Action::ClearWorkerModel)) => {
             let effects = dispatch(action, app);
             if let Some(d) = app.dashboard.as_mut() {
                 d.dispatch.set_text("");

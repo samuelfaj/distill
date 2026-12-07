@@ -572,8 +572,15 @@ mod chat_request_tests {
         );
         let body = serde_json::to_value(distill_sampling_types::build_messages_request(&request))
             .expect("request serializes");
-        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral", "{body:#}");
-        assert_eq!(body.to_string().matches("cache_control").count(), 1, "{body:#}");
+        assert_eq!(
+            body["system"][0]["cache_control"]["type"], "ephemeral",
+            "{body:#}"
+        );
+        assert_eq!(
+            body.to_string().matches("cache_control").count(),
+            1,
+            "{body:#}"
+        );
     }
 
     /// A system prompt update the main model has not answered would follow the summary request
@@ -638,16 +645,28 @@ mod output_cap_tests {
         let config = route(1_048_576, Some(943_718));
         let input = 636_227;
         let cap = compaction_output_cap(&config, input).expect("bounded");
-        assert!(input + u64::from(cap) + input / 10 <= 1_048_576, "cap {cap}");
+        assert!(
+            input + u64::from(cap) + input / 10 <= 1_048_576,
+            "cap {cap}"
+        );
         assert!(cap >= 300_000, "a summary still has ample room: {cap}");
     }
 
     /// Fallback: when the ceiling already fits, the request is exactly today's.
     #[test]
     fn a_ceiling_that_fits_is_left_alone() {
-        assert_eq!(compaction_output_cap(&route(1_048_576, Some(32_768)), 600_000), None);
-        assert_eq!(compaction_output_cap(&route(0, Some(943_718)), 600_000), None);
-        assert_eq!(compaction_output_cap(&route(1_048_576, None), 600_000), None);
+        assert_eq!(
+            compaction_output_cap(&route(1_048_576, Some(32_768)), 600_000),
+            None
+        );
+        assert_eq!(
+            compaction_output_cap(&route(0, Some(943_718)), 600_000),
+            None
+        );
+        assert_eq!(
+            compaction_output_cap(&route(1_048_576, None), 600_000),
+            None
+        );
     }
 
     /// An input that alone fills the window keeps today's request: its
@@ -655,7 +674,10 @@ mod output_cap_tests {
     /// budget would only come back truncated.
     #[test]
     fn an_input_that_fills_the_window_keeps_the_overflow_path() {
-        assert_eq!(compaction_output_cap(&route(200_000, Some(64_000)), 199_000), None);
+        assert_eq!(
+            compaction_output_cap(&route(200_000, Some(64_000)), 199_000),
+            None
+        );
     }
 }
 
@@ -769,7 +791,10 @@ fn compaction_conversation_request(
         temperature: Some(1.0),
         max_output_tokens: output_cap,
         reasoning_effort: sampling_config.reasoning_effort,
-        x_grok_conv_id: Some(crate::sampling::conv_id_for(&session_id.to_string(), &cache_key)),
+        x_grok_conv_id: Some(crate::sampling::conv_id_for(
+            &session_id.to_string(),
+            &cache_key,
+        )),
         x_grok_req_id: Some(format!("distill-compact-{}", uuid::Uuid::new_v4())),
         x_grok_session_id: Some(session_id.to_string()),
         x_grok_agent_id: Some(distill_telemetry::id::agent_id()),

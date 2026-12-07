@@ -280,7 +280,9 @@ impl SessionActor {
         let signals = self.signals_handle().snapshot().await.unwrap_or_default();
         let size = signals
             .active_context_window_tokens
-            .or_else(|| (signals.context_window_tokens > 0).then_some(signals.context_window_tokens))
+            .or_else(|| {
+                (signals.context_window_tokens > 0).then_some(signals.context_window_tokens)
+            })
             .or(configured_size)
             .unwrap_or(0);
         if size == 0 {

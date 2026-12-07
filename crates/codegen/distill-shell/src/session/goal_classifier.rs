@@ -77,8 +77,7 @@ const GOAL_VERIFIER_PROMPT_TEMPLATE: &str = include_str!("templates/goal_verifie
 
 /// The UltraCode turn lens: one turn's patch judged against the user's request,
 /// refuting only for a defect, an unmet explicit requirement or a bad check.
-const TURN_REVIEW_PROMPT_TEMPLATE: &str =
-    include_str!("templates/ultracode_turn_review_prompt.md");
+const TURN_REVIEW_PROMPT_TEMPLATE: &str = include_str!("templates/ultracode_turn_review_prompt.md");
 
 /// Override via `GROK_GOAL_VERIFIER_N` (clamped 1..=5) or the remote `goal_verifier_count` setting.
 /// A lone outlier in either direction (one rubber-stamp or one false refute) cannot decide the outcome.
@@ -718,7 +717,10 @@ impl Finding {
     /// A demonstrable defect in shipped behavior or a stub left in, as opposed
     /// to a missing test or piece of evidence (`gap`).
     fn is_defect(&self) -> bool {
-        matches!(self.kind.trim().to_ascii_lowercase().as_str(), "bug" | "todo")
+        matches!(
+            self.kind.trim().to_ascii_lowercase().as_str(),
+            "bug" | "todo"
+        )
     }
 
     fn is_empty(&self) -> bool {
@@ -1216,7 +1218,9 @@ pub(crate) fn render_harness_checks(
         let tail: String = check.excerpt.chars().skip(skip).collect();
         let command = evidence::sanitize_final_response(&check.command).replace('\n', " ");
         let tail = evidence::sanitize_final_response(tail.trim());
-        out.push_str(&format!("- `{command}` {outcome} ({freshness}); end of output:\n"));
+        out.push_str(&format!(
+            "- `{command}` {outcome} ({freshness}); end of output:\n"
+        ));
         for line in tail.lines() {
             out.push_str("    ");
             out.push_str(line);
@@ -1228,7 +1232,10 @@ pub(crate) fn render_harness_checks(
 
 /// Latest modification time among the delivered files, the reference point
 /// for whether a recorded check ran on the current code.
-async fn last_change_of(workspace_root: &Path, changed_files: &[String]) -> Option<std::time::SystemTime> {
+async fn last_change_of(
+    workspace_root: &Path,
+    changed_files: &[String],
+) -> Option<std::time::SystemTime> {
     let mut latest = None;
     for path in changed_files.iter().take(CHANGED_FILES_MTIME_MAX) {
         if let Ok(modified) = tokio::fs::metadata(workspace_root.join(path))

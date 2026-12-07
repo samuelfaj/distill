@@ -823,8 +823,14 @@ fn session_restored_does_not_consume_flag_and_defers_to_load() {
     );
     assert_eq!(count_extension_fetches(&effects), 0);
     assert!(expect_agent(&app, id).pending_extensions_fetch);
-    assert_eq!(expect_agent(&app, id).session.models.current, Some(acp::ModelId::new("session-main")));
-    assert_eq!(expect_agent(&app, id).session.models.worker_model, Some(acp::ModelId::new("session-worker")));
+    assert_eq!(
+        expect_agent(&app, id).session.models.current,
+        Some(acp::ModelId::new("session-main"))
+    );
+    assert_eq!(
+        expect_agent(&app, id).session.models.worker_model,
+        Some(acp::ModelId::new("session-worker"))
+    );
     assert!(
         effects
             .iter()

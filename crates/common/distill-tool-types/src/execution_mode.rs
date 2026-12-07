@@ -16,6 +16,11 @@ pub enum ExecutionMode {
     Ultrafast,
     Ultracode,
     Ultrasave,
+    /// The 100x pipeline: the 100x skill loaded for the session, a proof
+    /// ledger the harness enforces, a judge on another model, and a run kept
+    /// going until `100x finish`. Only a user picks it; Auto never does.
+    #[serde(rename = "100x", alias = "x100")]
+    X100,
 }
 
 /// Relative commands are resolved against the server's current session mode.
@@ -29,11 +34,12 @@ pub enum ExecutionModeOperation {
 }
 
 impl ExecutionMode {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Normal,
         Self::Ultrafast,
         Self::Ultracode,
         Self::Ultrasave,
+        Self::X100,
     ];
 
     pub fn label(self) -> &'static str {
@@ -42,22 +48,33 @@ impl ExecutionMode {
             Self::Ultrafast => "UltraFast",
             Self::Ultracode => "UltraCode",
             Self::Ultrasave => "UltraSave",
+            Self::X100 => "100x",
         }
     }
 
     /// The serialized id (`ultrafast`), as config keys and records name the mode.
-    pub fn id(self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         match self {
             Self::Normal => "normal",
             Self::Ultrafast => "ultrafast",
             Self::Ultracode => "ultracode",
             Self::Ultrasave => "ultrasave",
+            Self::X100 => "100x",
         }
     }
 
     /// The mode a serialized id names; `None` for anything else.
     pub fn from_id(id: &str) -> Option<Self> {
+        if id == "x100" {
+            return Some(Self::X100);
+        }
         Self::ALL.into_iter().find(|mode| mode.id() == id)
+    }
+
+    /// Modes Auto may pick. 100x changes what a request produces (a whole
+    /// pipeline run), so only the user selects it.
+    pub fn auto_selectable(self) -> bool {
+        !matches!(self, Self::X100)
     }
 }
 
@@ -72,6 +89,8 @@ pub enum ExecutionModeChoice {
     Ultrafast,
     Ultracode,
     Ultrasave,
+    #[serde(rename = "100x", alias = "x100")]
+    X100,
 }
 
 impl ExecutionModeChoice {
@@ -83,6 +102,7 @@ impl ExecutionModeChoice {
             Self::Ultrafast => Some(ExecutionMode::Ultrafast),
             Self::Ultracode => Some(ExecutionMode::Ultracode),
             Self::Ultrasave => Some(ExecutionMode::Ultrasave),
+            Self::X100 => Some(ExecutionMode::X100),
         }
     }
 
@@ -103,6 +123,7 @@ impl From<ExecutionMode> for ExecutionModeChoice {
             ExecutionMode::Ultrafast => Self::Ultrafast,
             ExecutionMode::Ultracode => Self::Ultracode,
             ExecutionMode::Ultrasave => Self::Ultrasave,
+            ExecutionMode::X100 => Self::X100,
         }
     }
 }
@@ -139,6 +160,7 @@ impl AtomicExecutionMode {
             1 => ExecutionMode::Ultrafast,
             2 => ExecutionMode::Ultracode,
             3 => ExecutionMode::Ultrasave,
+            4 => ExecutionMode::X100,
             _ => unreachable!("only ExecutionMode values can be stored"),
         }
     }
@@ -316,6 +338,30 @@ pub enum TurnEndVerification {
     /// An independent reviewer judges the turn's patch (UltraCode v2 turn
     /// review; `[modes.ultracode] contract = "v2"` also turns it on).
     IndependentReview,
+    /// The proof ledger's gate first, then the independent review. While a
+    /// 100x run is open its judge rounds review the work, so only the gate runs.
+    ProofThenReview,
+}
+
+/// Whether the proof ledger (`verify/ledger.tsv`) is enforced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofPolicy {
+    Off,
+    /// A changed code file with no rule gets a notice when it is written, and
+    /// the turn is not verified while a rule covering changed code is not
+    /// `holds` or a changed code file has no rule.
+    Enforce,
+}
+
+/// Which model reviews a turn or judges a 100x round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JudgeModel {
+    /// The configured reviewer pool, else the session's model.
+    Configured,
+    /// A model other than the session's when one is configured
+    /// (`[subagents.models] x100-judge`, then `code-reviewer`); the same
+    /// model only as a recorded self-review.
+    OtherThanSession,
 }
 
 /// How a mode responds to a failure signal within a turn.
@@ -338,6 +384,8 @@ pub enum SubagentDepth {
     /// No subagents: the session does the work itself. A lone child costs its
     /// start-up and the hand-back, which is all the time a quick task has.
     None,
+    /// Two levels: a 100x night's children start their own judges.
+    Two,
 }
 
 /// Fields that follow the EFFECTIVE mode, so they also apply under Auto:
@@ -357,6 +405,14 @@ pub struct RuntimePolicy {
     /// Skill descriptors offered per request; `None` keeps the default limit
     /// (`MODEL_SKILL_DESCRIPTOR_LIMIT`), `Some(4)` in the lean modes today.
     pub skill_descriptor_cap: Option<u8>,
+    pub proof: ProofPolicy,
+    pub judge: JudgeModel,
+    /// A skill whose descriptor is always offered and whose body the session
+    /// states once (`100x` in 100x mode).
+    pub session_skill: Option<&'static str>,
+    /// Whether a turn that ends while a 100x run is open (`.100x/` without
+    /// `finished.json`) is continued with the run's next step.
+    pub run_driver: bool,
 }
 
 /// Fields that change the cached prompt prefix (tool list, directive, model,
@@ -388,7 +444,10 @@ pub struct ModePolicy {
 impl ModePolicy {
     /// What the code does today for `mode`.
     pub const fn today(mode: ExecutionMode) -> Self {
-        use ExecutionMode::{Normal, Ultracode, Ultrafast, Ultrasave};
+        use ExecutionMode::{Normal, Ultracode, Ultrafast, Ultrasave, X100};
+        if matches!(mode, X100) {
+            return Self::x100();
+        }
         let lean = matches!(mode, Ultrafast | Ultrasave);
         Self {
             runtime: RuntimePolicy {
@@ -405,20 +464,20 @@ impl ModePolicy {
                     when_silent: SilentEffort::Level(match mode {
                         Ultrasave | Ultrafast => EffortLevel::Low,
                         Normal => EffortLevel::Medium,
-                        Ultracode => EffortLevel::High,
+                        Ultracode | X100 => EffortLevel::High,
                     }),
                     lean: match mode {
                         Normal => EffortLean::Balanced,
                         Ultrasave => EffortLean::Money,
                         Ultrafast => EffortLean::Time,
-                        Ultracode => EffortLean::Correctness,
+                        Ultracode | X100 => EffortLean::Correctness,
                     },
                     idle_rounds_keep_level: false,
                 },
                 tier_routing: match mode {
                     Ultrasave => TierRouting::Cheapest,
                     Ultrafast => TierRouting::Fastest,
-                    Normal | Ultracode => TierRouting::Off,
+                    Normal | Ultracode | X100 => TierRouting::Off,
                 },
                 jev: JevWaitPolicy {
                     await_turn_start: true,
@@ -438,8 +497,13 @@ impl ModePolicy {
                     Normal => SubagentDepth::Default,
                     Ultrafast | Ultrasave => SubagentDepth::One,
                     Ultracode => SubagentDepth::Max,
+                    X100 => SubagentDepth::Two,
                 },
                 skill_descriptor_cap: if lean { Some(4) } else { None },
+                proof: ProofPolicy::Off,
+                judge: JudgeModel::Configured,
+                session_skill: None,
+                run_driver: false,
             },
             prefix: PrefixPolicy {
                 lean_tools: lean,
@@ -450,13 +514,29 @@ impl ModePolicy {
         }
     }
 
+    /// The 100x row, the same today and on v2: UltraCode's v2 effort and
+    /// context, plus the proof ledger, a judge on another model, the 100x
+    /// skill stated for the session, the run driver and two subagent levels.
+    const fn x100() -> Self {
+        let mut row = Self::v2(ExecutionMode::Ultracode);
+        let runtime = &mut row.runtime;
+        runtime.turn_end = TurnEndVerification::ProofThenReview;
+        runtime.subagent_depth = SubagentDepth::Two;
+        runtime.proof = ProofPolicy::Enforce;
+        runtime.judge = JudgeModel::OtherThanSession;
+        runtime.session_skill = Some("100x");
+        runtime.run_driver = true;
+        row.prefix.directive = ExecutionMode::X100;
+        row
+    }
+
     /// The target row for `mode`. Normal's equals its `today` row.
     pub const fn v2(mode: ExecutionMode) -> Self {
         let mut row = Self::today(mode);
         let runtime = &mut row.runtime;
         runtime.effort.idle_rounds_keep_level = !matches!(mode, ExecutionMode::Normal);
         match mode {
-            ExecutionMode::Normal => {}
+            ExecutionMode::Normal | ExecutionMode::X100 => {}
             ExecutionMode::Ultrafast => {
                 runtime.effort.cadence = EffortCadence::PerTurn;
                 runtime.effort.ceiling = Some(EffortLevel::Medium);
@@ -594,6 +674,10 @@ impl ModePolicy {
                 "skill_descriptor_cap",
                 a.skill_descriptor_cap != b.skill_descriptor_cap,
             ),
+            ("proof", a.proof != b.proof),
+            ("judge", a.judge != b.judge),
+            ("session_skill", a.session_skill != b.session_skill),
+            ("run_driver", a.run_driver != b.run_driver),
             ("prefix.lean_tools", p.lean_tools != q.lean_tools),
             ("prefix.model_key", p.model_key != q.model_key),
             (
@@ -653,6 +737,39 @@ mod tests {
                 "{mode:?} declares a target"
             );
         }
+    }
+
+    /// 100x has one row: `[modes] v2` never changes what it enforces.
+    #[test]
+    fn the_100x_row_is_the_same_on_both_rows_and_enforces_the_pipeline() {
+        let row = ModePolicy::today(ExecutionMode::X100);
+        assert_eq!(row, ModePolicy::v2(ExecutionMode::X100));
+        let runtime = row.runtime;
+        assert_eq!(runtime.turn_end, TurnEndVerification::ProofThenReview);
+        assert_eq!(runtime.proof, ProofPolicy::Enforce);
+        assert_eq!(runtime.judge, JudgeModel::OtherThanSession);
+        assert_eq!(runtime.session_skill, Some("100x"));
+        assert!(runtime.run_driver);
+        assert_eq!(runtime.subagent_depth, SubagentDepth::Two);
+        // UltraCode's v2 effort and context carry over.
+        let ultracode = ModePolicy::v2(ExecutionMode::Ultracode).runtime;
+        assert_eq!(runtime.effort, ultracode.effort);
+        assert_eq!(runtime.context, ultracode.context);
+        for mode in ExecutionMode::ALL {
+            if mode != ExecutionMode::X100 {
+                let other = ModePolicy::v2(mode).runtime;
+                assert_eq!(other.proof, ProofPolicy::Off, "{mode:?}");
+                assert!(!other.run_driver, "{mode:?}");
+                assert_eq!(other.session_skill, None, "{mode:?}");
+            }
+        }
+        assert!(!ExecutionMode::X100.auto_selectable());
+        assert_eq!(ExecutionMode::from_id("100x"), Some(ExecutionMode::X100));
+        assert_eq!(ExecutionMode::from_id("x100"), Some(ExecutionMode::X100));
+        assert_eq!(
+            serde_json::from_str::<ExecutionModeChoice>("\"x100\"").unwrap(),
+            ExecutionModeChoice::X100
+        );
     }
 
     /// Normal is the reference the Ultra modes are measured against: its
@@ -716,7 +833,10 @@ mod tests {
     fn today_rows_match_the_code() {
         let row = |mode| ModePolicy::today(mode).runtime;
         for mode in ExecutionMode::ALL {
-            assert_eq!(row(mode).effort.quantile, JEV_CHOICE_QUANTILE);
+            // 100x has one row, built from UltraCode's v2 row.
+            if mode != ExecutionMode::X100 {
+                assert_eq!(row(mode).effort.quantile, JEV_CHOICE_QUANTILE);
+            }
             assert_eq!(row(mode).jev.deadline_ms, 4_000);
         }
         assert_eq!(

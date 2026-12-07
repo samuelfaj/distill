@@ -1,10 +1,10 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 pub mod codex;
 pub mod cursor_rules_on_read;
-pub mod editor_infra;
 pub mod distill;
 pub mod distill_concise;
 pub mod distill_hashline;
+pub mod editor_infra;
 pub mod lsp;
 pub mod memory;
 pub mod opencode;

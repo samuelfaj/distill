@@ -5,12 +5,23 @@ const BUDGET: Duration = Duration::from_secs(30);
 
 fn git_ok(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new(crate::util::subprocess::git_bin())
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .current_dir(dir)
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
@@ -50,10 +61,17 @@ async fn a_dirty_tree_yields_only_the_turns_changes() {
     let dir = dirty_repo();
     let root = dir.path();
     let snapshot = capture_turn_snapshot(root, BUDGET).await;
-    assert!(matches!(snapshot, TurnSnapshot::Tree { .. }), "{snapshot:?}");
+    assert!(
+        matches!(snapshot, TurnSnapshot::Tree { .. }),
+        "{snapshot:?}"
+    );
 
     // The turn: a shell-style edit, a new file and a deletion.
-    std::fs::write(root.join("a.rs"), "fn a() { /* user's unstaged edit */ turn(); }\n").unwrap();
+    std::fs::write(
+        root.join("a.rs"),
+        "fn a() { /* user's unstaged edit */ turn(); }\n",
+    )
+    .unwrap();
     std::fs::write(root.join("new.rs"), "fn new() {}\n").unwrap();
     std::fs::remove_file(root.join("b.rs")).unwrap();
 
@@ -66,10 +84,16 @@ async fn a_dirty_tree_yields_only_the_turns_changes() {
         diff.contains("-fn a() { /* user's unstaged edit */ }"),
         "the base is the pre-turn tree, not HEAD: {diff}"
     );
-    assert!(!diff.contains("-fn a() {}"), "HEAD content must not appear: {diff}");
+    assert!(
+        !diff.contains("-fn a() {}"),
+        "HEAD content must not appear: {diff}"
+    );
     assert!(diff.contains("-fn b() { /* user's staged edit */ }"));
     assert!(diff.contains("+fn new() {}"));
-    assert!(!diff.contains("notes.txt"), "pre-turn untracked files are not the turn's");
+    assert!(
+        !diff.contains("notes.txt"),
+        "pre-turn untracked files are not the turn's"
+    );
 }
 
 /// Snapshot and patch capture never touch what the user owns: the index file
@@ -111,7 +135,9 @@ async fn a_subdirectory_session_sees_the_whole_repository() {
     std::fs::create_dir(root.join("sub")).unwrap();
     let snapshot = capture_turn_snapshot(&root.join("sub"), BUDGET).await;
     std::fs::write(root.join("top.rs"), "fn top() {}\n").unwrap();
-    let patch = capture_turn_patch(&root.join("sub"), &snapshot).await.unwrap();
+    let patch = capture_turn_patch(&root.join("sub"), &snapshot)
+        .await
+        .unwrap();
     assert_eq!(patch.changes.changed_files, vec!["top.rs"]);
 }
 

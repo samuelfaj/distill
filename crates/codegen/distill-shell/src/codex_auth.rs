@@ -440,7 +440,10 @@ pub fn is_logged_in() -> bool {
 /// satisfies this predicate.
 pub fn sampling_config_has_credentials(config: &crate::sampling::SamplerConfig) -> bool {
     let has_oauth = is_trusted_inference_base_url(&config.base_url)
-        && config.bearer_resolver.as_ref().is_some_and(|resolver| resolver.current_auth().is_some());
+        && config
+            .bearer_resolver
+            .as_ref()
+            .is_some_and(|resolver| resolver.current_auth().is_some());
     let has_byok = config.bearer_resolver.is_none() && config.api_key.is_some();
     has_oauth || has_byok
 }
@@ -1556,10 +1559,7 @@ fn parse_codex_cli_version(output: &str) -> Option<String> {
 fn minimum_codex_client_version(installed: Option<String>) -> String {
     let default = semver::Version::parse(DEFAULT_CODEX_CLIENT_VERSION).unwrap();
     installed
-        .filter(|version| {
-            semver::Version::parse(version)
-                .is_ok_and(|version| version >= default)
-        })
+        .filter(|version| semver::Version::parse(version).is_ok_and(|version| version >= default))
         .unwrap_or_else(|| DEFAULT_CODEX_CLIENT_VERSION.to_owned())
 }
 
@@ -1685,7 +1685,10 @@ mod tests {
             minimum_codex_client_version(Some("0.171.0".to_owned())),
             "0.171.0"
         );
-        assert_eq!(minimum_codex_client_version(None), DEFAULT_CODEX_CLIENT_VERSION);
+        assert_eq!(
+            minimum_codex_client_version(None),
+            DEFAULT_CODEX_CLIENT_VERSION
+        );
     }
 
     #[test]

@@ -176,7 +176,9 @@ where
     }
 }
 /// Grep's number schemas and `u32` deserializer moved to `distill-tool-types` with the grep types
-pub use distill_tool_types::{LenientNumberSchema, LenientNumberSchemaMin0, deserialize_lenient_u32};
+pub use distill_tool_types::{
+    LenientNumberSchema, LenientNumberSchemaMin0, deserialize_lenient_u32,
+};
 /// Lenient boolean deserializers (shared via `distill-tool-types`), re-exported so
 /// fields reference them under the same `crate::types::schema::` path as above.
 pub use distill_tool_types::{deserialize_lenient_bool, deserialize_lenient_option_bool};

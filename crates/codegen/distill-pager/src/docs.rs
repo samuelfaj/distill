@@ -324,7 +324,8 @@ mod tests {
             doc.content
         );
         assert!(
-            !doc.content.contains("Existing delegation and capability limits still apply."),
+            !doc.content
+                .contains("Existing delegation and capability limits still apply."),
             "the guide must not take the override back: {}",
             doc.content
         );

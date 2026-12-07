@@ -460,7 +460,10 @@ pub(crate) fn handle(msg: AcpClientMessage, app: &mut AppView) -> bool {
                             confirm_context_used(child_view, tokens);
                         }
                         if let acp::SessionUpdate::UsageUpdate(ref usage) = notif.request.update {
-                            child_view.session.models.override_context_window(usage.size);
+                            child_view
+                                .session
+                                .models
+                                .override_context_window(usage.size);
                             child_view.apply_context_used(usage.used, usage.size);
                             child_view.apply_cache_rate(usage);
                         }
@@ -712,10 +715,16 @@ fn handle_execution_mode_changed(notif: &acp::ExtNotification, app: &mut AppView
     let Some(session_id) = parsed.get("sessionId").and_then(|v| v.as_str()) else {
         return false;
     };
-    let Some(mode) = parsed.get("mode").and_then(|v| serde_json::from_value(v.clone()).ok()) else {
+    let Some(mode) = parsed
+        .get("mode")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+    else {
         return false;
     };
-    let reason = parsed.get("reason").and_then(|v| v.as_str()).unwrap_or_default();
+    let reason = parsed
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     let sid = acp::SessionId::new(session_id.to_string());
     let Some(SessionMatch::Root(id)) = find_session_match(app, &sid) else {
         return false;

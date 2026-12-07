@@ -223,7 +223,9 @@ pub(super) async fn pump_local_tasks() {
 /// a lookup runs at low, code from clear requirements at medium, a diagnosis
 /// at high.
 fn controlled_effort_answer(effort: &str) -> distill_workspace::jev::JevAnswerSet {
-    use distill_workspace::jev::catalog::battery::{STEP_KIND_QUESTION, WRONG_STEP_COSTLY_QUESTION};
+    use distill_workspace::jev::catalog::battery::{
+        STEP_KIND_QUESTION, WRONG_STEP_COSTLY_QUESTION,
+    };
     let kind = match effort {
         "low" => "lookup",
         "medium" => "implement",
@@ -376,8 +378,14 @@ async fn controlled_routes_are_captured_on_the_wire() {
                 Some(controlled_effort_answer("low")),
             ]);
 
-            for (expected_effort, auto) in [(Some("high"), true), (Some("low"), true), (Some("high"), false)] {
-                actor.jev_effort_auto.store(auto, std::sync::atomic::Ordering::Relaxed);
+            for (expected_effort, auto) in [
+                (Some("high"), true),
+                (Some("low"), true),
+                (Some("high"), false),
+            ] {
+                actor
+                    .jev_effort_auto
+                    .store(auto, std::sync::atomic::Ordering::Relaxed);
                 if !auto {
                     let mut pinned = actor
                         .chat_state_handle
@@ -659,9 +667,11 @@ async fn failed_utility_child_round_resubmits_on_its_own_model_and_stays_there()
             );
             let rows = actor.jev_ledger.borrow_mut().take_rows();
             assert!(rows.iter().any(|row| row.model == "local-model"));
-            assert!(rows.iter().any(|row| {
-                row.model == "main-model" && row.effort.as_deref() == Some("high")
-            }));
+            assert!(
+                rows.iter().any(|row| {
+                    row.model == "main-model" && row.effort.as_deref() == Some("high")
+                })
+            );
             actor.prepare_sampler_for_turn().await;
             let signals = actor
                 .signals_handle()
@@ -857,10 +867,12 @@ async fn a_utility_child_with_a_secret_in_its_history_stays_on_its_own_model() {
                         arguments: r#"{"path":".env"}"#.into(),
                     },
                 ]));
-            actor.chat_state_handle.push_tool_result(ConversationItem::tool_result(
-                "call_read",
-                "OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789",
-            ));
+            actor
+                .chat_state_handle
+                .push_tool_result(ConversationItem::tool_result(
+                    "call_read",
+                    "OPENAI_API_KEY=sk-proj-FAKEKEYabcdefghijklmnopqrstuvwxyz0123456789",
+                ));
 
             for _ in 0..2 {
                 actor.prepare_sampler_for_turn().await;

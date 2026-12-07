@@ -667,7 +667,8 @@ impl SessionActor {
         let mut ledger = self.jev_ledger.borrow_mut();
         if !matches!(
             mode,
-            distill_tool_types::ExecutionMode::Ultrafast | distill_tool_types::ExecutionMode::Ultrasave
+            distill_tool_types::ExecutionMode::Ultrafast
+                | distill_tool_types::ExecutionMode::Ultrasave
         ) {
             ledger.auto_full_tools_sent = true;
             return defs;

@@ -232,14 +232,11 @@ pub fn side_border_color(theme: &Theme, phase: f32) -> ratatui::style::Color {
 
 /// Border glyph color at perimeter position `t` in `[0, 1)` while the Ultracode band is centered at `phase`.
 /// Base is `theme.accent_thinking`; a raised-cosine band blends toward a lighter tint. Themes whose colors cannot be blended (named ANSI) stay on the base.
-pub fn ultracode_border_color(
-    theme: &Theme,
-    t: f32,
-    phase: f32,
-) -> ratatui::style::Color {
+pub fn ultracode_border_color(theme: &Theme, t: f32, phase: f32) -> ratatui::style::Color {
     let base = theme.accent_thinking;
-    let highlight = crate::render::color::blend_color(base, ratatui::style::Color::Rgb(255, 255, 255), 0.6)
-        .unwrap_or(base);
+    let highlight =
+        crate::render::color::blend_color(base, ratatui::style::Color::Rgb(255, 255, 255), 0.6)
+            .unwrap_or(base);
     let d = (t - phase).rem_euclid(1.0);
     let d = d.min(1.0 - d);
     let half = ULTRACODE_BAND / 2.0;
@@ -1398,7 +1395,6 @@ impl PromptWidget {
             .registry_mut()
             .set_dashboard_visible(visible);
     }
-
 
     /// Replace the restricted slash-command deny list (see [`crate::slash::registry::CommandRegistry::set_restricted_commands`]).
     pub(crate) fn set_restricted_commands(&mut self, names: &[String]) {
@@ -3644,7 +3640,10 @@ impl PromptWidget {
             } else {
                 tiers.execution_mode_choice.label().to_owned()
             };
-            left_spans.push(Span::styled(format!("Mode: {mode_label}"), execution_mode_style));
+            left_spans.push(Span::styled(
+                format!("Mode: {mode_label}"),
+                execution_mode_style,
+            ));
             left_spans.push(Span::styled(" | ", sep_style));
             change_start = Some(Line::from(left_spans.clone()).width() as u16);
             left_spans.push(Span::styled(

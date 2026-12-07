@@ -21,10 +21,10 @@
 
 use std::sync::Arc;
 
+use distill_tool_types::{SubagentCapabilityMode, SubagentIsolationMode, WaitMode};
 use educe::Educe;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use distill_tool_types::{SubagentCapabilityMode, SubagentIsolationMode, WaitMode};
 
 use crate::register_resource;
 
@@ -291,6 +291,8 @@ impl ExecutionPolicy {
             SubagentDepth::Default => self.off_max_depth,
             SubagentDepth::One => self.max_depth.min(self.off_max_depth).min(1),
             SubagentDepth::Max => self.max_depth,
+            // A 100x night's children start their own judges.
+            SubagentDepth::Two => self.max_depth.max(2),
             SubagentDepth::None => return 0,
         };
         self.explicit_nesting_ceiling
@@ -1179,11 +1181,7 @@ impl std::fmt::Debug for SubagentForegroundWait {
     }
 }
 
-register_resource!(
-    "distill",
-    "SubagentForegroundWait",
-    SubagentForegroundWait
-);
+register_resource!("distill", "SubagentForegroundWait", SubagentForegroundWait);
 
 /// Carries the current parent prompt/turn ID for TaskTool subagent scoping. Set by distill-shell
 /// immediately before a prompt turn begins executing so subagents launched during that turn can be
@@ -1348,11 +1346,7 @@ mod tests {
         let ids: Vec<&str> = config.tools.iter().map(|tc| tc.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec![
-                "Distill:read_file",
-                "Distill:list_dir",
-                "Distill:grep",
-            ]
+            vec!["Distill:read_file", "Distill:list_dir", "Distill:grep",]
         );
     }
 

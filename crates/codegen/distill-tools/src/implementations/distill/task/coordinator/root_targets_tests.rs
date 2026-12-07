@@ -3,9 +3,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use distill_message_delivery_core::{AgentId, AttemptId};
 use futures::StreamExt;
 use tokio::sync::mpsc;
-use distill_message_delivery_core::{AgentId, AttemptId};
 
 use super::*;
 use crate::implementations::distill::task::coordinator::active_message::tests::{
@@ -13,12 +13,8 @@ use crate::implementations::distill::task::coordinator::active_message::tests::{
     recv_with_timeout, release_admission, response_outcome,
 };
 use crate::implementations::distill::task::coordinator::agent_targets::tests::holder;
-use crate::implementations::distill::task::coordinator::{
-    ActiveMessageAdmission, SendBoxFuture,
-};
-use crate::implementations::distill::task::root_control::{
-    RootReceiptSink, UserInputGeneration,
-};
+use crate::implementations::distill::task::coordinator::{ActiveMessageAdmission, SendBoxFuture};
+use crate::implementations::distill::task::root_control::{RootReceiptSink, UserInputGeneration};
 use crate::implementations::distill::task::types::{
     ActiveAgentMessageOperation, ActiveAgentMessageRequest, ActiveMessageSenderContext,
     ActiveMessageTarget, SubagentActiveMessageRequest, SubagentOwner,

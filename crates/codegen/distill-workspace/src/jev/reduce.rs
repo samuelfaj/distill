@@ -110,7 +110,8 @@ pub fn classify_payload(text: &str) -> PayloadClass {
         // are enough, and a lone "at ..." in prose is not one.
         if trimmed.starts_with("at ")
             || trimmed.starts_with("frame #")
-            || (trimmed.starts_with('#') && trimmed.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+            || (trimmed.starts_with('#')
+                && trimmed.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
             || trimmed.contains("panicked at")
             || (trimmed.starts_with("thread '") && trimmed.contains("panicked"))
             || trimmed.starts_with("Exception Type:")
@@ -251,7 +252,8 @@ pub fn reduce_redundancy(text: &str) -> Option<Reduction> {
     let mut removed_lines = 0usize;
     // Line number in the *reduced* output that keeps the first copy, so the
     // marker points at something the reader can actually see.
-    let mut first_seen: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut first_seen: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     let mut written = 0usize;
 
     let mut index = 0usize;
@@ -313,8 +315,20 @@ pub fn line_importance(line: &str) -> u32 {
     let lowered = trimmed.to_ascii_lowercase();
     let mut score = 1;
     for marker in [
-        "error", "panic", "failed", "failure", "fatal", "exception", "traceback",
-        "assert", "expected", "denied", "refused", "timeout", "not found", "no such",
+        "error",
+        "panic",
+        "failed",
+        "failure",
+        "fatal",
+        "exception",
+        "traceback",
+        "assert",
+        "expected",
+        "denied",
+        "refused",
+        "timeout",
+        "not found",
+        "no such",
     ] {
         if lowered.contains(marker) {
             score += 10;
@@ -371,7 +385,8 @@ pub fn error_site_refs(text: &str) -> Vec<(String, usize)> {
                 continue;
             }
             let last_is_number = parts[parts.len() - 1].parse::<u32>().is_ok();
-            let second_is_number = parts.len() >= 3 && parts[parts.len() - 2].parse::<u32>().is_ok();
+            let second_is_number =
+                parts.len() >= 3 && parts[parts.len() - 2].parse::<u32>().is_ok();
             let (path, line_text) = match (last_is_number, second_is_number) {
                 (true, true) => (
                     parts[..parts.len() - 2].join(":"),
@@ -525,7 +540,10 @@ pub fn elide_middle(
     if lines.len() <= keep_head + keep_tail + 1 {
         return None;
     }
-    let head_end = lines[..keep_head].iter().map(|l| l.len() + 1).sum::<usize>();
+    let head_end = lines[..keep_head]
+        .iter()
+        .map(|l| l.len() + 1)
+        .sum::<usize>();
     let tail_start: usize = lines[..lines.len() - keep_tail]
         .iter()
         .map(|l| l.len() + 1)
@@ -679,7 +697,9 @@ mod tests {
     fn big_build_log() -> String {
         let mut log = String::new();
         for i in 0..80 {
-            log.push_str(&format!("   Compiling crate-{i} v0.1.0 (/Users/samuel/dev/jev-build/crates/crate-{i})\n"));
+            log.push_str(&format!(
+                "   Compiling crate-{i} v0.1.0 (/Users/samuel/dev/jev-build/crates/crate-{i})\n"
+            ));
             // A real cargo log repeats its per-crate progress line between the
             // names; the names are unique and must survive, the repeats must not.
             for _ in 0..5 {
@@ -687,8 +707,12 @@ mod tests {
             }
             log.push('\n');
         }
-        log.push_str("warning: unused variable `total` in crates/codegen/distill-shell/src/lib.rs:412\n");
-        log.push_str("error[E0308]: mismatched types in crates/codegen/distill-sampler/src/client.rs:868\n");
+        log.push_str(
+            "warning: unused variable `total` in crates/codegen/distill-shell/src/lib.rs:412\n",
+        );
+        log.push_str(
+            "error[E0308]: mismatched types in crates/codegen/distill-sampler/src/client.rs:868\n",
+        );
         log.push_str("    Finished `dev` profile in 120.5s\n");
         log
     }
@@ -696,7 +720,9 @@ mod tests {
     fn big_listing() -> String {
         let mut listing = String::new();
         for i in 0..120 {
-            listing.push_str(&format!("-rw-r--r--  1 samuel staff 4096 Sep 18 10:22 src/module_{i}.rs\n"));
+            listing.push_str(&format!(
+                "-rw-r--r--  1 samuel staff 4096 Sep 18 10:22 src/module_{i}.rs\n"
+            ));
             listing.push_str("drwxr-xr-x  4 samuel staff  128 Sep 18 10:22 .\n");
         }
         listing
@@ -850,7 +876,9 @@ mod tests {
         let mut log = String::new();
         log.push_str("--- build log ---\n");
         for i in 0..200 {
-            log.push_str(&format!("   Compiling crate-{i} v0.1.0 (/Users/x/y/crate-{i}.rs)\n"));
+            log.push_str(&format!(
+                "   Compiling crate-{i} v0.1.0 (/Users/x/y/crate-{i}.rs)\n"
+            ));
         }
         log.push_str("error[E0308]: mismatched types\n  --> src/client.rs:868:5\n");
         for i in 0..200 {
@@ -861,10 +889,16 @@ mod tests {
         let elided = extract_important(&log, &ExtractOptions::default()).expect("a big log elides");
         assert!(elided.text.contains("error[E0308]: mismatched types"));
         assert!(elided.text.contains("src/client.rs:868:5"));
-        assert!(elided.text.contains("Finished `dev` profile"), "the tail stays");
+        assert!(
+            elided.text.contains("Finished `dev` profile"),
+            "the tail stays"
+        );
         assert!(elided.text.contains("--- build log ---"), "the head stays");
         assert!(elided.removed_lines > 200, "most of the middle goes");
-        assert_eq!(elided.kept_lines + elided.removed_lines, log.lines().count());
+        assert_eq!(
+            elided.kept_lines + elided.removed_lines,
+            log.lines().count()
+        );
         assert!(elided.text.len() < log.len() / 2);
         // Every removed run is reported, so the caller can store exactly what it
         // is about to lose.
@@ -910,13 +944,23 @@ mod tests {
             out.push_str("=== FAILURES ===\n");
             out
         };
-        assert_eq!(classify_payload(&report), PayloadClass::TestReport, "a test report");
+        assert_eq!(
+            classify_payload(&report),
+            PayloadClass::TestReport,
+            "a test report"
+        );
 
         let mut stack = String::from("thread 'main' panicked at src/lib.rs:412:9:\n");
         for i in 0..5 {
-            stack.push_str(&format!("             at crates/module_{i}/src/lib.rs:10{i}:9\n"));
+            stack.push_str(&format!(
+                "             at crates/module_{i}/src/lib.rs:10{i}:9\n"
+            ));
         }
-        assert_eq!(classify_payload(&stack), PayloadClass::Stack, "a stack trace");
+        assert_eq!(
+            classify_payload(&stack),
+            PayloadClass::Stack,
+            "a stack trace"
+        );
 
         assert_eq!(
             classify_payload("{\"cells\": [], \"nbformat\": 4}"),
@@ -939,7 +983,11 @@ mod tests {
                 "[[package]]\nname = \"crate-{i}\"\nversion = \"1.{i}.0\"\n"
             ));
         }
-        assert_eq!(classify_payload(&lock), PayloadClass::Lockfile, "a lockfile");
+        assert_eq!(
+            classify_payload(&lock),
+            PayloadClass::Lockfile,
+            "a lockfile"
+        );
     }
 
     #[test]

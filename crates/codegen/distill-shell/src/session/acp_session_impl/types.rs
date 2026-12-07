@@ -101,10 +101,12 @@ mod tests {
     #[test]
     fn normalized_provider_identity_and_free_cost_reach_ledger_once() {
         let response = distill_sampling_types::ConversationResponse {
-            items: vec![distill_sampling_types::ConversationItem::assistant_with_model(
-                "answer",
-                "provider-model",
-            )],
+            items: vec![
+                distill_sampling_types::ConversationItem::assistant_with_model(
+                    "answer",
+                    "provider-model",
+                ),
+            ],
             stop_reason: None,
             usage: Some(Default::default()),
             cost_usd_ticks: Some(0),
@@ -126,10 +128,16 @@ mod tests {
             response.cost_usd_ticks,
         );
 
-        assert_eq!(attribution.request_id.as_deref(), Some("provider-generation"));
+        assert_eq!(
+            attribution.request_id.as_deref(),
+            Some("provider-generation")
+        );
         assert_eq!(attribution.model_id, "provider-model");
         assert_eq!(attribution.cost_usd_ticks, Some(0));
-        assert_eq!(attribution.cost_basis, distill_chat_state::UsageCostBasis::Reported);
+        assert_eq!(
+            attribution.cost_basis,
+            distill_chat_state::UsageCostBasis::Reported
+        );
 
         let mut ledger = distill_chat_state::UsageLedger::default();
         ledger.record_attribution(attribution.clone());
@@ -142,8 +150,7 @@ mod tests {
         assert_eq!(ledger.totals.cost_usd_ticks, Some(0));
         assert_eq!(ledger.totals.cost_missing_calls, 0);
 
-        for (attempt_id, raw_cost) in [("attempt-missing", None), ("attempt-negative", Some(-1))]
-        {
+        for (attempt_id, raw_cost) in [("attempt-missing", None), ("attempt-negative", Some(-1))] {
             let attribution = context(attempt_id).into_attribution(
                 distill_chat_state::UsageCallStatus::Completed,
                 None,
@@ -152,7 +159,10 @@ mod tests {
                 raw_cost,
             );
             assert_eq!(attribution.cost_usd_ticks, None);
-            assert_eq!(attribution.cost_basis, distill_chat_state::UsageCostBasis::Unknown);
+            assert_eq!(
+                attribution.cost_basis,
+                distill_chat_state::UsageCostBasis::Unknown
+            );
         }
     }
 }

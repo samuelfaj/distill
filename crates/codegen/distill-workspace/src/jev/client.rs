@@ -162,7 +162,9 @@ impl JevClient {
         key_resolver: ApiKeyResolver,
     ) -> Result<Self, JevError> {
         if config.provider != JevProvider::OpenRouterDecisions {
-            return Err(JevError::invalid("Jev requires the OpenRouter Decisions provider"));
+            return Err(JevError::invalid(
+                "Jev requires the OpenRouter Decisions provider",
+            ));
         }
         if config.api_key_env != DEFAULT_API_KEY_ENV {
             return Err(JevError::invalid("Jev requires OPENROUTER_API_KEY"));
@@ -174,11 +176,14 @@ impl JevClient {
         }
         let production_url = config.base_url.trim_end_matches('/') == DEFAULT_BASE_URL;
         #[cfg(test)]
-        let test_url = config.base_url.starts_with("http://127.0.0.1:") || config.base_url.starts_with("http://localhost:");
+        let test_url = config.base_url.starts_with("http://127.0.0.1:")
+            || config.base_url.starts_with("http://localhost:");
         #[cfg(not(test))]
         let test_url = false;
         if !production_url && !test_url {
-            return Err(JevError::invalid("Jev endpoint must use https://openrouter.ai/api"));
+            return Err(JevError::invalid(
+                "Jev endpoint must use https://openrouter.ai/api",
+            ));
         }
         let http = distill_extra_ca::build_reqwest_client(|builder| {
             builder
@@ -200,12 +205,19 @@ impl JevClient {
     }
 
     #[cfg(test)]
-    pub fn with_test_base_url(mut config: JevClientConfig, base_url: String, key_resolver: ApiKeyResolver) -> Result<Self, JevError> {
-        if !base_url.starts_with("http://127.0.0.1:") && !base_url.starts_with("http://localhost:") {
+    pub fn with_test_base_url(
+        mut config: JevClientConfig,
+        base_url: String,
+        key_resolver: ApiKeyResolver,
+    ) -> Result<Self, JevError> {
+        if !base_url.starts_with("http://127.0.0.1:") && !base_url.starts_with("http://localhost:")
+        {
             return Err(JevError::invalid("test Jev endpoint must be localhost"));
         }
         if config.provider != JevProvider::OpenRouterDecisions {
-            return Err(JevError::invalid("Jev requires the OpenRouter Decisions provider"));
+            return Err(JevError::invalid(
+                "Jev requires the OpenRouter Decisions provider",
+            ));
         }
         config.base_url = base_url;
         Self::with_key_resolver(config, key_resolver)
@@ -490,8 +502,12 @@ impl JevClient {
             "{}{EXTRACTIONS_PATH}",
             self.config.base_url.trim_end_matches('/')
         );
-        let mut attempt_guard =
-            AttemptGuard::new(self.observer.as_ref(), self.config.model.clone(), url.clone(), None);
+        let mut attempt_guard = AttemptGuard::new(
+            self.observer.as_ref(),
+            self.config.model.clone(),
+            url.clone(),
+            None,
+        );
         let started = Instant::now();
         let deadline = self.config.timeout;
         let (status, request_id, retry_after_ms, bytes) =
@@ -800,7 +816,10 @@ mod tests {
     ) -> impl IntoResponse {
         stub.hits.lock().expect("stub lock").push(());
         stub.seen_long_context.lock().expect("stub lock").push(
-            headers.get("TypeSafe-Danger-Zone-Long-Context").and_then(|v| v.to_str().ok()) == Some("true"),
+            headers
+                .get("TypeSafe-Danger-Zone-Long-Context")
+                .and_then(|v| v.to_str().ok())
+                == Some("true"),
         );
         stub.seen_auth.lock().expect("stub lock").push(
             headers
@@ -992,7 +1011,10 @@ mod tests {
             .ask_memoized("session-a", [7; 32], &state, &questions)
             .await
             .expect("identical decision is reused");
-        assert_eq!(first.answers, second.answers, "reuse preserves the decision");
+        assert_eq!(
+            first.answers, second.answers,
+            "reuse preserves the decision"
+        );
         assert_eq!(first.usage.input(), 321);
         assert_eq!(second.usage, Usage::default());
         assert_eq!(second.latency_ms, 0);
@@ -1001,7 +1023,10 @@ mod tests {
         let records = records.lock().expect("record lock");
         assert_eq!(records.len(), 1, "the physical observer sees one attempt");
         assert_eq!(records[0].status, AttemptStatus::Completed);
-        assert_eq!(records[0].usage.and_then(|usage| usage.input_tokens), Some(321));
+        assert_eq!(
+            records[0].usage.and_then(|usage| usage.input_tokens),
+            Some(321)
+        );
         drop(records);
 
         client
@@ -1385,23 +1410,39 @@ mod tests {
         assert!(JevClient::with_key_resolver(config, resolver.clone()).is_err());
         let mut config = JevClientConfig::default();
         config.api_key_env = "JEV_API_KEY".to_owned();
-        assert!(JevClient::with_key_resolver(config, resolver.clone()).is_err(), "a TypeSafe key never goes to OpenRouter");
+        assert!(
+            JevClient::with_key_resolver(config, resolver.clone()).is_err(),
+            "a TypeSafe key never goes to OpenRouter"
+        );
         let mut config = JevClientConfig::default();
         config.model = "other-model".to_owned();
         assert!(JevClient::with_key_resolver(config, resolver.clone()).is_err());
         let mut config = JevClientConfig::default();
         config.model = "typesafe/jev-1.14-20261014".to_owned();
-        assert!(JevClient::with_key_resolver(config, resolver.clone()).is_ok(), "a pinned Jev version is accepted");
-        for model in ["liquid/d1.2", "liquid/d1.2-ultra", "liquid/d1.2-ultra-20261116"] {
+        assert!(
+            JevClient::with_key_resolver(config, resolver.clone()).is_ok(),
+            "a pinned Jev version is accepted"
+        );
+        for model in [
+            "liquid/d1.2",
+            "liquid/d1.2-ultra",
+            "liquid/d1.2-ultra-20261116",
+        ] {
             let mut config = JevClientConfig::default();
             config.model = model.to_owned();
-            assert!(JevClient::with_key_resolver(config, resolver.clone()).is_ok(), "{model} is a decision model");
+            assert!(
+                JevClient::with_key_resolver(config, resolver.clone()).is_ok(),
+                "{model} is a decision model"
+            );
         }
         // d1 bills the state once per question: a battery would cost a multiple.
         for model in ["liquid/d1", "liquid/d1-ultra", "liquid/d1.20"] {
             let mut config = JevClientConfig::default();
             config.model = model.to_owned();
-            assert!(JevClient::with_key_resolver(config, resolver.clone()).is_err(), "{model} is refused");
+            assert!(
+                JevClient::with_key_resolver(config, resolver.clone()).is_err(),
+                "{model} is refused"
+            );
         }
     }
 
@@ -1435,19 +1476,46 @@ mod tests {
         let base = spawn_stub(stub.clone()).await;
         let client = extraction_client(base, "liquid/d1.2");
         let fields: BTreeMap<String, Field> = [
-            ("failed".to_owned(), Field::Number { instructions: "How many tests failed".into(), null_threshold: 0.5 }),
-            ("url".to_owned(), Field::Text { instructions: "The deploy URL".into(), null_threshold: 0.5 }),
+            (
+                "failed".to_owned(),
+                Field::Number {
+                    instructions: "How many tests failed".into(),
+                    null_threshold: 0.5,
+                },
+            ),
+            (
+                "url".to_owned(),
+                Field::Text {
+                    instructions: "The deploy URL".into(),
+                    null_threshold: 0.5,
+                },
+            ),
         ]
         .into();
-        let read = client.extract(state, &fields).await.expect("extraction answers");
-        assert!(matches!(read.answers["failed"], Extracted::Number { value: Some(v), .. } if v == 2.0));
-        assert!(matches!(read.answers["url"], Extracted::Text { value: None, dropped: true, .. }));
+        let read = client
+            .extract(state, &fields)
+            .await
+            .expect("extraction answers");
+        assert!(
+            matches!(read.answers["failed"], Extracted::Number { value: Some(v), .. } if v == 2.0)
+        );
+        assert!(matches!(
+            read.answers["url"],
+            Extracted::Text {
+                value: None,
+                dropped: true,
+                ..
+            }
+        ));
         assert_eq!(read.usage.input_tokens, Some(70));
         let sent: serde_json::Value = serde_json::from_str(&stub.last_body()).expect("json body");
         assert_eq!(sent["model"], "liquid/d1.2");
         assert_eq!(sent["state"], state);
         assert_eq!(sent["fields"]["failed"]["type"], "number");
-        assert!(sent.get("questions").is_none(), "the extractions route refuses `questions`");
+        assert!(
+            sent.get("questions").is_none(),
+            "the extractions route refuses `questions`"
+        );
     }
 
     #[tokio::test]
@@ -1456,8 +1524,13 @@ mod tests {
         let stub = Stub::new(StubReply::Json(200, ok_body()));
         let base = spawn_stub(stub.clone()).await;
         let client = test_client(base, Duration::from_secs(1));
-        let fields: BTreeMap<String, Field> =
-            [("x".to_owned(), Field::TextList { instructions: "lines".into() })].into();
+        let fields: BTreeMap<String, Field> = [(
+            "x".to_owned(),
+            Field::TextList {
+                instructions: "lines".into(),
+            },
+        )]
+        .into();
         assert!(client.extract("some text", &fields).await.is_err());
         assert_eq!(stub.hits(), 0);
     }
@@ -1467,7 +1540,12 @@ mod tests {
         let stub = Stub::new(StubReply::Redirect("http://127.0.0.1:1/collect".to_owned()));
         let base = spawn_stub(stub.clone()).await;
         let client = test_client(base, Duration::from_secs(5));
-        assert!(client.ask(&serde_json::json!({"a": 1}), &sample_questions()).await.is_err());
+        assert!(
+            client
+                .ask(&serde_json::json!({"a": 1}), &sample_questions())
+                .await
+                .is_err()
+        );
         assert_eq!(stub.hits(), 1);
     }
 
@@ -1479,14 +1557,27 @@ mod tests {
         let questions = sample_questions();
         let state = serde_json::json!({"context": "x".repeat(40 * 1024)});
 
-        client.ask(&serde_json::json!({"small": true}), &questions).await.expect("ordinary request accepted");
-        client.ask_long(&state, &questions).await.expect("long state exceeds ordinary limit only");
+        client
+            .ask(&serde_json::json!({"small": true}), &questions)
+            .await
+            .expect("ordinary request accepted");
+        client
+            .ask_long(&state, &questions)
+            .await
+            .expect("long state exceeds ordinary limit only");
         assert_eq!(stub.long_context_headers(), vec![false, true]);
 
-        let error = client.ask(&state, &questions).await.expect_err("ordinary state cap remains unchanged");
+        let error = client
+            .ask(&state, &questions)
+            .await
+            .expect_err("ordinary state cap remains unchanged");
         assert_eq!(error.kind(), JevErrorKind::Invalid);
-        let oversized = serde_json::json!({"context": "x".repeat(LONG_CONTEXT_MAX_STATE_BYTES + 1)});
-        let error = client.ask_long(&oversized, &questions).await.expect_err("long state cap enforced");
+        let oversized =
+            serde_json::json!({"context": "x".repeat(LONG_CONTEXT_MAX_STATE_BYTES + 1)});
+        let error = client
+            .ask_long(&oversized, &questions)
+            .await
+            .expect_err("long state cap enforced");
         assert_eq!(error.kind(), JevErrorKind::Invalid);
         assert_eq!(stub.hits(), 2, "oversized requests rejected before network");
     }

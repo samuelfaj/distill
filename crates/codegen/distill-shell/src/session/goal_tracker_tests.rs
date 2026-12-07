@@ -2310,7 +2310,10 @@ fn stale_infra_retry_timer_never_matches() {
     assert!(t.infra_retry_matches("goal-1", second));
 
     t.clear();
-    assert!(!t.infra_retry_matches("goal-1", second), "clear drops the goal");
+    assert!(
+        !t.infra_retry_matches("goal-1", second),
+        "clear drops the goal"
+    );
     activate_tracker(&mut t);
     assert!(!t.infra_retry_matches("goal-1", second));
 }
@@ -2343,12 +2346,20 @@ fn resume_keeps_attempt_but_success_resets_it() {
     activate_tracker(&mut t);
     assert_eq!(infra_pause(&mut t).0, 60);
     assert!(t.resume());
-    assert_eq!(t.infra_retry_attempt(), 1, "resume must not reset the backoff");
+    assert_eq!(
+        t.infra_retry_attempt(),
+        1,
+        "resume must not reset the backoff"
+    );
     assert_eq!(infra_pause(&mut t).0, 120);
 
     assert!(t.resume());
     t.reset_infra_retry_attempt();
-    assert_eq!(infra_pause(&mut t).0, 60, "success restarts at the base delay");
+    assert_eq!(
+        infra_pause(&mut t).0,
+        60,
+        "success restarts at the base delay"
+    );
 }
 
 /// The pager only gets a countdown while an infra pause actually has a retry armed.
@@ -2358,7 +2369,9 @@ fn auto_retry_at_ms_is_sent_only_for_infra_paused() {
     use crate::session::goal_orchestrator::build_goal_updated;
     fn at(t: &GoalTracker) -> Option<i64> {
         match build_goal_updated(t.snapshot().unwrap(), 0, 0) {
-            SessionUpdate::GoalUpdated { auto_retry_at_ms, .. } => auto_retry_at_ms,
+            SessionUpdate::GoalUpdated {
+                auto_retry_at_ms, ..
+            } => auto_retry_at_ms,
             other => panic!("expected GoalUpdated, got {other:?}"),
         }
     }

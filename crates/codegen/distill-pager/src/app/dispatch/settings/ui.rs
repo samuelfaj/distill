@@ -981,7 +981,11 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
         }
         // Restore the default without undoing the session override.
         ("worker_model", SettingValue::String(s)) => {
-            let previous = if s.is_empty() { None } else { Some(acp::ModelId::new(s.clone())) };
+            let previous = if s.is_empty() {
+                None
+            } else {
+                Some(acp::ModelId::new(s.clone()))
+            };
             crate::acp::ModelState::set_instance_worker(
                 previous.clone(),
                 crate::acp::ModelState::configured_worker_effort(),

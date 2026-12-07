@@ -218,12 +218,18 @@ pub(crate) fn resolve_dock_enabled(remote: Option<bool>) -> bool {
     Feature::Dock.resolve(sources).value
 }
 /// Shown at the top of a session that starts with Code Mode on.
-pub(crate) const CODE_MODE_NOTICE: &str = "Code Mode (experimental) is on · turn it off with `[features] code_mode = false`";
+pub(crate) const CODE_MODE_NOTICE: &str =
+    "Code Mode (experimental) is on · turn it off with `[features] code_mode = false`";
 /// Whether a session this process starts gets Code Mode. Registry precedence: pin, `GROK_CODE_MODE`, config, default on.
 /// Read when a session starts, from the sources the session itself resolves the feature from.
 pub(crate) fn code_mode_enabled() -> bool {
     use distill_shell::agent::config::{Feature, FeatureSources};
-    let flag_in = |layer: &toml::Value| layer.get("features")?.get(Feature::CodeMode.key())?.as_bool();
+    let flag_in = |layer: &toml::Value| {
+        layer
+            .get("features")?
+            .get(Feature::CodeMode.key())?
+            .as_bool()
+    };
     let mut sources = FeatureSources::from_process_env(Feature::CodeMode);
     sources.pin = distill_config::load_merged_requirements()
         .as_ref()

@@ -762,11 +762,13 @@ impl AgentView {
                                 *state = crate::views::picker::PickerState::input_active();
                                 // The variant phase opens on the saved variant.
                                 if crate::slash::commands::model::is_variant_items(items) {
-                                    state.selected = crate::slash::commands::model::saved_variant_index(
-                                        crate::acp::ModelState::openrouter_variant(
-                                            matches!(command_clone.as_str(), "worker-model" | "worker"),
-                                        ),
-                                    );
+                                    state.selected =
+                                        crate::slash::commands::model::saved_variant_index(
+                                            crate::acp::ModelState::openrouter_variant(matches!(
+                                                command_clone.as_str(),
+                                                "worker-model" | "worker"
+                                            )),
+                                        );
                                 }
                             }
                             return InputOutcome::Changed;
@@ -1459,8 +1461,9 @@ impl AgentView {
             ..
         }) = self.active_modal.as_mut()
         {
-            let (close, action, changed) =
-                editor.handle_mouse(mouse.kind, mouse.column, mouse.row).host();
+            let (close, action, changed) = editor
+                .handle_mouse(mouse.kind, mouse.column, mouse.row)
+                .host();
             if close {
                 self.active_modal = None;
             }
@@ -1913,9 +1916,7 @@ impl AgentView {
             {
                 // Arg picker: ModalWindow chrome and picker content
                 let title = match command.as_str() {
-                    "model" | "m"
-                        if crate::slash::commands::model::is_variant_items(items) =>
-                    {
+                    "model" | "m" if crate::slash::commands::model::is_variant_items(items) => {
                         "Pick OpenRouter variant"
                     }
                     "model" | "m" if !args_query.is_empty() => "Pick reasoning effort",

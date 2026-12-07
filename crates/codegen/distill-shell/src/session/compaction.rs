@@ -65,7 +65,10 @@ pub(crate) fn compaction_timing_state(
         .filter(|text| !text.is_empty())
         .filter(|text| distill_workspace::jev::crushers::utility_secret_presence(text).is_none())
     {
-        let skip = text.chars().count().saturating_sub(TIMING_LAST_MESSAGE_CHARS);
+        let skip = text
+            .chars()
+            .count()
+            .saturating_sub(TIMING_LAST_MESSAGE_CHARS);
         state["last_assistant_message"] = text.chars().skip(skip).collect::<String>().into();
     }
     if !todos.is_empty() {
@@ -101,14 +104,19 @@ mod compaction_timing_gate_tests {
     /// the middle of an edit.
     #[test]
     fn timing_state_shows_whether_a_subtask_just_ended() {
-        let long = format!("{}All tests pass; next I will start on the parser.", "x".repeat(2_000));
+        let long = format!(
+            "{}All tests pass; next I will start on the parser.",
+            "x".repeat(2_000)
+        );
         let todos = vec![
             ("wire the parser".to_owned(), "in_progress"),
             ("write docs".to_owned(), "pending"),
             ("fix tests".to_owned(), "completed"),
         ];
         let state = compaction_timing_state("build it", 60, 200_000, Some(&long), &todos);
-        let last = state["last_assistant_message"].as_str().expect("last message");
+        let last = state["last_assistant_message"]
+            .as_str()
+            .expect("last message");
         assert!(last.ends_with("start on the parser."), "{last}");
         assert!(last.chars().count() <= 600, "bounded: {}", last.len());
         assert_eq!(state["todos"]["completed"], 1);
@@ -168,7 +176,9 @@ pub(crate) fn request_input_token_estimate(
     tracked_estimate: u64,
 ) -> u64 {
     let request_estimate = distill_chat_state::estimate_conversation_tokens(&request.items)
-        .saturating_add(distill_chat_state::estimate_tool_specs_tokens(&request.tools));
+        .saturating_add(distill_chat_state::estimate_tool_specs_tokens(
+            &request.tools,
+        ));
     tracked_estimate.max(request_estimate)
 }
 
@@ -242,7 +252,10 @@ pub(crate) fn provider_overflow_requested_and_limit(message: &str) -> Option<(u6
         let Some(skipped) = rest.find(|ch: char| ch.is_ascii_digit()) else {
             continue;
         };
-        if skipped <= 16 && rest[..skipped].chars().all(|ch| ch.is_ascii_alphabetic() || ch == ' ')
+        if skipped <= 16
+            && rest[..skipped]
+                .chars()
+                .all(|ch| ch.is_ascii_alphabetic() || ch == ' ')
             && let Some((requested, _)) = leading_number(&rest[skipped..])
         {
             return Some((requested, limit));
@@ -273,7 +286,8 @@ pub(crate) fn output_cap_after_context_overflow(message: &str, output: u32) -> O
             if requested.saturating_sub(out) >= limit {
                 return None;
             }
-            out.saturating_sub(requested - limit).saturating_sub(headroom)
+            out.saturating_sub(requested - limit)
+                .saturating_sub(headroom)
         }
         _ => out / 2,
     };
@@ -333,10 +347,7 @@ fn labelled_number(rest: &str) -> Option<u64> {
         });
         break;
     }
-    let digits: String = rest
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit())
-        .collect();
+    let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
     (!digits.is_empty())
         .then(|| digits.parse::<u64>().ok())
         .flatten()
@@ -347,7 +358,9 @@ pub(crate) fn error_context_window(
     err: &distill_sampler::SamplingErrorInfo,
     route: Option<&distill_sampler::SamplerConfig>,
 ) -> Option<u64> {
-    let route_window = route.map(|config| config.context_window).filter(|window| *window > 0);
+    let route_window = route
+        .map(|config| config.context_window)
+        .filter(|window| *window > 0);
     let reported_window = err
         .model_metadata
         .as_ref()
@@ -471,7 +484,10 @@ mod output_cap_tests {
 
     #[test]
     fn unparseable_message_yields_none() {
-        assert_eq!(provider_overflow_requested_and_limit("context length exceeded"), None);
+        assert_eq!(
+            provider_overflow_requested_and_limit("context length exceeded"),
+            None
+        );
         assert_eq!(provider_overflow_requested_and_limit(""), None);
     }
 
@@ -486,9 +502,18 @@ mod output_cap_tests {
 
     #[test]
     fn shrink_halves_when_unparseable_and_stops_at_floor() {
-        assert_eq!(output_cap_after_context_overflow("context length exceeded", 8_000), Some(4_000));
-        assert_eq!(output_cap_after_context_overflow("context length exceeded", 1_500), Some(1_024));
-        assert_eq!(output_cap_after_context_overflow("context length exceeded", 1_024), None);
+        assert_eq!(
+            output_cap_after_context_overflow("context length exceeded", 8_000),
+            Some(4_000)
+        );
+        assert_eq!(
+            output_cap_after_context_overflow("context length exceeded", 1_500),
+            Some(1_024)
+        );
+        assert_eq!(
+            output_cap_after_context_overflow("context length exceeded", 1_024),
+            None
+        );
     }
 
     #[test]
@@ -635,8 +660,16 @@ impl SessionActor {
     async fn compaction_fallback_route(
         &self,
         main_model: &str,
-    ) -> Option<(distill_sampler::SamplingClient, distill_sampler::SamplerConfig)> {
-        let policy_model = self.agent.borrow().compaction_policy().compact_model.clone();
+    ) -> Option<(
+        distill_sampler::SamplingClient,
+        distill_sampler::SamplerConfig,
+    )> {
+        let policy_model = self
+            .agent
+            .borrow()
+            .compaction_policy()
+            .compact_model
+            .clone();
         let worker = match self.rebuild_spec.worker_override.read().as_ref() {
             Some(worker) => worker.model_id.clone(),
             None => crate::jev::worker_model(),
@@ -1769,8 +1802,9 @@ impl SessionActor {
             let stage =
                 verbatim_start_stage(&simplified_messages, compaction_tool_tokens, context_window);
             if stage != CompactInputStage::Verbatim && summary_strips_reasoning {
-                simplified_messages =
-                    distill_chat_state::compaction_utils::strip_reasoning_blocks(simplified_messages);
+                simplified_messages = distill_chat_state::compaction_utils::strip_reasoning_blocks(
+                    simplified_messages,
+                );
             }
             if cold_digest_applies(stage, two_pass_used) {
                 simplified_messages = self
@@ -2918,7 +2952,8 @@ impl SessionActor {
         &self,
         err: &distill_sampler::SamplingErrorInfo,
     ) -> bool {
-        self.should_compact_on_error_for_route(err, None, None).await
+        self.should_compact_on_error_for_route(err, None, None)
+            .await
     }
 
     pub(crate) async fn should_compact_on_error_for_route(
@@ -2938,12 +2973,8 @@ impl SessionActor {
         if self.compaction.is_suppressed() {
             return false;
         }
-        self.estimate_exceeds_error_context_window_for_route(
-            err,
-            route,
-            requested_output_tokens,
-        )
-        .await
+        self.estimate_exceeds_error_context_window_for_route(err, route, requested_output_tokens)
+            .await
     }
 
     /// The request's effective input plus its reserved output and a small

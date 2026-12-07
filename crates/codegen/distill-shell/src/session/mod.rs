@@ -1,10 +1,10 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 pub mod acp_types;
-pub(crate) mod concurrent_work;
 pub mod announcement_state;
 pub(crate) mod auto_mode;
 pub mod commands;
 pub(crate) mod compaction_config;
+pub(crate) mod concurrent_work;
 pub(crate) mod doom_loop_telemetry;
 pub(crate) mod fork_status;
 pub mod handle;

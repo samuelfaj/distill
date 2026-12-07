@@ -2,10 +2,10 @@
 pub mod base64_images;
 pub mod binary;
 pub mod command_display;
+pub mod distill_home;
 pub mod env;
 pub mod fs;
 pub mod git_detect;
-pub mod distill_home;
 pub mod hash;
 pub mod image_compress;
 pub use distill_image as image_validate;
@@ -25,12 +25,13 @@ pub(crate) mod vendor;
 
 pub use crate::implementations::distill::grep::ripgrep::rg_path;
 pub use command_display::strip_redundant_session_cd;
+pub use distill_home::{distill_home, grok_application};
+pub use distill_tty_utils::detach_std_command;
 #[cfg(unix)]
 pub use env::detach_from_tty;
 pub use env::substitute_plugin_tokens;
 pub use env::{GROK_AGENT_ENV, GROK_AGENT_ENV_VALUE, apply_grok_agent_marker, pager_env};
 pub use fs::{UnicodePathMatch, canonicalize_with_timeout, try_resolve_unicode_filename};
-pub use distill_home::{grok_application, distill_home};
 pub use path_suggestions::format_not_found_error;
 pub use remap::{remap_json_keys, remap_schema_properties, reverse_map};
 pub use shell_env_policy::{
@@ -46,4 +47,3 @@ pub use truncate::{
     format_bytes, soft_wrap_line, soft_wrap_lines, truncate_line, truncate_str,
     truncate_str_with_marker,
 };
-pub use distill_tty_utils::detach_std_command;

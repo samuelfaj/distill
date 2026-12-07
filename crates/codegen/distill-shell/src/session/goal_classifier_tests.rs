@@ -653,12 +653,33 @@ fn aggregate_defect_findings_block_but_gap_findings_are_votes() {
         result
     };
     let passing = [skeptic(0, false), skeptic(1, false)];
-    let gap = [passing[0].clone(), passing[1].clone(), with_finding(2, "gap")];
-    assert!(aggregate_skeptic_verdicts(&gap).2, "a lone gap refute is outvoted");
-    let bug = [passing[0].clone(), passing[1].clone(), with_finding(2, "bug")];
-    assert!(!aggregate_skeptic_verdicts(&bug).2, "a demonstrated bug blocks alone");
-    let todo = [with_finding(0, "TODO"), skeptic(1, false), skeptic(2, false)];
-    assert!(!aggregate_skeptic_verdicts(&todo).2, "a stub left in blocks even from skeptic 0");
+    let gap = [
+        passing[0].clone(),
+        passing[1].clone(),
+        with_finding(2, "gap"),
+    ];
+    assert!(
+        aggregate_skeptic_verdicts(&gap).2,
+        "a lone gap refute is outvoted"
+    );
+    let bug = [
+        passing[0].clone(),
+        passing[1].clone(),
+        with_finding(2, "bug"),
+    ];
+    assert!(
+        !aggregate_skeptic_verdicts(&bug).2,
+        "a demonstrated bug blocks alone"
+    );
+    let todo = [
+        with_finding(0, "TODO"),
+        skeptic(1, false),
+        skeptic(2, false),
+    ];
+    assert!(
+        !aggregate_skeptic_verdicts(&todo).2,
+        "a stub left in blocks even from skeptic 0"
+    );
 }
 
 #[test]
@@ -731,7 +752,9 @@ fn aggregate_cold_approvals_must_match_every_refute() {
     assert_eq!((refuted, total), (1, 2));
     assert!(achieved, "one approval balances one evidence request");
     // ...but not two, and an all-refuting cold panel never passes.
-    assert!(!aggregate_skeptic_verdicts(&[skeptic(1, false), skeptic(2, true), skeptic(3, true)]).2);
+    assert!(
+        !aggregate_skeptic_verdicts(&[skeptic(1, false), skeptic(2, true), skeptic(3, true)]).2
+    );
     assert!(!aggregate_skeptic_verdicts(&[skeptic(1, true), skeptic(2, true)]).2);
 }
 
@@ -1664,13 +1687,19 @@ fn cold_prompt_for(verdict: &str, scratch: &str) -> String {
 fn skeptics_of_one_round_share_everything_before_the_round_block() {
     let first = cold_prompt_for("/tmp/goal-verdict-x-1-1.json", "/tmp/grok-goal-x/skeptic-1");
     let second = cold_prompt_for("/tmp/goal-verdict-x-1-2.json", "/tmp/grok-goal-x/skeptic-2");
-    let cut = |p: &str| p.find("## This verification round").expect("round block present");
+    let cut = |p: &str| {
+        p.find("## This verification round")
+            .expect("round block present")
+    };
     let (a, b) = (cut(&first), cut(&second));
     assert_eq!(first[..a], second[..b], "the shared prefix diverged");
     assert!(first[a..].contains("/tmp/goal-verdict-x-1-1.json"));
     assert!(first[a..].contains("gap · src/parser.rs:9 — no test"));
     assert!(first.find("HARNESS_CHECKS:").unwrap() < a);
-    assert!(!first[..a].contains("goal-verdict-"), "per-skeptic paths leaked into the prefix");
+    assert!(
+        !first[..a].contains("goal-verdict-"),
+        "per-skeptic paths leaked into the prefix"
+    );
 }
 
 /// The harness saves `details_md` itself, so a skeptic spends no turn writing
@@ -1681,15 +1710,18 @@ fn verifier_prompt_asks_for_the_verdict_json_only() {
     assert!(!body.contains("{DETAILS_FILE}"));
     assert!(!body.contains("Details →"));
     assert!(body.contains("your only write: `/tmp/goal-verdict-x-1-0.json`"));
-    assert!(!body.contains("<!--"), "the license notice must not reach the model");
+    assert!(
+        !body.contains("<!--"),
+        "the license notice must not reach the model"
+    );
 }
 
 /// A check that finished before the last edit does not cover the delivered
 /// code; the verifier must see which is which, newest first.
 #[test]
 fn harness_checks_are_newest_first_and_marked_current_or_stale() {
-    use std::time::{Duration, UNIX_EPOCH};
     use crate::session::acp_session::turn_facts::CheckOutcome;
+    use std::time::{Duration, UNIX_EPOCH};
     let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
     let checks = [
         HarnessCheck {
@@ -1706,8 +1738,12 @@ fn harness_checks_are_newest_first_and_marked_current_or_stale() {
         },
     ];
     let text = render_harness_checks(&checks, Some(at(200)));
-    let passed = text.find("`cargo test` passed (current)").expect("newest run is current");
-    let failed = text.find("`cargo test` failed (stale)").expect("older run is stale");
+    let passed = text
+        .find("`cargo test` passed (current)")
+        .expect("newest run is current");
+    let failed = text
+        .find("`cargo test` failed (stale)")
+        .expect("older run is stale");
     assert!(passed < failed, "newest first:\n{text}");
     assert!(text.contains("test result: ok"));
     assert!(text.len() < 1200, "the output tail is bounded");
@@ -1728,7 +1764,10 @@ fn an_unknown_check_outcome_has_its_own_label() {
     };
     let text = render_harness_checks(&[check], None);
     assert!(text.contains("` outcome unknown ("), "{text}");
-    assert!(!text.contains("` passed") && !text.contains("` failed"), "{text}");
+    assert!(
+        !text.contains("` passed") && !text.contains("` failed"),
+        "{text}"
+    );
 }
 
 #[test]

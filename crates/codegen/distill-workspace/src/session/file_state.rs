@@ -920,8 +920,8 @@ mod tests {
     use super::ToolContext; // from stub above
     use super::*;
     use crate::file_system::MockFs;
-    use std::sync::Arc;
     use distill_paths::AbsPathBuf;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn test_rewind_point_creation() {

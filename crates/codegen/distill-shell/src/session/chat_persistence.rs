@@ -255,8 +255,20 @@ fn is_disposable_build_progress(payload: &str) -> bool {
 
 fn contains_critical_evidence(payload: &str) -> bool {
     const MARKERS: [&str; 14] = [
-        "error", "panic", "failed", "failure", "warning", "traceback", "assert", "not found",
-        "skipped", "skip", "test result", "finished", "exit code", "status",
+        "error",
+        "panic",
+        "failed",
+        "failure",
+        "warning",
+        "traceback",
+        "assert",
+        "not found",
+        "skipped",
+        "skip",
+        "test result",
+        "finished",
+        "exit code",
+        "status",
     ];
     let lowered = payload.to_ascii_lowercase();
     MARKERS.iter().any(|marker| lowered.contains(marker))
@@ -292,40 +304,48 @@ mod tests {
         assert_eq!(body_range, 0..payload.len());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), payload);
         std::fs::write(&path, "corrupt archive").unwrap();
-        assert!(archive_tool_result_at(
-            "run_terminal_command",
-            r#"{"command":"cargo build"}"#,
-            &payload,
-            dir.path(),
-        )
-        .is_none());
+        assert!(
+            archive_tool_result_at(
+                "run_terminal_command",
+                r#"{"command":"cargo build"}"#,
+                &payload,
+                dir.path(),
+            )
+            .is_none()
+        );
 
         let unknown = format!(
             "prefix\nIMPORTANT specification text in the middle\nsuffix\n{}",
             "plain output ".repeat(2_500)
         );
-        assert!(archive_tool_result_at(
-            "run_terminal_command",
-            r#"{"command":"python3 export_reference.py"}"#,
-            &unknown,
-            dir.path(),
-        )
-        .is_none());
+        assert!(
+            archive_tool_result_at(
+                "run_terminal_command",
+                r#"{"command":"python3 export_reference.py"}"#,
+                &unknown,
+                dir.path(),
+            )
+            .is_none()
+        );
         let mixed_build = format!("Compiling crate-0 v0.1.0\nIMPORTANT middle text\n{payload}");
-        assert!(archive_tool_result_at(
-            "run_terminal_command",
-            r#"{"command":"cargo build"}"#,
-            &mixed_build,
-            dir.path(),
-        )
-        .is_none());
-        assert!(archive_tool_result_at(
-            "run_terminal_command",
-            r#"{"command":"cargo build"}"#,
-            &format!("error: command failed\n{payload}"),
-            dir.path(),
-        )
-        .is_none());
+        assert!(
+            archive_tool_result_at(
+                "run_terminal_command",
+                r#"{"command":"cargo build"}"#,
+                &mixed_build,
+                dir.path(),
+            )
+            .is_none()
+        );
+        assert!(
+            archive_tool_result_at(
+                "run_terminal_command",
+                r#"{"command":"cargo build"}"#,
+                &format!("error: command failed\n{payload}"),
+                dir.path(),
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -370,7 +390,10 @@ mod tests {
             ("ask_user_question", r#"{"question":"which db?"}"#),
             ("skill", r#"{"name":"review"}"#),
             ("todo_write", r#"{"todos":[]}"#),
-            ("read_file", r#"{"target_file":"/home/u/.claude/skills/x/SKILL.md"}"#),
+            (
+                "read_file",
+                r#"{"target_file":"/home/u/.claude/skills/x/SKILL.md"}"#,
+            ),
             ("read_file", r#"{"target_file":"AGENTS.md"}"#),
         ] {
             assert!(
@@ -380,8 +403,13 @@ mod tests {
         }
         let secret = format!("{payload}OPENAI_API_KEY=sk-proj-AbCdEf1234567890GhIjKlMnOpQr\n");
         assert!(
-            archive_evicted_text_at("run_terminal_command", r#"{"command":"env"}"#, &secret, dir.path())
-                .is_none(),
+            archive_evicted_text_at(
+                "run_terminal_command",
+                r#"{"command":"env"}"#,
+                &secret,
+                dir.path()
+            )
+            .is_none(),
             "a secret never reaches the store"
         );
     }

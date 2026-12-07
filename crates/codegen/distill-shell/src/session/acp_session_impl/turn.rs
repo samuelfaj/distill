@@ -1114,8 +1114,10 @@ impl SessionActor {
             // One line after the user's query naming the skill this request needs
             // (or that none applies); earlier conversation items, and so the
             // cached prefix, stay untouched.
-            if matches!(input_origin.as_prompt_origin(), super::super::PromptOrigin::User)
-                && Self::extract_bash_command(&prompt_blocks).is_none()
+            if matches!(
+                input_origin.as_prompt_origin(),
+                super::super::PromptOrigin::User
+            ) && Self::extract_bash_command(&prompt_blocks).is_none()
                 && let Some(hint) = Box::pin(
                     self.turn_start_skill_hint(&Self::queue_text_from_blocks(&prompt_blocks)),
                 )
@@ -2930,11 +2932,14 @@ impl SessionActor {
             if execution_mode != prepared_execution_mode {
                 let next_tools = self.prepare_tool_definitions_timed().await.0;
                 let same_tools = tool_definitions.len() == next_tools.len()
-                    && tool_definitions.iter().zip(&next_tools).all(|(before, after)| {
-                        before.function.name == after.function.name
-                            && before.function.description == after.function.description
-                            && before.function.parameters == after.function.parameters
-                    });
+                    && tool_definitions
+                        .iter()
+                        .zip(&next_tools)
+                        .all(|(before, after)| {
+                            before.function.name == after.function.name
+                                && before.function.description == after.function.description
+                                && before.function.parameters == after.function.parameters
+                        });
                 Box::pin(self.inject_execution_mode_reminder_on_switch(same_tools)).await;
                 if !same_tools {
                     self.jev_ledger.borrow_mut().invalidate_cached_prompt();
@@ -3180,9 +3185,11 @@ impl SessionActor {
                 .set(super::jev_tool_result::session_is_read_only(
                     effective_tools.iter().map(|tool| tool.name.as_str()),
                 ));
-            self.model_tools_ask_stored_output.set(effective_tools.iter().any(|tool| {
-                tool.name == distill_tools::implementations::distill::ASK_STORED_OUTPUT_TOOL_NAME
-            }));
+            self.model_tools_ask_stored_output
+                .set(effective_tools.iter().any(|tool| {
+                    tool.name
+                        == distill_tools::implementations::distill::ASK_STORED_OUTPUT_TOOL_NAME
+                }));
             self.persist_tool_definitions_artifact(&effective_tools)
                 .await;
             let build_req_start = std::time::Instant::now();
@@ -3260,10 +3267,7 @@ impl SessionActor {
             };
             request.max_output_tokens = self
                 .tool_context
-                .clamp_task_model_request(
-                    request.max_output_tokens,
-                    configured_output_tokens,
-                )
+                .clamp_task_model_request(request.max_output_tokens, configured_output_tokens)
                 .map_err(|message| {
                     crate::sampling::error::local_error("max_output_tokens_clamp_failed", message)
                 })?;
@@ -3559,7 +3563,8 @@ impl SessionActor {
             last_prompt_tokens = prompt_tokens;
             let cached_prompt_tokens = usage.map(|u| u.cached_prompt_tokens);
             let completion_tokens = usage.map(|u| u.completion_tokens);
-            turn_written_tokens = turn_written_tokens.saturating_add(completion_tokens.unwrap_or(0));
+            turn_written_tokens =
+                turn_written_tokens.saturating_add(completion_tokens.unwrap_or(0));
             let reasoning_tokens = usage.map(|u| u.reasoning_tokens);
             let (jev_session_id, jev_turn_id, jev_round_id) = crate::jev::telemetry_context();
             let execution = self.jev_ledger.borrow().last_execution.clone();
@@ -4021,6 +4026,16 @@ impl SessionActor {
                     salvage.step_boundary();
                     continue;
                 }
+                if !turn_refused
+                    && structured_output_validator.is_none()
+                    && !turn_tools_called.is_empty()
+                    && !salvage.is_truncated()
+                    && let Some(reminder) = Box::pin(self.x100_run_driver(&prompt_id)).await
+                {
+                    self.push_system_reminder(&reminder);
+                    salvage.step_boundary();
+                    continue;
+                }
                 self.finalize_turn_bookkeeping(
                     req_id,
                     std::mem::take(&mut turn_span_totals),
@@ -4211,7 +4226,8 @@ impl SessionActor {
             if self.execution_mode.is_auto()
                 && let Some(request) = self.jev_last_human_request().await
             {
-                self.jev_auto_review_mode(&request, tool_turn_count - 1).await;
+                self.jev_auto_review_mode(&request, tool_turn_count - 1)
+                    .await;
             }
             if self.tool_context.task_output_token_budget.is_none()
                 && let Some(trigger_info) = self.check_preflight_overflow().await
@@ -4398,7 +4414,10 @@ impl SessionActor {
             })
             .collect();
         let edits_made = turn_tools_called.iter().any(|tool| {
-            matches!(tool.as_str(), "search_replace" | "write" | "hashline_edit" | "apply_patch")
+            matches!(
+                tool.as_str(),
+                "search_replace" | "write" | "hashline_edit" | "apply_patch"
+            )
         });
         let current_tree =
             super::turn_facts::worktree_marker(self.tool_context.cwd.as_path()).await;
@@ -4634,7 +4653,11 @@ mod jev_final_check_tests {
 
     fn c1(continue_working: bool) -> PrematureStop {
         PrematureStop {
-            pending: if continue_working { vec!["user request".into()] } else { Vec::new() },
+            pending: if continue_working {
+                vec!["user request".into()]
+            } else {
+                Vec::new()
+            },
             continue_working,
             deferred: false,
             confidence: continue_working.then_some(0.9),
@@ -4644,7 +4667,11 @@ mod jev_final_check_tests {
 
     fn c3(complete: bool) -> CompletionCheck {
         CompletionCheck {
-            unsatisfied: if complete { Vec::new() } else { vec!["user request".into()] },
+            unsatisfied: if complete {
+                Vec::new()
+            } else {
+                vec!["user request".into()]
+            },
             complete,
             deferred: false,
         }
@@ -4684,7 +4711,10 @@ mod jev_final_check_tests {
     #[test]
     fn only_a_bare_token_without_tool_calls_confirms() {
         assert!(is_final_check_confirmation("NOTHING_OUTSTANDING", false));
-        assert!(is_final_check_confirmation("  NOTHING_OUTSTANDING\n", false));
+        assert!(is_final_check_confirmation(
+            "  NOTHING_OUTSTANDING\n",
+            false
+        ));
         assert!(!is_final_check_confirmation("NOTHING_OUTSTANDING", true));
         assert!(!is_final_check_confirmation(
             "NOTHING_OUTSTANDING. I also fixed the lint.",
@@ -4725,7 +4755,11 @@ mod jev_final_check_tests {
         let mut facts = TurnFacts::default();
         facts.note_tool_result_at(
             "1",
-            &bash("cargo test 2>&1 | tail -3", 0, "test result: FAILED. 1 failed"),
+            &bash(
+                "cargo test 2>&1 | tail -3",
+                0,
+                "test result: FAILED. 1 failed",
+            ),
             &at("tree-1"),
         );
         facts.note_tool_result_at(
@@ -4739,7 +4773,10 @@ mod jev_final_check_tests {
         assert_eq!(checks.len(), 2);
         assert_eq!(checks[0]["command"], "cargo test 2>&1 | tail -3");
         assert_eq!(checks[0]["outcome"], "failed");
-        assert_eq!(checks[0]["ran_after_last_change"], false, "the tree moved since");
+        assert_eq!(
+            checks[0]["ran_after_last_change"], false,
+            "the tree moved since"
+        );
         assert_eq!(checks[1]["outcome"], "unknown");
         assert_eq!(checks[1]["ran_after_last_change"], true);
         assert_eq!(evidence["failed_tool_calls"], 1, "the grep exited 1");
@@ -5051,7 +5088,11 @@ mod final_check_confirmation_turn_tests {
 
     fn tool_call(call_id: &str) -> ScriptedResponse {
         ScriptedResponse::sse(responses_api_reasoning_then_tool_call_events(
-            "update", call_id, "todo_write", TODO_ARGS, "test",
+            "update",
+            call_id,
+            "todo_write",
+            TODO_ARGS,
+            "test",
         ))
     }
 
@@ -5238,7 +5279,10 @@ mod final_check_confirmation_turn_tests {
                         scripted,
                         "the final check must have fired and its replies been requested"
                     );
-                    let report = actor.chat_state_handle.get_trailing_assistant_report().await;
+                    let report = actor
+                        .chat_state_handle
+                        .get_trailing_assistant_report()
+                        .await;
                     let conversation = actor.chat_state_handle.get_conversation().await;
                     let sent = STREAMED.with(|streamed| streamed.borrow().clone());
                     sender
@@ -5255,7 +5299,9 @@ mod final_check_confirmation_turn_tests {
     fn reminder_sent(conversation: &[ConversationItem]) -> bool {
         conversation.iter().any(|item| {
             matches!(item, ConversationItem::User(_))
-                && item.text_content().contains(FINAL_CHECK_NOTHING_OUTSTANDING)
+                && item
+                    .text_content()
+                    .contains(FINAL_CHECK_NOTHING_OUTSTANDING)
         })
     }
 
@@ -5274,7 +5320,9 @@ mod final_check_confirmation_turn_tests {
         assert_eq!(report.as_deref(), Some(FIRST_FINAL));
         assert!(!conversation.iter().any(|item| {
             matches!(item, ConversationItem::Assistant(_))
-                && item.text_content().contains(FINAL_CHECK_NOTHING_OUTSTANDING)
+                && item
+                    .text_content()
+                    .contains(FINAL_CHECK_NOTHING_OUTSTANDING)
         }));
     }
 
@@ -5303,7 +5351,9 @@ mod final_check_confirmation_turn_tests {
                 "{mode:?} streamed: {streamed:?}"
             );
             assert!(
-                report.as_deref().is_some_and(|r| r.starts_with(FIRST_FINAL)),
+                report
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with(FIRST_FINAL)),
                 "{mode:?} lost the answer: {report:?}"
             );
         }
@@ -5337,7 +5387,9 @@ mod final_check_confirmation_turn_tests {
             "the confirmed reply's reasoning leaked: {groups:?}"
         );
         assert!(
-            report.as_deref().is_some_and(|r| r.starts_with(FIRST_FINAL)),
+            report
+                .as_deref()
+                .is_some_and(|r| r.starts_with(FIRST_FINAL)),
             "lost the answer: {report:?}"
         );
     }
@@ -5423,10 +5475,8 @@ mod final_check_confirmation_turn_tests {
     #[test]
     fn a_token_with_text_is_kept_as_a_new_message() {
         let reply = "NOTHING_OUTSTANDING. The lint warning is gone too.";
-        let (report, conversation, streamed) = run_turn_streamed(
-            distill_tool_types::ExecutionMode::Normal,
-            vec![text(reply)],
-        );
+        let (report, conversation, streamed) =
+            run_turn_streamed(distill_tool_types::ExecutionMode::Normal, vec![text(reply)]);
         assert!(reminder_sent(&conversation));
         assert_eq!(report.as_deref(), Some(reply));
         assert_eq!(
@@ -5469,13 +5519,17 @@ mod final_check_confirmation_turn_tests {
                 "{mode:?} streamed: {streamed:?}"
             );
             assert!(
-                report.as_deref().is_some_and(|r| r.starts_with(FIRST_FINAL)),
+                report
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with(FIRST_FINAL)),
                 "{mode:?} lost the answer: {report:?}"
             );
             assert!(
                 !conversation.iter().any(|item| {
                     matches!(item, ConversationItem::Assistant(_))
-                        && item.text_content().contains(FINAL_CHECK_NOTHING_OUTSTANDING)
+                        && item
+                            .text_content()
+                            .contains(FINAL_CHECK_NOTHING_OUTSTANDING)
                 }),
                 "{mode:?} kept the token in the history"
             );
@@ -5542,7 +5596,9 @@ mod final_check_confirmation_turn_tests {
                 tokio::task::LocalSet::new().block_on(&runtime, async move {
                     let server = MockInferenceServer::start().await.expect("mock server");
                     let actor = actor_for(&server).await;
-                    let prompt = |actor: Arc<SessionActor>, id: &'static str, text: &'static str| async move {
+                    let prompt = |actor: Arc<SessionActor>,
+                                  id: &'static str,
+                                  text: &'static str| async move {
                         let outcome = tokio::time::timeout(
                             std::time::Duration::from_secs(60),
                             actor.handle_prompt(

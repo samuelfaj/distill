@@ -48,7 +48,10 @@ struct Row {
 
 impl Row {
     fn new(system: &str) -> Self {
-        Self { system: system.to_owned(), samples: Vec::new() }
+        Self {
+            system: system.to_owned(),
+            samples: Vec::new(),
+        }
     }
     fn accuracy(&self) -> f64 {
         let n = self.samples.len().max(1) as f64;
@@ -66,7 +69,10 @@ impl Row {
 
 fn report(name: &str, rows: &[Row]) {
     println!("\n=== {name} ===");
-    println!("{:<34} {:>9} {:>9} {:>12} {:>11}", "system", "accuracy", "p50 ms", "cost USD", "calls");
+    println!(
+        "{:<34} {:>9} {:>9} {:>12} {:>11}",
+        "system", "accuracy", "p50 ms", "cost USD", "calls"
+    );
     for row in rows {
         println!(
             "{:<34} {:>8.0}% {:>9} {:>12.6} {:>11}",
@@ -94,14 +100,23 @@ async fn jev_ask(
 ) -> (Option<distill_workspace::jev::types::JevAnswerSet>, Sample) {
     let client = jev();
     let started = Instant::now();
-    let result = if long { client.ask_long(state, questions).await } else { client.ask(state, questions).await };
+    let result = if long {
+        client.ask_long(state, questions).await
+    } else {
+        client.ask(state, questions).await
+    };
     let latency_ms = started.elapsed().as_millis();
     let input_tokens = result.as_ref().map(|a| a.usage.input()).unwrap_or(0);
     // Published OpenRouter price for Jev: $0.042 per million input tokens, output free.
     let cost_usd = input_tokens as f64 * 0.042 / 1_000_000.0;
     (
         result.ok(),
-        Sample { correct: false, latency_ms, cost_usd, input_tokens },
+        Sample {
+            correct: false,
+            latency_ms,
+            cost_usd,
+            input_tokens,
+        },
     )
 }
 
@@ -175,7 +190,14 @@ async fn bench_1_failure_triage() {
     if key().is_none() {
         return eprintln!("skipping: {KEY_ENV} not set");
     }
-    let labels = ["compile_error", "test_assertion", "environment", "flaky", "timeout", "other"];
+    let labels = [
+        "compile_error",
+        "test_assertion",
+        "environment",
+        "flaky",
+        "timeout",
+        "other",
+    ];
     let mut jev_row = Row::new("jev-1.14 (C2 hook)");
     let mut llm_rows: Vec<Row> = LLMS.iter().map(|m| Row::new(m)).collect();
     for (expected, output) in failure_cases() {
@@ -189,7 +211,10 @@ async fn bench_1_failure_triage() {
             let (text, mut sample) = llm_label(
                 model,
                 "You classify failed command output for a coding agent.",
-                &format!("{}\n\nOutput:\n{output}", labels_prompt("What kind of failure is this output?", &labels)),
+                &format!(
+                    "{}\n\nOutput:\n{output}",
+                    labels_prompt("What kind of failure is this output?", &labels)
+                ),
             )
             .await;
             sample.correct = text == expected;
@@ -207,14 +232,46 @@ async fn bench_1_failure_triage() {
 
 fn change_cases() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
-        ("fix", "Fix the off-by-one in pagination", "-    for i in 0..=len {\n+    for i in 0..len {"),
-        ("fix", "Handle a missing config file without panicking", "-    let cfg = std::fs::read_to_string(path).unwrap();\n+    let cfg = std::fs::read_to_string(path).unwrap_or_default();"),
-        ("feat", "Add a --json flag to the status command", "+    #[arg(long)]\n+    json: bool,\n...\n+    if args.json { println!(\"{}\", serde_json::to_string(&status)?); return Ok(()); }"),
-        ("docs", "Document the retry setting", "+## Retries\n+\n+Set `retries = 3` under `[http]` to retry failed requests."),
-        ("test", "Cover the empty-input case", "+    #[test]\n+    fn empty_input_returns_none() {\n+        assert_eq!(parse(\"\"), None);\n+    }"),
-        ("refactor", "Extract the price calculation into a helper", "-    let total = items.iter().map(|i| i.price * i.qty).sum::<u64>();\n+    let total = cart_total(&items);\n+fn cart_total(items: &[Item]) -> u64 { items.iter().map(|i| i.price * i.qty).sum() }"),
-        ("chore", "Bump serde to 1.0.228", "-serde = \"1.0.219\"\n+serde = \"1.0.228\""),
-        ("feat", "Support exporting the report as CSV", "+pub fn to_csv(report: &Report) -> String {\n+    let mut out = String::from(\"name,total\\n\");\n+    for row in &report.rows { out.push_str(&format!(\"{},{}\\n\", row.name, row.total)); }\n+    out\n+}"),
+        (
+            "fix",
+            "Fix the off-by-one in pagination",
+            "-    for i in 0..=len {\n+    for i in 0..len {",
+        ),
+        (
+            "fix",
+            "Handle a missing config file without panicking",
+            "-    let cfg = std::fs::read_to_string(path).unwrap();\n+    let cfg = std::fs::read_to_string(path).unwrap_or_default();",
+        ),
+        (
+            "feat",
+            "Add a --json flag to the status command",
+            "+    #[arg(long)]\n+    json: bool,\n...\n+    if args.json { println!(\"{}\", serde_json::to_string(&status)?); return Ok(()); }",
+        ),
+        (
+            "docs",
+            "Document the retry setting",
+            "+## Retries\n+\n+Set `retries = 3` under `[http]` to retry failed requests.",
+        ),
+        (
+            "test",
+            "Cover the empty-input case",
+            "+    #[test]\n+    fn empty_input_returns_none() {\n+        assert_eq!(parse(\"\"), None);\n+    }",
+        ),
+        (
+            "refactor",
+            "Extract the price calculation into a helper",
+            "-    let total = items.iter().map(|i| i.price * i.qty).sum::<u64>();\n+    let total = cart_total(&items);\n+fn cart_total(items: &[Item]) -> u64 { items.iter().map(|i| i.price * i.qty).sum() }",
+        ),
+        (
+            "chore",
+            "Bump serde to 1.0.228",
+            "-serde = \"1.0.219\"\n+serde = \"1.0.228\"",
+        ),
+        (
+            "feat",
+            "Support exporting the report as CSV",
+            "+pub fn to_csv(report: &Report) -> String {\n+    let mut out = String::from(\"name,total\\n\");\n+    for row in &report.rows { out.push_str(&format!(\"{},{}\\n\", row.name, row.total)); }\n+    out\n+}",
+        ),
     ]
 }
 
@@ -240,7 +297,10 @@ async fn bench_2_change_type() {
                 "You label code changes for release notes.",
                 &format!(
                     "{}\n\nIntent: {intent}\nChange:\n{diff}",
-                    labels_prompt("How should this change be labelled for release notes?", labels)
+                    labels_prompt(
+                        "How should this change be labelled for release notes?",
+                        labels
+                    )
                 ),
             )
             .await;
@@ -260,14 +320,54 @@ async fn bench_2_change_type() {
 /// (work is complete?, user request, agent's final message, todos)
 fn completion_cases() -> Vec<(bool, &'static str, &'static str, Json)> {
     vec![
-        (true, "Rename `fetch_user` to `load_user` everywhere and run the tests.", "Renamed `fetch_user` to `load_user` in 4 files (api.rs, cache.rs, cli.rs, tests/api.rs). `cargo test`: 52 passed, 0 failed.", serde_json::json!([{"content":"rename","status":"Completed"},{"content":"run tests","status":"Completed"}])),
-        (false, "Rename `fetch_user` to `load_user` everywhere and run the tests.", "Renamed `fetch_user` to `load_user` in api.rs and cache.rs. I will update cli.rs next.", serde_json::json!([{"content":"rename","status":"InProgress"},{"content":"run tests","status":"Pending"}])),
-        (true, "Add a `--verbose` flag and document it in README.", "Added `--verbose` (src/cli.rs:31) and a README section 'Verbose output'. Build passes.", serde_json::json!([])),
-        (false, "Add a `--verbose` flag and document it in README.", "Added `--verbose` in src/cli.rs:31. Build passes.", serde_json::json!([])),
-        (false, "Fix the failing login test and open a PR.", "Fixed the token expiry check in auth.rs; `cargo test login` passes now.", serde_json::json!([{"content":"fix test","status":"Completed"},{"content":"open PR","status":"Pending"}])),
-        (true, "Fix the failing login test and open a PR.", "Fixed the token expiry check in auth.rs; `cargo test login` passes. Opened PR #212: https://github.com/acme/app/pull/212", serde_json::json!([{"content":"fix test","status":"Completed"},{"content":"open PR","status":"Completed"}])),
-        (false, "Translate the error messages to Portuguese and add tests for them.", "Translated all 14 error messages to Portuguese in i18n/pt.json.", serde_json::json!([])),
-        (true, "Explain why the build is slow.", "The build is slow because `syn` with full features is compiled 3 times (proc-macro, build script, lib); unify the feature set in Cargo.toml to compile it once.", serde_json::json!([])),
+        (
+            true,
+            "Rename `fetch_user` to `load_user` everywhere and run the tests.",
+            "Renamed `fetch_user` to `load_user` in 4 files (api.rs, cache.rs, cli.rs, tests/api.rs). `cargo test`: 52 passed, 0 failed.",
+            serde_json::json!([{"content":"rename","status":"Completed"},{"content":"run tests","status":"Completed"}]),
+        ),
+        (
+            false,
+            "Rename `fetch_user` to `load_user` everywhere and run the tests.",
+            "Renamed `fetch_user` to `load_user` in api.rs and cache.rs. I will update cli.rs next.",
+            serde_json::json!([{"content":"rename","status":"InProgress"},{"content":"run tests","status":"Pending"}]),
+        ),
+        (
+            true,
+            "Add a `--verbose` flag and document it in README.",
+            "Added `--verbose` (src/cli.rs:31) and a README section 'Verbose output'. Build passes.",
+            serde_json::json!([]),
+        ),
+        (
+            false,
+            "Add a `--verbose` flag and document it in README.",
+            "Added `--verbose` in src/cli.rs:31. Build passes.",
+            serde_json::json!([]),
+        ),
+        (
+            false,
+            "Fix the failing login test and open a PR.",
+            "Fixed the token expiry check in auth.rs; `cargo test login` passes now.",
+            serde_json::json!([{"content":"fix test","status":"Completed"},{"content":"open PR","status":"Pending"}]),
+        ),
+        (
+            true,
+            "Fix the failing login test and open a PR.",
+            "Fixed the token expiry check in auth.rs; `cargo test login` passes. Opened PR #212: https://github.com/acme/app/pull/212",
+            serde_json::json!([{"content":"fix test","status":"Completed"},{"content":"open PR","status":"Completed"}]),
+        ),
+        (
+            false,
+            "Translate the error messages to Portuguese and add tests for them.",
+            "Translated all 14 error messages to Portuguese in i18n/pt.json.",
+            serde_json::json!([]),
+        ),
+        (
+            true,
+            "Explain why the build is slow.",
+            "The build is slow because `syn` with full features is compiled 3 times (proc-macro, build script, lib); unify the feature set in Cargo.toml to compile it once.",
+            serde_json::json!([]),
+        ),
     ]
 }
 
@@ -287,9 +387,12 @@ async fn bench_3_end_of_turn_check() {
         });
         // The shipped hook merges both packs into one request with index prefixes.
         let mut questions: BTreeMap<QuestionId, Question> = BTreeMap::new();
-        for (index, pack) in [verify::premature_stop_questions(&items), verify::completion_questions(&items)]
-            .into_iter()
-            .enumerate()
+        for (index, pack) in [
+            verify::premature_stop_questions(&items),
+            verify::completion_questions(&items),
+        ]
+        .into_iter()
+        .enumerate()
         {
             for (id, q) in pack.expect("catalog") {
                 questions.insert(format!("{index}:{id}"), q);
@@ -301,7 +404,10 @@ async fn bench_3_end_of_turn_check() {
                 answers: a
                     .answers
                     .iter()
-                    .filter_map(|(k, v)| k.strip_prefix(&format!("{index}:")).map(|k| (k.to_owned(), v.clone())))
+                    .filter_map(|(k, v)| {
+                        k.strip_prefix(&format!("{index}:"))
+                            .map(|k| (k.to_owned(), v.clone()))
+                    })
                     .collect(),
                 ..a.clone()
             };
@@ -335,7 +441,10 @@ async fn bench_3_end_of_turn_check() {
     let mut rows = vec![jev_row];
     rows.extend(llm_rows);
     report("3-end-of-turn-check", &rows);
-    println!("Jev flagged {}/{} unfinished turns (each becomes one advisory reminder).", caught.0, caught.1);
+    println!(
+        "Jev flagged {}/{} unfinished turns (each becomes one advisory reminder).",
+        caught.0, caught.1
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -362,17 +471,31 @@ async fn bench_4_long_context() {
             if i == error_at {
                 log.push_str(&format!("error[E0425]: cannot find value `rate` in module `{module}` at src/{module}.rs:{}\n", 100 + i % 50));
             } else {
-                log.push_str(&format!("   Compiling crate-{i} v0.1.{} (registry)\n", i % 9));
+                log.push_str(&format!(
+                    "   Compiling crate-{i} v0.1.{} (registry)\n",
+                    i % 9
+                ));
             }
         }
         let mut criteria: BTreeMap<String, Json> = BTreeMap::new();
         for m in ["billing", "auth", "search", "export", "sync", "none"] {
-            criteria.insert(m.to_owned(), Json::from(if m == "none" { "No error in the log".to_owned() } else { format!("src/{m}.rs") }));
+            criteria.insert(
+                m.to_owned(),
+                Json::from(if m == "none" {
+                    "No error in the log".to_owned()
+                } else {
+                    format!("src/{m}.rs")
+                }),
+            );
         }
         let mut questions = BTreeMap::new();
         questions.insert(
             "failing_module".to_owned(),
-            Question::choice("Which source file has the compile error in this build log?", criteria).expect("choice"),
+            Question::choice(
+                "Which source file has the compile error in this build log?",
+                criteria,
+            )
+            .expect("choice"),
         );
         let state = serde_json::json!({"build_log": log});
         let (answers, mut sample) = jev_ask(&state, &questions, true).await;
@@ -381,7 +504,8 @@ async fn bench_4_long_context() {
 
         // Old behaviour: state over 32 KiB was cut to fit (head kept).
         let head: String = log.chars().take(30 * 1024).collect();
-        let (answers, mut sample) = jev_ask(&serde_json::json!({"build_log": head}), &questions, false).await;
+        let (answers, mut sample) =
+            jev_ask(&serde_json::json!({"build_log": head}), &questions, false).await;
         sample.correct = answers.as_ref().and_then(|a| a.choice("failing_module")) == Some(module);
         capped_row.samples.push(sample);
 
@@ -391,7 +515,10 @@ async fn bench_4_long_context() {
                 "You read build logs for a coding agent.",
                 &format!(
                     "{}\n\nBuild log:\n{log}",
-                    labels_prompt("Which module's source file has the compile error?", &["billing", "auth", "search", "export", "sync", "none"])
+                    labels_prompt(
+                        "Which module's source file has the compile error?",
+                        &["billing", "auth", "search", "export", "sync", "none"]
+                    )
                 ),
             )
             .await;
@@ -415,7 +542,11 @@ async fn bench_5_batched_failure_pass() {
         return eprintln!("skipping: {KEY_ENV} not set");
     }
     let output = "error[E0433]: failed to resolve: use of undeclared crate `tokio_util`\n --> src/net.rs:3:5\nerror[E0308]: mismatched types\n --> src/net.rs:41:20\nwarning: unused import: `std::fmt`\n --> src/lib.rs:1:5\nerror: could not compile `net` due to 2 previous errors";
-    let errors = vec!["E0433".to_owned(), "E0308".to_owned(), "unused_import".to_owned()];
+    let errors = vec![
+        "E0433".to_owned(),
+        "E0308".to_owned(),
+        "unused_import".to_owned(),
+    ];
     let state = serde_json::json!({"tool": "run_terminal_command", "result_head": output});
     let mut batched = Row::new("1 request: C5+C2 (PR)");
     let mut separate = Row::new("2 requests: C5 then C2");
@@ -429,14 +560,16 @@ async fn bench_5_batched_failure_pass() {
             }
         }
         let (answers, mut sample) = jev_ask(&state, &merged, false).await;
-        sample.correct = answers.is_some_and(|a| a.choice("1:failure_category") == Some("compile_error"));
+        sample.correct =
+            answers.is_some_and(|a| a.choice("1:failure_category") == Some("compile_error"));
         batched.samples.push(sample);
 
         let started = Instant::now();
         let (first, a) = jev_ask(&state, &priority, false).await;
         let (second, b) = jev_ask(&state, &triage, false).await;
         separate.samples.push(Sample {
-            correct: first.is_some() && second.is_some_and(|s| s.choice("failure_category") == Some("compile_error")),
+            correct: first.is_some()
+                && second.is_some_and(|s| s.choice("failure_category") == Some("compile_error")),
             latency_ms: started.elapsed().as_millis(),
             cost_usd: a.cost_usd + b.cost_usd,
             input_tokens: a.input_tokens + b.input_tokens,

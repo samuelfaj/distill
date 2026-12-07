@@ -44,6 +44,19 @@ const DUMP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Environment overrides applied to every agent terminal / persistent shell spawn.
 /// Prevents color/pager noise in captured output and marks the process as agent-driven.
 pub fn shell_env_overrides() -> HashMap<String, String> {
+    let mut overrides = base_shell_env_overrides();
+    // `100x` runs the built-in 100x command through a shim in the 100x folder.
+    if let Some(dir) = distill_x100::harness::shim_dir()
+        && let Some(path) = std::env::var_os("PATH")
+        && let Ok(joined) =
+            std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path)))
+    {
+        overrides.insert("PATH".to_string(), joined.to_string_lossy().into_owned());
+    }
+    overrides
+}
+
+fn base_shell_env_overrides() -> HashMap<String, String> {
     HashMap::from([
         ("TERM".to_string(), "dumb".to_string()),
         ("NO_COLOR".to_string(), "1".to_string()),

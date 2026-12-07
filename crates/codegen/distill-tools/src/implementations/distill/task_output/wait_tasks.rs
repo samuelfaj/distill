@@ -36,11 +36,13 @@ impl crate::types::tool_metadata::ToolMetadata for WaitTasksTool {
         // renders it context-aware from the finalized toolset. This static
         // fallback uses canonical tool/param names.
         static DESC: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            distill_tool_types::build_wait_tasks_description(&distill_tool_types::WaitTasksToolNaming {
-                background_retrieval_tool: "get_task_output",
-                bash_background_param: Some("is_background"),
-                subagent_background_param: Some("run_in_background"),
-            })
+            distill_tool_types::build_wait_tasks_description(
+                &distill_tool_types::WaitTasksToolNaming {
+                    background_retrieval_tool: "get_task_output",
+                    bash_background_param: Some("is_background"),
+                    subagent_background_param: Some("run_in_background"),
+                },
+            )
         });
         &DESC
     }

@@ -400,8 +400,8 @@ pub(super) fn creating_progress(grove_enabled: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use distill_fast_worktree::{CopyReport, WorktreeArm};
+    use std::path::PathBuf;
 
     fn report(
         resolved: &'static str,

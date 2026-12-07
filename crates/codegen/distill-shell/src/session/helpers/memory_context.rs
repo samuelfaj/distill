@@ -249,7 +249,10 @@ mod tests {
             crate::config::MemoryMode::V2,
         );
         for (dir, scope) in [
-            (storage.global_dir(), crate::session::memory::V2MemoryScope::Global),
+            (
+                storage.global_dir(),
+                crate::session::memory::V2MemoryScope::Global,
+            ),
             (
                 storage.workspace_dir(),
                 crate::session::memory::V2MemoryScope::Workspace,
@@ -432,12 +435,17 @@ mod tests {
     /// that changed since must still reach the model.
     #[test]
     fn a_compaction_skips_only_a_manifest_the_system_item_already_holds() {
-        let manifest = "<memory-context>\n## Global memory manifest\n- prefers rust\n</memory-context>";
-        let system = ConversationItem::system(format!("You are a helpful assistant.\n\n{manifest}"));
+        let manifest =
+            "<memory-context>\n## Global memory manifest\n- prefers rust\n</memory-context>";
+        let system =
+            ConversationItem::system(format!("You are a helpful assistant.\n\n{manifest}"));
         assert!(system_item_holds_memory_context(&system, manifest));
         let newer = manifest.replace("prefers rust", "prefers rust and tests");
         assert!(!system_item_holds_memory_context(&system, &newer));
-        assert!(!system_item_holds_memory_context(&ConversationItem::user(manifest), manifest));
+        assert!(!system_item_holds_memory_context(
+            &ConversationItem::user(manifest),
+            manifest
+        ));
         assert!(!system_item_holds_memory_context(&system, ""));
     }
 

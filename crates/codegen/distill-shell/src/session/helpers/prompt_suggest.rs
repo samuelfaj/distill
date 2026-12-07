@@ -492,11 +492,20 @@ mod tests {
 
         let tail = transcript_tail(&transcript, 20_000);
         assert!(tail.len() <= 20_000);
-        assert!(tail.ends_with("Agent: newest answer"), "the newest turn survives");
-        assert!(tail.starts_with("User: ") || tail.starts_with("Agent: "), "starts at a message");
+        assert!(
+            tail.ends_with("Agent: newest answer"),
+            "the newest turn survives"
+        );
+        assert!(
+            tail.starts_with("User: ") || tail.starts_with("Agent: "),
+            "starts at a message"
+        );
         assert!(!tail.contains("oldest ask"));
         // A transcript that fits is sent whole.
-        assert_eq!(transcript_tail("User: a\n\nAgent: b", 20_000), "User: a\n\nAgent: b");
+        assert_eq!(
+            transcript_tail("User: a\n\nAgent: b", 20_000),
+            "User: a\n\nAgent: b"
+        );
     }
 
     /// The closing instruction sits after the transcript: built from a
@@ -505,10 +514,8 @@ mod tests {
     fn the_suggestion_message_keeps_its_instruction() {
         let transcript = format!("User: {}\n\nAgent: done", "x".repeat(40_000));
         let frame = suggest_prompt_user_message("", "/repo").len();
-        let message = suggest_prompt_user_message(
-            transcript_tail(&transcript, 20_000 - frame),
-            "/repo",
-        );
+        let message =
+            suggest_prompt_user_message(transcript_tail(&transcript, 20_000 - frame), "/repo");
         assert!(message.len() <= 20_000);
         assert!(message.ends_with("Reply with ONLY the suggestion text."));
         assert!(message.contains("Agent: done"));

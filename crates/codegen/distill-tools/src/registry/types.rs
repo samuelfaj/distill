@@ -2,8 +2,7 @@
 use crate::{
     computer::types::{AsyncFileSystem, TerminalBackend},
     implementations::{
-        codex, distill, distill_concise, distill_hashline, opencode,
-        skills::types::SkillInfo,
+        codex, distill, distill_concise, distill_hashline, opencode, skills::types::SkillInfo,
     },
     notification::ToolNotificationHandle,
     persistence::ResourcesPersistence,
@@ -349,7 +348,9 @@ struct ToolEntry {
     /// Noop when `T::Params = ()`.
     register_params: Box<dyn Fn(&mut Resources) + Send + Sync>,
     parse_input: Box<
-        dyn Fn(serde_json::Value) -> Result<ToolInput, distill_tool_runtime::ToolError> + Send + Sync,
+        dyn Fn(serde_json::Value) -> Result<ToolInput, distill_tool_runtime::ToolError>
+            + Send
+            + Sync,
     >,
     /// Registers this tool into a `LocalRegistry` using the concrete type.
     /// Captured at `register::<T>()` time when T is known.
@@ -387,7 +388,9 @@ struct FinalizedTool {
     reverse_params: HashMap<String, String>,
     /// useful for parsing input to specific type
     parse_input: Arc<
-        dyn Fn(serde_json::Value) -> Result<ToolInput, distill_tool_runtime::ToolError> + Send + Sync,
+        dyn Fn(serde_json::Value) -> Result<ToolInput, distill_tool_runtime::ToolError>
+            + Send
+            + Sync,
     >,
     /// Resolved behavior contract version for this tool (e.g. `"current"`,
     /// `"legacy-0.4.10"`). `None` for unmanaged tools and dynamically
@@ -673,10 +676,7 @@ impl ToolRegistryBuilder {
                 distill_concise::SearchReplaceConciseTool,
                 distill::search_replace::SearchReplaceParams,
             >();
-        b.register_with_params::<
-                distill_concise::BashConciseTool,
-                distill::bash::BashParams,
-            >();
+        b.register_with_params::<distill_concise::BashConciseTool, distill::bash::BashParams>();
         b.register_with_params::<
                 distill_hashline::HashlineReadTool,
                 distill_hashline::config::HashlineSchemeParams,
@@ -697,7 +697,10 @@ impl ToolRegistryBuilder {
         }
         b
     }
-    pub fn with_local_registry(mut self, registry: distill_computer_hub_sdk::LocalRegistry) -> Self {
+    pub fn with_local_registry(
+        mut self,
+        registry: distill_computer_hub_sdk::LocalRegistry,
+    ) -> Self {
         self.shared_local_registry = Some(registry);
         self
     }
@@ -1045,8 +1048,7 @@ impl ToolRegistryBuilder {
                 crate::implementations::cursor_rules_on_read::CursorRulesOnReadTracker,
             >();
         resources
-            .register_state::<crate::implementations::distill::scheduler::types::SchedulerState>(
-            );
+            .register_state::<crate::implementations::distill::scheduler::types::SchedulerState>();
         for entry in self.tools.values() {
             (entry.register_params)(&mut resources);
         }
@@ -1664,8 +1666,9 @@ impl FinalizedToolset {
         output_converter: &OutputConverter,
         effective_tool_name: Option<String>,
     ) -> Result<ToolRunResult, distill_tool_runtime::ToolError> {
-        let output = (output_converter)(value)
-            .map_err(|e| distill_tool_runtime::ToolError::custom("output_decoding", e.to_string()))?;
+        let output = (output_converter)(value).map_err(|e| {
+            distill_tool_runtime::ToolError::custom("output_decoding", e.to_string())
+        })?;
         let reminders_enabled;
         {
             reminders_enabled = self
@@ -2107,13 +2110,10 @@ mod tests {
             state_path: tmp.path().join("state.json"),
             memory_backend: None,
             web_search_config: crate::implementations::web_search::WebSearchConfig::default(),
-            web_fetch_config:
-                crate::implementations::distill::web_fetch::WebFetchConfig::default(),
+            web_fetch_config: crate::implementations::distill::web_fetch::WebFetchConfig::default(),
             lsp: None,
-            image_gen_config:
-                crate::implementations::distill::image_gen::ImageGenConfig::default(),
-            video_gen_config:
-                crate::implementations::distill::video_gen::VideoGenConfig::default(),
+            image_gen_config: crate::implementations::distill::image_gen::ImageGenConfig::default(),
+            video_gen_config: crate::implementations::distill::video_gen::VideoGenConfig::default(),
             app_builder_deployer_config:
                 crate::implementations::distill::app_builder::AppBuilderDeployerConfig::default(),
             api_key_provider: None,
@@ -3226,9 +3226,11 @@ mod tests {
             _input: serde_json::Value,
         ) -> distill_tool_runtime::ToolStream<String> {
             Box::pin(futures::stream::iter(vec![
-                distill_tool_runtime::ToolStreamItem::Progress(distill_tool_runtime::ToolProgress::Text {
-                    text: "progress-1".into(),
-                }),
+                distill_tool_runtime::ToolStreamItem::Progress(
+                    distill_tool_runtime::ToolProgress::Text {
+                        text: "progress-1".into(),
+                    },
+                ),
                 distill_tool_runtime::ToolStreamItem::Terminal(Ok("terminal-value".to_string())),
             ]))
         }
@@ -3695,8 +3697,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.tool == "Distill:task"
-                    && e.message.contains("Distill:get_task_output")),
+                .any(|e| e.tool == "Distill:task" && e.message.contains("Distill:get_task_output")),
             "task tool should be rejected without get_task_output: {errors:?}",
         );
     }
@@ -3764,9 +3765,7 @@ mod tests {
     fn scheduler_create_rejected_without_delete_list_and_poll() {
         let errors = scheduler_validate(&["Distill:scheduler_create"]);
         assert!(
-            errors
-                .iter()
-                .any(|e| e.tool == "Distill:scheduler_create"),
+            errors.iter().any(|e| e.tool == "Distill:scheduler_create"),
             "{errors:?}"
         );
     }
@@ -4395,21 +4394,15 @@ mod tests {
     fn hashline_tools_registered_in_builder() {
         let builder = ToolRegistryBuilder::new();
         assert!(
-            builder
-                .tools
-                .contains_key("DistillHashline:hashline_read"),
+            builder.tools.contains_key("DistillHashline:hashline_read"),
             "hashline_read should be registered"
         );
         assert!(
-            builder
-                .tools
-                .contains_key("DistillHashline:hashline_edit"),
+            builder.tools.contains_key("DistillHashline:hashline_edit"),
             "hashline_edit should be registered"
         );
         assert!(
-            builder
-                .tools
-                .contains_key("DistillHashline:hashline_grep"),
+            builder.tools.contains_key("DistillHashline:hashline_grep"),
             "hashline_grep should be registered"
         );
     }

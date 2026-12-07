@@ -19,7 +19,8 @@ use distill_shell::session::helpers::session_compact::COMPACT_CANCELLED_MSG;
 use distill_shell::session::unified_list::ListScope;
 
 #[test]
-fn session_execution_mode_readback_survives_model_initialization_and_resets_for_new_or_old_server() {
+fn session_execution_mode_readback_survives_model_initialization_and_resets_for_new_or_old_server()
+{
     use distill_shell::sampling::types::ReasoningEffort;
     let mut app = test_app_with_agent();
     let id = AgentId(0);
@@ -36,9 +37,21 @@ fn session_execution_mode_readback_survives_model_initialization_and_resets_for_
     ));
     use distill_tool_types::{ExecutionMode as M, ExecutionModeChoice as C};
     for (session, execution_mode, fresh) in [
-        ("restored-ultrafast", Some((M::Ultrafast, C::Ultrafast)), false),
-        ("restored-ultracode", Some((M::Ultracode, C::Ultracode)), false),
-        ("restored-ultrasave", Some((M::Ultrasave, C::Ultrasave)), false),
+        (
+            "restored-ultrafast",
+            Some((M::Ultrafast, C::Ultrafast)),
+            false,
+        ),
+        (
+            "restored-ultracode",
+            Some((M::Ultracode, C::Ultracode)),
+            false,
+        ),
+        (
+            "restored-ultrasave",
+            Some((M::Ultrasave, C::Ultrasave)),
+            false,
+        ),
         ("restored-auto", Some((M::Ultrasave, C::Auto)), false),
         ("fresh-normal", Some((M::Normal, C::Normal)), true),
         ("older-response", None, false),
@@ -47,8 +60,18 @@ fn session_execution_mode_readback_survives_model_initialization_and_resets_for_
         // including when the server omits a replacement model catalog.
         app.models.execution_mode = M::Ultracode;
         app.models.execution_mode_choice = C::Ultracode;
-        app.agents.get_mut(&id).unwrap().session.models.execution_mode = M::Ultracode;
-        app.agents.get_mut(&id).unwrap().session.models.execution_mode_choice = C::Ultracode;
+        app.agents
+            .get_mut(&id)
+            .unwrap()
+            .session
+            .models
+            .execution_mode = M::Ultracode;
+        app.agents
+            .get_mut(&id)
+            .unwrap()
+            .session
+            .models
+            .execution_mode_choice = C::Ultracode;
         let models = catalog.take();
         let result = if fresh {
             TaskResult::SessionCreated {
@@ -80,20 +103,12 @@ fn session_execution_mode_readback_survives_model_initialization_and_resets_for_
         );
         let agent = expect_agent(&app, id);
         let (expected_mode, expected_choice) = execution_mode.unwrap_or_default();
+        assert_eq!(agent.session.models.execution_mode_choice, expected_choice,);
         assert_eq!(
-            agent.session.models.execution_mode_choice,
-            expected_choice,
-        );
-        assert_eq!(
-            agent.session.models.execution_mode,
-            expected_mode,
+            agent.session.models.execution_mode, expected_mode,
             "{session}"
         );
-        assert_eq!(
-            app.models.execution_mode,
-            expected_mode,
-            "{session}"
-        );
+        assert_eq!(app.models.execution_mode, expected_mode, "{session}");
         assert_eq!(agent.session.models.current.as_ref(), Some(&model_id));
         assert_eq!(
             agent.session.models.reasoning_effort,

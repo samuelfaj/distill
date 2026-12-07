@@ -171,7 +171,8 @@ fn cache_savings_ticks(cached: u64, written: u64, pricing: &serde_json::Value) -
     };
     let prompt = price("prompt")?;
     let saved_per_read = prompt - price("input_cache_read")?;
-    let premium_per_write = price("input_cache_write").map_or(0.0, |write| (write - prompt).max(0.0));
+    let premium_per_write =
+        price("input_cache_write").map_or(0.0, |write| (write - prompt).max(0.0));
     let net = cached as f64 * saved_per_read - written as f64 * premium_per_write;
     if !net.is_finite() || saved_per_read < 0.0 || net == 0.0 {
         return None;
@@ -326,10 +327,7 @@ mod tests {
             Some(-960_000_000)
         );
         // Without writes it is the read saving alone.
-        assert_eq!(
-            cache_savings_ticks(20_000, 0, &pricing),
-            Some(540_000_000)
-        );
+        assert_eq!(cache_savings_ticks(20_000, 0, &pricing), Some(540_000_000));
     }
 
     /// Only OpenRouter calls are priced: a direct or subscription endpoint has other terms.

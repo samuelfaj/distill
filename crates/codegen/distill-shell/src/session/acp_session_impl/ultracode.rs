@@ -37,6 +37,7 @@ pub(super) fn v2_directive(mode: distill_tool_types::ExecutionMode, is_subagent:
         ExecutionMode::Ultrafast => ULTRAFAST_V2_DIRECTIVE.to_owned(),
         ExecutionMode::Ultrasave => ULTRASAVE_V2_DIRECTIVE.to_owned(),
         ExecutionMode::Normal => NORMAL_DIRECTIVE.to_owned(),
+        ExecutionMode::X100 => super::x100::directive(is_subagent),
     }
 }
 
@@ -138,6 +139,10 @@ impl SessionActor {
                 owned.as_str()
             }
             ExecutionMode::Ultrasave => ULTRASAVE_DIRECTIVE,
+            ExecutionMode::X100 => {
+                owned = super::x100::directive(self.startup_hints.is_subagent);
+                owned.as_str()
+            }
         };
         // Without a spawn tool the override cannot be honored, and the same
         // reminder may say so: stating it there would be false.
@@ -157,16 +162,18 @@ impl SessionActor {
     }
 }
 
-const DIRECTIVE_LEAD: &str = "Current execution mode supersedes all earlier execution mode reminders.";
+const DIRECTIVE_LEAD: &str =
+    "Current execution mode supersedes all earlier execution mode reminders.";
 
 /// Whether the latest execution-mode directive after the last compaction
 /// output is `reminder`. Compaction drops earlier directives, and a later
 /// directive for another mode supersedes an older copy of this one.
-fn execution_mode_already_stated(conversation: &[ConversationItem], reminder: &ConversationItem) -> bool {
+fn execution_mode_already_stated(
+    conversation: &[ConversationItem],
+    reminder: &ConversationItem,
+) -> bool {
     use distill_sampling_types::SyntheticReason;
-    let is_user = |item: &ConversationItem, reason: SyntheticReason| {
-        matches!(item, ConversationItem::User(user) if user.synthetic_reason == reason)
-    };
+    let is_user = |item: &ConversationItem, reason: SyntheticReason| matches!(item, ConversationItem::User(user) if user.synthetic_reason == reason);
     let after_compaction = conversation
         .iter()
         .rposition(|item| is_user(item, SyntheticReason::CompactionMeta))
@@ -177,7 +184,8 @@ fn execution_mode_already_stated(conversation: &[ConversationItem], reminder: &C
         .iter()
         .rev()
         .find(|item| {
-            is_user(item, SyntheticReason::SystemReminder) && item.text_content().contains(DIRECTIVE_LEAD)
+            is_user(item, SyntheticReason::SystemReminder)
+                && item.text_content().contains(DIRECTIVE_LEAD)
         })
         .is_some_and(|latest| latest.text_content() == reminder.text_content())
 }

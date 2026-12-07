@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 
-
 pub(crate) fn search_tool_units(body: &str) -> Option<(Vec<String>, Value)> {
     let value: Value = serde_json::from_str(body).ok()?;
     let servers = value.get("results")?.as_array()?;
@@ -105,11 +104,16 @@ fn canonical_number(literal: &str) -> Option<(bool, String, i64)> {
         None => (false, literal),
     };
     let (mantissa, exponent) = match rest.find(['e', 'E']) {
-        Some(at) => (&rest[..at], rest[at + 1..].trim_start_matches('+').parse::<i64>().ok()?),
+        Some(at) => (
+            &rest[..at],
+            rest[at + 1..].trim_start_matches('+').parse::<i64>().ok()?,
+        ),
         None => (rest, 0),
     };
     let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let mut digits: String = format!("{integer}{fraction}").trim_start_matches('0').to_owned();
+    let mut digits: String = format!("{integer}{fraction}")
+        .trim_start_matches('0')
+        .to_owned();
     let mut exponent = exponent - fraction.len() as i64;
     while digits.ends_with('0') {
         digits.pop();
@@ -138,11 +142,15 @@ fn numbers_round_trip(text: &str) -> bool {
             }
             b'-' | b'0'..=b'9' => {
                 let start = i;
-                while i < bytes.len() && matches!(bytes[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                while i < bytes.len()
+                    && matches!(bytes[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+                {
                     i += 1;
                 }
                 let literal = &text[start..i];
-                let reserialised = serde_json::from_str::<Value>(literal).ok().map(|value| value.to_string());
+                let reserialised = serde_json::from_str::<Value>(literal)
+                    .ok()
+                    .map(|value| value.to_string());
                 match reserialised {
                     Some(again) if canonical_number(&again) == canonical_number(literal) => {}
                     _ => return false,
@@ -210,9 +218,7 @@ pub(crate) fn rebuild_json_array(
     metadata: Option<&str>,
     pointer: &str,
 ) -> Option<String> {
-    let JsonUnits {
-        mut value, key, ..
-    } = json;
+    let JsonUnits { mut value, key, .. } = json;
     let array = match &key {
         None => value.as_array_mut()?,
         Some(key) => value.get_mut(key)?.as_array_mut()?,
@@ -231,7 +237,10 @@ pub(crate) fn rebuild_json_array(
         output.push_str(metadata.trim_end());
         output.push('\n');
     }
-    let label = key.map_or_else(|| "array elements".to_owned(), |key| format!("`{key}` elements"));
+    let label = key.map_or_else(
+        || "array elements".to_owned(),
+        |key| format!("`{key}` elements"),
+    );
     output.push_str(&format!(
         "[kept {kept_count} of {total} {label} by verified utility selection, {} omitted; {pointer}]",
         total - kept_count
@@ -335,7 +344,11 @@ fn is_status_line(line: &str) -> bool {
 pub(crate) fn required_report_units(source: &str, pieces: &[String], joins: &[bool]) -> Vec<bool> {
     let mut lead_lines = 0;
     let mut lead_bytes = 0;
-    for line in source.trim_start().lines().take_while(|line| !line.trim().is_empty()) {
+    for line in source
+        .trim_start()
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+    {
         lead_bytes += line.len() + 1;
         if lead_bytes > REPORT_LEAD_BYTES {
             break;
@@ -787,14 +800,36 @@ mod tests {
     /// shell comment inside a fence) and declarations in source.
     #[test]
     fn outline_finds_headings_outside_fences_and_source_declarations() {
-        let doc: Vec<String> = ["# Title", "text", "```sh", "# not a heading", "```", "## Usage", "#hashtag"]
-            .map(str::to_owned)
-            .into();
-        assert_eq!(outline_lines(&doc, true).into_iter().collect::<Vec<_>>(), [0, 5]);
-        let source: Vec<String> = ["use std::fmt;", "", "pub(crate) fn a() {", "    body();", "}"]
-            .map(str::to_owned)
-            .into();
-        assert_eq!(outline_lines(&source, false).into_iter().collect::<Vec<_>>(), [0, 2]);
+        let doc: Vec<String> = [
+            "# Title",
+            "text",
+            "```sh",
+            "# not a heading",
+            "```",
+            "## Usage",
+            "#hashtag",
+        ]
+        .map(str::to_owned)
+        .into();
+        assert_eq!(
+            outline_lines(&doc, true).into_iter().collect::<Vec<_>>(),
+            [0, 5]
+        );
+        let source: Vec<String> = [
+            "use std::fmt;",
+            "",
+            "pub(crate) fn a() {",
+            "    body();",
+            "}",
+        ]
+        .map(str::to_owned)
+        .into();
+        assert_eq!(
+            outline_lines(&source, false)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
     }
 
     /// A report is prose: its verdict paragraph and status lines survive any
@@ -804,8 +839,10 @@ mod tests {
     #[test]
     fn a_report_keeps_its_verdict_and_status_lines_but_not_every_failure_word() {
         let source = "Verdict: the fix works.\nAll 12 tests pass.\n\nThe old test failed with an error.\n- **Status**: done\nmore prose\nstatus_bar is unrelated\n\"status\": \"ok\",\nnotes\nend of report\n";
-        let (pieces, joins) =
-            split_long_units(build_units(source, UnitKind::Lines, 1024), LONG_LINE_UNIT_BYTES);
+        let (pieces, joins) = split_long_units(
+            build_units(source, UnitKind::Lines, 1024),
+            LONG_LINE_UNIT_BYTES,
+        );
         let required = required_report_units(source, &pieces, &joins);
         let kept: Vec<&str> = pieces
             .iter()
@@ -825,12 +862,25 @@ mod tests {
             ]
         );
 
-        let long = format!("{}\n\n{}", "opening words ".repeat(300), "detail\n".repeat(20));
-        let (pieces, joins) =
-            split_long_units(build_units(&long, UnitKind::Lines, 1024), LONG_LINE_UNIT_BYTES);
+        let long = format!(
+            "{}\n\n{}",
+            "opening words ".repeat(300),
+            "detail\n".repeat(20)
+        );
+        let (pieces, joins) = split_long_units(
+            build_units(&long, UnitKind::Lines, 1024),
+            LONG_LINE_UNIT_BYTES,
+        );
         let required = required_report_units(&long, &pieces, &joins);
-        assert!(pieces.len() > 20 && joins[0], "the opening line is cut into pieces");
-        assert_eq!(required.iter().filter(|r| **r).count(), 4, "only the first and last two pieces");
+        assert!(
+            pieces.len() > 20 && joins[0],
+            "the opening line is cut into pieces"
+        );
+        assert_eq!(
+            required.iter().filter(|r| **r).count(),
+            4,
+            "only the first and last two pieces"
+        );
     }
 
     #[test]
@@ -983,7 +1033,12 @@ mod json_and_long_line_tests {
         assert_eq!(json.units.len(), 20);
         assert!(json.units[3].contains(r#""ref":"page.3""#));
         assert_eq!(
-            json.required.iter().enumerate().filter(|(_, r)| **r).map(|(i, _)| i).collect::<Vec<_>>(),
+            json.required
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| **r)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>(),
             [7],
             "only the input is forced, not the first and last elements"
         );
@@ -1000,18 +1055,33 @@ mod json_and_long_line_tests {
             .iter()
             .map(|e| e["ref"].as_str().unwrap())
             .collect();
-        assert_eq!(refs, ["page.3", "page.7"], "kept elements keep their order and refs");
-        assert!(footer.contains("kept 2 of 20 `elements` elements"), "{footer}");
+        assert_eq!(
+            refs,
+            ["page.3", "page.7"],
+            "kept elements keep their order and refs"
+        );
+        assert!(
+            footer.contains("kept 2 of 20 `elements` elements"),
+            "{footer}"
+        );
         assert!(footer.contains("18 omitted"), "{footer}");
-        assert!(footer.contains("full output stored at /tmp/full"), "{footer}");
+        assert!(
+            footer.contains("full output stored at /tmp/full"),
+            "{footer}"
+        );
     }
 
     #[test]
     fn a_top_level_array_is_selected_and_rebuilt_as_an_array() {
-        let body = Value::from((0..12).map(|i| json!({"title": format!("w{i}")})).collect::<Vec<_>>())
-            .to_string();
+        let body = Value::from(
+            (0..12)
+                .map(|i| json!({"title": format!("w{i}")}))
+                .collect::<Vec<_>>(),
+        )
+        .to_string();
         let json = json_array_units(&body).unwrap();
-        let rebuilt = rebuild_json_array(json, &[0].into_iter().collect(), Some("exit=0"), "p").unwrap();
+        let rebuilt =
+            rebuild_json_array(json, &[0].into_iter().collect(), Some("exit=0"), "p").unwrap();
         let value: Value = serde_json::from_str(rebuilt.lines().next().unwrap()).unwrap();
         assert_eq!(value, json!([{"title": "w0"}]));
         assert!(rebuilt.contains("[tool metadata]\nexit=0\n"));
@@ -1024,7 +1094,10 @@ mod json_and_long_line_tests {
         assert!(json_array_units("not json at all").is_none());
         assert!(json_array_units(r#"{"elements":[1,2,3],"ok":true}"#).is_none());
         assert!(json_array_units(r#""just a string""#).is_none());
-        assert!(json_array_units(r#"{"elements":[1,2,3,4,5,6,7,8"#).is_none(), "a cut body");
+        assert!(
+            json_array_units(r#"{"elements":[1,2,3,4,5,6,7,8"#).is_none(),
+            "a cut body"
+        );
     }
 
     /// Kept elements must carry the values the tool returned: an id past 64
@@ -1034,8 +1107,9 @@ mod json_and_long_line_tests {
     #[test]
     fn json_whose_numbers_would_change_keeps_line_units() {
         let items = |value: &str| {
-            let elements: Vec<String> =
-                (0..10).map(|i| format!(r#"{{"id":{i},"v":{value},"s":"-1e999 inside a string"}}"#)).collect();
+            let elements: Vec<String> = (0..10)
+                .map(|i| format!(r#"{{"id":{i},"v":{value},"s":"-1e999 inside a string"}}"#))
+                .collect();
             format!(r#"{{"items":[{}]}}"#, elements.join(","))
         };
         assert!(json_array_units(&items("123456789012345678901234")).is_none());
@@ -1050,15 +1124,25 @@ mod json_and_long_line_tests {
     #[test]
     fn long_lines_split_into_byte_exact_pieces() {
         let long = format!("{}é{}", "key=value, ".repeat(400), "tail".repeat(300));
-        let (pieces, joins) =
-            split_long_units(vec!["short".into(), long.clone(), "end".into()], LONG_LINE_UNIT_BYTES);
+        let (pieces, joins) = split_long_units(
+            vec!["short".into(), long.clone(), "end".into()],
+            LONG_LINE_UNIT_BYTES,
+        );
         assert_eq!(pieces[0], "short");
         assert_eq!(pieces.last().unwrap(), "end");
         assert!(pieces.len() > 4);
-        assert!(pieces.iter().all(|piece| piece.len() <= LONG_LINE_UNIT_BYTES));
+        assert!(
+            pieces
+                .iter()
+                .all(|piece| piece.len() <= LONG_LINE_UNIT_BYTES)
+        );
         assert_eq!(pieces[1..pieces.len() - 1].concat(), long);
         assert_eq!(joins.iter().filter(|j| **j).count(), pieces.len() - 3);
-        assert!(pieces[1].ends_with(", ") || pieces[1].ends_with(','), "{}", &pieces[1][pieces[1].len() - 4..]);
+        assert!(
+            pieces[1].ends_with(", ") || pieces[1].ends_with(','),
+            "{}",
+            &pieces[1][pieces[1].len() - 4..]
+        );
     }
 
     /// A single long line was all required (first and last two units); its
@@ -1066,7 +1150,12 @@ mod json_and_long_line_tests {
     #[test]
     fn evidence_keeps_every_piece_of_its_line_and_position_counts_pieces() {
         let long = format!("{}error: boom{}", "a ".repeat(1500), " b".repeat(1500));
-        let lines = vec!["first".to_owned(), "x ".repeat(3000), long, "last".to_owned()];
+        let lines = vec![
+            "first".to_owned(),
+            "x ".repeat(3000),
+            long,
+            "last".to_owned(),
+        ];
         let (pieces, joins) = split_long_units(lines, LONG_LINE_UNIT_BYTES);
         let evidence: HashSet<String> = ["error: boom".to_owned()].into_iter().collect();
         let required = required_split_units(&pieces, &joins, &evidence);
@@ -1076,16 +1165,24 @@ mod json_and_long_line_tests {
             error_end += 1;
         }
         assert!(error_end > error_start, "the error line was split");
-        assert!((error_start..=error_end).all(|i| required[i]), "every piece of the error line stays");
+        assert!(
+            (error_start..=error_end).all(|i| required[i]),
+            "every piece of the error line stays"
+        );
         assert!(required[0] && required[1] && required[pieces.len() - 1]);
-        assert!(!required[2], "a middle piece of an ordinary line is selectable");
+        assert!(
+            !required[2],
+            "a middle piece of an ordinary line is selectable"
+        );
         let no_evidence = required_split_units(&pieces, &joins, &HashSet::new());
         assert!(no_evidence.iter().filter(|r| **r).count() <= 4);
     }
 
     #[test]
     fn kept_pieces_stay_on_their_line_with_the_gap_marked() {
-        let pieces: Vec<String> = ["aaaa", "bbbb", "cccc", "next line"].map(str::to_owned).into();
+        let pieces: Vec<String> = ["aaaa", "bbbb", "cccc", "next line"]
+            .map(str::to_owned)
+            .into();
         let joins = [true, true, false, false];
         let text = reconstruct_joined(
             &pieces,
@@ -1095,7 +1192,10 @@ mod json_and_long_line_tests {
             None,
             "[footer]".into(),
         );
-        assert_eq!(text, "aaaa[… 4 bytes omitted …]cccc\n[… 1 lines omitted …]\n[footer]");
+        assert_eq!(
+            text,
+            "aaaa[… 4 bytes omitted …]cccc\n[… 1 lines omitted …]\n[footer]"
+        );
     }
 
     /// Past the chunk limit a small tail is kept whole instead of the whole
@@ -1103,7 +1203,9 @@ mod json_and_long_line_tests {
     /// before, so no call is paid for nothing.
     #[test]
     fn too_many_chunks_select_the_head_and_keep_a_small_tail() {
-        let units: Vec<String> = (0..10).map(|i| format!("{i:03} {}", "x".repeat(96))).collect();
+        let units: Vec<String> = (0..10)
+            .map(|i| format!("{i:03} {}", "x".repeat(96)))
+            .collect();
         assert_eq!(plan_chunks(&units, 120, 8), Err("defer:too-many-chunks"));
         let (head, tail) = plan_chunks_with_tail(&units, 120, 8).expect("a two-unit tail is small");
         assert_eq!((head.len(), tail.len()), (8, 2));
@@ -1114,10 +1216,19 @@ mod json_and_long_line_tests {
             .collect();
         let chunks: Vec<_> = head.into_iter().chain(tail).collect();
         let kept = merge(&chunks, &answers, &[false; 10]).expect("the head answered");
-        assert_eq!(kept.into_iter().collect::<Vec<_>>(), [8, 9], "the tail stays verbatim");
+        assert_eq!(
+            kept.into_iter().collect::<Vec<_>>(),
+            [8, 9],
+            "the tail stays verbatim"
+        );
 
-        let many: Vec<String> = (0..20).map(|i| format!("{i:03} {}", "x".repeat(96))).collect();
-        assert_eq!(plan_chunks_with_tail(&many, 120, 8), Err("defer:too-many-chunks"));
+        let many: Vec<String> = (0..20)
+            .map(|i| format!("{i:03} {}", "x".repeat(96)))
+            .collect();
+        assert_eq!(
+            plan_chunks_with_tail(&many, 120, 8),
+            Err("defer:too-many-chunks")
+        );
         let (fits, none) = plan_chunks_with_tail(&units, 4_096, 8).unwrap();
         assert_eq!((fits.len(), none.len()), (1, 0));
     }
@@ -1126,12 +1237,20 @@ mod json_and_long_line_tests {
     /// failure, so a chunk that failed is asked again next time.
     #[test]
     fn the_selection_memo_keeps_answers_not_failures() {
-        let key = |question: &str| selection_memo_key("http://memo-test", "m", "shell", "[U1] a", question);
+        let key = |question: &str| {
+            selection_memo_key("http://memo-test", "m", "shell", "[U1] a", question)
+        };
         assert_ne!(key("q1"), key("q2"), "the question is part of the key");
         selection_memo_put(key("q1"), &ChunkAnswer::Ids(vec![1]));
         selection_memo_put(key("q2"), &ChunkAnswer::Failed);
-        assert_eq!(selection_memo_get(&key("q1")), Some(ChunkAnswer::Ids(vec![1])));
+        assert_eq!(
+            selection_memo_get(&key("q1")),
+            Some(ChunkAnswer::Ids(vec![1]))
+        );
         assert_eq!(selection_memo_get(&key("q2")), None);
-        assert!(!key("q1").contains("[U1] a"), "no content is retained in the key");
+        assert!(
+            !key("q1").contains("[U1] a"),
+            "no content is retained in the key"
+        );
     }
 }

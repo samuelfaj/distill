@@ -1893,8 +1893,12 @@ pub(in crate::app::dispatch) fn set_worker_model(
     if effort_changed {
         effects.push(Effect::PersistSetting {
             key: "worker_effort",
-            value: crate::settings::SettingValue::String(crate::acp::model_state::effort_setting_label(effort)),
-            rollback_value: crate::settings::SettingValue::String(crate::acp::model_state::effort_setting_label(prev_effort)),
+            value: crate::settings::SettingValue::String(
+                crate::acp::model_state::effort_setting_label(effort),
+            ),
+            rollback_value: crate::settings::SettingValue::String(
+                crate::acp::model_state::effort_setting_label(prev_effort),
+            ),
         });
     }
     effects
@@ -2184,11 +2188,18 @@ pub(in crate::app::dispatch) fn set_tier_editor(
     if execution_mode_changed && app.active_session_id().is_none() {
         let message = "Start a session before changing its execution mode.";
         let modal = match app.active_view {
-            ActiveView::Agent(id) => app.agents.get_mut(&id).and_then(|agent| agent.active_modal.as_mut()),
+            ActiveView::Agent(id) => app
+                .agents
+                .get_mut(&id)
+                .and_then(|agent| agent.active_modal.as_mut()),
             ActiveView::Welcome => app.welcome_doc_viewer.as_mut(),
             _ => None,
         };
-        if let Some(crate::views::modal::ActiveModal::DocViewer { tier_editor: Some(editor), .. }) = modal {
+        if let Some(crate::views::modal::ActiveModal::DocViewer {
+            tier_editor: Some(editor),
+            ..
+        }) = modal
+        {
             editor.status = Some((message.to_owned(), true));
         } else {
             app.show_toast(message);
@@ -2233,12 +2244,17 @@ pub(in crate::app::dispatch) fn set_tier_editor(
                 app,
             )),
             None => effects.extend(super::super::router::dispatch(
-                crate::app::actions::Action::SetEffortAuto { model_id: main_id.clone() },
+                crate::app::actions::Action::SetEffortAuto {
+                    model_id: main_id.clone(),
+                },
                 app,
             )),
             Some(level) => {
                 effects.extend(super::super::router::dispatch(
-                    crate::app::actions::Action::SwitchModel { model_id: main_id.clone(), effort: Some(level) },
+                    crate::app::actions::Action::SwitchModel {
+                        model_id: main_id.clone(),
+                        effort: Some(level),
+                    },
                     app,
                 ));
                 if main_changed {

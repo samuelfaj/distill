@@ -8,8 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::stream::{FuturesUnordered, StreamExt};
-use serde_json::Value;
 use distill_computer_hub_mcp_adapter::{
     McpBridge, McpBridgeConfig, McpBridgeHandle, McpCallResult, McpContent, McpServerInfo,
     McpToolDefinition, McpTransport,
@@ -20,10 +18,12 @@ use distill_mcp::servers::{
     InitClaimGuard, MCP_TOOL_NAME_DELIMITER, McpClient, McpClientTimeoutOverrides, McpSpawnCtx,
     OauthInteractivity, SharedMcpState, parse_mcp_qualified_name,
 };
-use distill_tools::util::mcp_structured_content::render_structured_content;
 use distill_tool_protocol::{SessionId, ToolId};
 use distill_tool_runtime::{ToolCallContext, ToolStream, TypedToolOutput};
 use distill_tool_types::ToolDescription;
+use distill_tools::util::mcp_structured_content::render_structured_content;
+use futures::stream::{FuturesUnordered, StreamExt};
+use serde_json::Value;
 
 use crate::error::{WorkspaceError, WorkspaceResult};
 use crate::mcp_claim::{ClaimOffer, McpServerTier, plan_claims};
@@ -82,12 +82,13 @@ impl McpClientTransportAdapter {
 
 #[async_trait]
 impl McpTransport for McpClientTransportAdapter {
-    async fn initialize(&self) -> Result<McpServerInfo, distill_computer_hub_mcp_adapter::McpError> {
-        let service = self
-            .client
-            .ensure_initialized()
-            .await
-            .map_err(|e| distill_computer_hub_mcp_adapter::McpError::Transport(e.to_string()))?;
+    async fn initialize(
+        &self,
+    ) -> Result<McpServerInfo, distill_computer_hub_mcp_adapter::McpError> {
+        let service =
+            self.client.ensure_initialized().await.map_err(|e| {
+                distill_computer_hub_mcp_adapter::McpError::Transport(e.to_string())
+            })?;
         let info = service.peer_info().ok_or_else(|| {
             distill_computer_hub_mcp_adapter::McpError::Transport("no peer info after init".into())
         })?;
@@ -103,11 +104,10 @@ impl McpTransport for McpClientTransportAdapter {
     async fn list_tools(
         &self,
     ) -> Result<Vec<McpToolDefinition>, distill_computer_hub_mcp_adapter::McpError> {
-        let service = self
-            .client
-            .ensure_initialized()
-            .await
-            .map_err(|e| distill_computer_hub_mcp_adapter::McpError::Transport(e.to_string()))?;
+        let service =
+            self.client.ensure_initialized().await.map_err(|e| {
+                distill_computer_hub_mcp_adapter::McpError::Transport(e.to_string())
+            })?;
 
         let mut all_tools = Vec::new();
         let mut cursor: Option<String> = None;
@@ -117,7 +117,9 @@ impl McpTransport for McpClientTransportAdapter {
                     rmcp::model::PaginatedRequestParams::default().with_cursor(cursor.clone()),
                 ))
                 .await
-                .map_err(|e| distill_computer_hub_mcp_adapter::McpError::Transport(e.to_string()))?;
+                .map_err(|e| {
+                    distill_computer_hub_mcp_adapter::McpError::Transport(e.to_string())
+                })?;
 
             all_tools.extend(result.tools.into_iter().map(|t| McpToolDefinition {
                 name: t.name.to_string(),
@@ -139,11 +141,10 @@ impl McpTransport for McpClientTransportAdapter {
         name: &str,
         arguments: Value,
     ) -> Result<McpCallResult, distill_computer_hub_mcp_adapter::McpError> {
-        let service = self
-            .client
-            .ensure_initialized()
-            .await
-            .map_err(|e| distill_computer_hub_mcp_adapter::McpError::Transport(e.to_string()))?;
+        let service =
+            self.client.ensure_initialized().await.map_err(|e| {
+                distill_computer_hub_mcp_adapter::McpError::Transport(e.to_string())
+            })?;
         // MCP spec requires arguments to be an object; coerce if needed.
         let args_object = match arguments {
             Value::Object(map) => Some(map),

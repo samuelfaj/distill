@@ -609,7 +609,10 @@ impl ToolBridge {
                 reply: reply_tx,
             })
             .map_err(|_| {
-                distill_tool_runtime::ToolError::custom("process_manager", "Scheduler actor stopped")
+                distill_tool_runtime::ToolError::custom(
+                    "process_manager",
+                    "Scheduler actor stopped",
+                )
             })?;
         reply_rx
             .await

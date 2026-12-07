@@ -782,7 +782,8 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                     presence: *presence,
                 },
             );
-        let decision = distill_message_delivery_core::resolve_address(presented, candidate.as_ref());
+        let decision =
+            distill_message_delivery_core::resolve_address(presented, candidate.as_ref());
         let hit = hit.map(|(id, ..)| id.to_owned());
         match (decision, hit.as_deref()) {
             (

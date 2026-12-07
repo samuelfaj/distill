@@ -261,7 +261,10 @@ mod tests {
         let worker = text.find("Worker model:").expect("worker tier named");
         let utility = text.find("Utility model:").expect("utility tier named");
         assert!(main < worker && worker < utility, "{text}");
-        assert!(text.contains("/model") && text.contains("/worker-model"), "{text}");
+        assert!(
+            text.contains("/model") && text.contains("/worker-model"),
+            "{text}"
+        );
     }
 
     #[test]

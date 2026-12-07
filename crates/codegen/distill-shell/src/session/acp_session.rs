@@ -176,42 +176,44 @@ pub(crate) use prompt_offload::LARGE_PROMPT_THRESHOLD;
 #[path = "acp_session_impl/session_mode.rs"]
 mod session_mode;
 use session_mode::*;
-#[path = "acp_session_impl/ultracode.rs"]
-mod ultracode;
 #[path = "acp_session_impl/child_tool_projection.rs"]
 mod child_tool_projection;
-#[path = "acp_session_impl/jev_ledger.rs"]
-pub(crate) mod jev_ledger;
-#[path = "acp_session_impl/prompt_cache.rs"]
-pub(crate) mod prompt_cache;
-#[path = "acp_session_impl/jev_memory.rs"]
-mod jev_memory;
-#[path = "acp_session_impl/jev_routing.rs"]
-mod jev_routing;
-#[path = "acp_session_impl/jev_tier_route.rs"]
-mod jev_tier_route;
 #[path = "acp_session_impl/escalation.rs"]
 mod escalation;
 #[path = "acp_session_impl/jev_auto_mode.rs"]
 pub(crate) mod jev_auto_mode;
+#[path = "acp_session_impl/jev_ledger.rs"]
+pub(crate) mod jev_ledger;
+#[path = "acp_session_impl/jev_memory.rs"]
+mod jev_memory;
+#[path = "acp_session_impl/jev_routing.rs"]
+mod jev_routing;
 #[path = "acp_session_impl/jev_shadow_packs.rs"]
 mod jev_shadow_packs;
-#[path = "acp_session_impl/mode_policy.rs"]
-pub(crate) mod mode_policy;
-#[path = "acp_session_impl/mode_effort.rs"]
-pub(crate) mod mode_effort;
+#[path = "acp_session_impl/jev_tier_route.rs"]
+mod jev_tier_route;
 #[path = "acp_session_impl/jev_tool_result.rs"]
 mod jev_tool_result;
-#[path = "acp_session_impl/native_tool_output.rs"]
-mod native_tool_output;
 #[path = "acp_session_impl/jev_tool_subset.rs"]
 mod jev_tool_subset;
 #[path = "acp_session_impl/length_salvage.rs"]
 mod length_salvage;
-#[path = "acp_session_impl/turn_facts.rs"]
-pub(crate) mod turn_facts;
+#[path = "acp_session_impl/mode_effort.rs"]
+pub(crate) mod mode_effort;
+#[path = "acp_session_impl/mode_policy.rs"]
+pub(crate) mod mode_policy;
+#[path = "acp_session_impl/native_tool_output.rs"]
+mod native_tool_output;
+#[path = "acp_session_impl/prompt_cache.rs"]
+pub(crate) mod prompt_cache;
 #[path = "acp_session_impl/sampler_turn.rs"]
 mod sampler_turn;
+#[path = "acp_session_impl/turn_facts.rs"]
+pub(crate) mod turn_facts;
+#[path = "acp_session_impl/ultracode.rs"]
+mod ultracode;
+#[path = "acp_session_impl/x100.rs"]
+mod x100;
 pub(crate) use jev_routing::*;
 #[path = "acp_session_impl/jev_compaction.rs"]
 mod jev_compaction;
@@ -1573,6 +1575,9 @@ mod model_switch_label_tests;
 #[path = "acp_session_tests/replace_system_prompt_tests.rs"]
 mod replace_system_prompt_tests;
 #[cfg(test)]
+#[path = "acp_session_tests/skill_projection_tests.rs"]
+mod skill_projection_tests;
+#[cfg(test)]
 #[path = "acp_session_tests/support.rs"]
 mod support;
 #[cfg(test)]
@@ -1581,9 +1586,6 @@ mod ultracode_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/usage_categories_tests.rs"]
 mod usage_categories_tests;
-#[cfg(test)]
-#[path = "acp_session_tests/skill_projection_tests.rs"]
-mod skill_projection_tests;
 #[cfg(test)]
 mod managed_gateway_descriptor_tests {
     use super::*;

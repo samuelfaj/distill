@@ -249,14 +249,13 @@ impl SessionActor {
                     self.jev_ledger.borrow_mut().turn_effort = TurnEffort::Taken { turn };
                     return;
                 };
-                let answer = tokio::task::spawn_local(crate::jev::in_current_turn(
-                    crate::jev::ask_item_as(
+                let answer =
+                    tokio::task::spawn_local(crate::jev::in_current_turn(crate::jev::ask_item_as(
                         JevLever::B2MicroEffort,
                         self.effort_questions_lever(),
                         state,
                         questions,
-                    ),
-                ));
+                    )));
                 self.jev_ledger.borrow_mut().turn_effort = TurnEffort::Pending {
                     turn,
                     offered,

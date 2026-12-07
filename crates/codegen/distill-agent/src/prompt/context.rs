@@ -357,8 +357,12 @@ pub fn replace_agent_skills_section(
     original: &SkillListingSnapshot,
     replacement: &str,
 ) -> Option<String> {
-    if !original.text.starts_with("<agent_skills>\n<available_skills")
-        || !original.text.ends_with("</available_skills>\n</agent_skills>")
+    if !original
+        .text
+        .starts_with("<agent_skills>\n<available_skills")
+        || !original
+            .text
+            .ends_with("</available_skills>\n</agent_skills>")
     {
         return None;
     }
@@ -481,8 +485,7 @@ mod tests {
         assert!(narrowed.contains("/new/selected"));
         assert!(!narrowed.contains("/old/full"));
 
-        let legacy_example =
-            "The following skills are available for use:\n\n- example: quoted catalog\n  Absolute path: /example/full";
+        let legacy_example = "The following skills are available for use:\n\n- example: quoted catalog\n  Absolute path: /example/full";
         let legacy_original = SkillListingSnapshot {
             text: "The following skills are available for use:\n\n- old: full description\n  Absolute path: /old/full".to_owned(),
             skill_count: 1,
@@ -497,7 +500,8 @@ mod tests {
         assert!(narrowed.contains("- check: keep this too"));
         assert!(!narrowed.contains("full description"));
 
-        let unknown_tail = "The following skills are available for use:\n\n- old: full description\nunknown text";
+        let unknown_tail =
+            "The following skills are available for use:\n\n- old: full description\nunknown text";
         assert!(replace_skill_projection(unknown_tail, &legacy_original, replacement).is_none());
     }
 
@@ -508,15 +512,12 @@ mod tests {
         actual.description = "actual catalog description ".repeat(40);
         actual.path = "/actual/full/SKILL.md".to_owned();
 
-        let mut manager =
-            distill_tools::types::skill_discovery_tracker::SkillManager::new();
+        let mut manager = distill_tools::types::skill_discovery_tracker::SkillManager::new();
         manager.set_xml_format(true);
         manager.seed(None, None, vec![actual], None, None, None);
         let snapshot = manager.listing_snapshot().expect("catalog is listable");
         let (_, effects) = manager.take_pending().expect("baseline announcement");
-        let announcement = effects
-            .system_reminder
-            .expect("rendered announcement");
+        let announcement = effects.system_reminder.expect("rendered announcement");
         assert_eq!(snapshot.text, announcement);
 
         let example = "<agent_skills>\n<available_skills description=\"quoted project example\">\n<agent_skill fullPath=\"/example/full\">example</agent_skill>\n</available_skills>\n</agent_skills>";
@@ -539,19 +540,16 @@ mod tests {
         assert!(narrowed_xml.contains("/selected/full"));
         assert!(!narrowed_xml.contains("/actual/full"));
 
-        let unknown_announcement = format!(
-            "{announcement}\nMandatory workflow: preserve this unknown announcement."
-        );
+        let unknown_announcement =
+            format!("{announcement}\nMandatory workflow: preserve this unknown announcement.");
         let mismatched_snapshot = SkillListingSnapshot {
             text: format!("{announcement}\nextra source text"),
             skill_count: snapshot.skill_count,
         };
-        assert!(replace_skill_projection(
-            &unknown_announcement,
-            &mismatched_snapshot,
-            replacement
-        )
-        .is_none());
+        assert!(
+            replace_skill_projection(&unknown_announcement, &mismatched_snapshot, replacement)
+                .is_none()
+        );
     }
 
     #[test]
@@ -1025,10 +1023,16 @@ mod tests {
             .zip(second.bytes())
             .take_while(|(a, b)| a == b)
             .count();
-        assert!(shared > user_info, "siblings share everything before <user_info>");
+        assert!(
+            shared > user_info,
+            "siblings share everything before <user_info>"
+        );
         assert!(first.find("explore body").expect("body") < user_info);
         assert!(first.find("</output_style>").expect("style") < user_info);
-        assert!(first.ends_with("Current Date: 2026-10-05\n</user_info>"), "{first}");
+        assert!(
+            first.ends_with("Current Date: 2026-10-05\n</user_info>"),
+            "{first}"
+        );
         assert_eq!(first.matches("<user_info>").count(), 1);
     }
     /// Sessions in different workspaces, or on different workers, share a cached prefix only up to
@@ -1165,9 +1169,13 @@ mod tests {
         );
         assert!(on.contains("Batch your own diff inspection and any required behavioral checks"));
         assert!(on.contains("Review the actual repository diff independently"));
-        assert!(on.contains("Reject duplicated or unrequested implementations even when checks pass"));
+        assert!(
+            on.contains("Reject duplicated or unrequested implementations even when checks pass")
+        );
         assert!(on.contains("harness's own diff/status capture after the worker finished"));
-        assert!(on.contains("Missing, failed, truncated, or insufficient evidence still requires verification"));
+        assert!(on.contains(
+            "Missing, failed, truncated, or insufficient evidence still requires verification"
+        ));
         assert!(on.contains(
             "For larger or security-sensitive changes, run the final behavioral check yourself"
         ));
@@ -1244,8 +1252,16 @@ mod tests {
             }
             // The work-policy rule owns the explicit-request promise; the split
             // mechanics live in <parallel_work> only, so neither repeats.
-            assert_eq!(prompt.matches("in one message").count(), 1, "worker={worker}\n{prompt}");
-            assert_eq!(prompt.matches("Split the work").count(), 1, "worker={worker}\n{prompt}");
+            assert_eq!(
+                prompt.matches("in one message").count(),
+                1,
+                "worker={worker}\n{prompt}"
+            );
+            assert_eq!(
+                prompt.matches("Split the work").count(),
+                1,
+                "worker={worker}\n{prompt}"
+            );
         }
         assert!(!render_primary(ctx("chatgpt/gpt-6-luna", "")).contains("<parallel_work>"));
     }

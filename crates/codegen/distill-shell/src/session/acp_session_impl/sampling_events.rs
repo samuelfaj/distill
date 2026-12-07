@@ -21,11 +21,7 @@ impl SessionActor {
             applied_effort: None,
             cache_lifetime_secs: None,
         });
-        context.attempt_id = format!(
-            "{}:retry:{}:{attempt}",
-            context.attempt_id,
-            kind.as_ref()
-        );
+        context.attempt_id = format!("{}:retry:{}:{attempt}", context.attempt_id, kind.as_ref());
         // This is a physical sampler retry, not another foreground loop round.
         // Keep it in the aggregate bill while the ledger's `main` role remains
         // reserved for the round that owns `numTurns`.
@@ -508,7 +504,9 @@ impl SessionActor {
                 let (captured, output_started) = {
                     let streams = self.turn_stream_drained.lock();
                     match streams.get(&request_id) {
-                        Some(ownership) => (ownership.usage_context.clone(), ownership.emitted_output),
+                        Some(ownership) => {
+                            (ownership.usage_context.clone(), ownership.emitted_output)
+                        }
                         None => return,
                     }
                 };

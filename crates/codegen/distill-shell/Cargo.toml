@@ -194,6 +194,7 @@ distill-computer-hub-sdk = { workspace = true }
 distill-tool-runtime = { workspace = true }
 distill-tool-protocol = { workspace = true }
 distill-tool-types = { workspace = true }
+distill-x100 = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

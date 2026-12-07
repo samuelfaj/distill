@@ -1077,12 +1077,16 @@ mod tests {
 
         let talk_only = compose_skill_ranking(&p6_answers(0.8, 0.1, 0.1, [0.1, 0.1, 0.9]), &skills);
         assert_eq!(talk_only.suggestion, None, "a prose request gets no skill");
-        assert_eq!(talk_only.ranked[0].0, "pdf", "the ranking still orders the listing");
+        assert_eq!(
+            talk_only.ranked[0].0, "pdf",
+            "the ranking still orders the listing"
+        );
 
         let unsure = compose_skill_ranking(&p6_answers(0.35, 0.15, 0.5, [0.9, 0.9, 0.1]), &skills);
         assert_eq!(unsure.suggestion, None, "none outweighs the top skill");
 
-        let measurement = measure_skill_suggestion(&"skill: graphify — …\n".repeat(50), Some("pdf"));
+        let measurement =
+            measure_skill_suggestion(&"skill: graphify — …\n".repeat(50), Some("pdf"));
         assert!(measurement.saved() > 0);
     }
 
@@ -1101,7 +1105,11 @@ mod tests {
         assert!(questions.contains_key("best_skill_0") && questions.contains_key("best_skill_1"));
         assert!(!questions.contains_key("best_skill"));
         let encoded = serde_json::to_string(&questions).unwrap();
-        assert!(encoded.len() < 60 * 1024, "request body too large: {}", encoded.len());
+        assert!(
+            encoded.len() < 60 * 1024,
+            "request body too large: {}",
+            encoded.len()
+        );
         assert!(skill_questions(&[]).is_err());
     }
 

@@ -512,8 +512,13 @@ mod tests {
             crate::jev_store::store_payload_in(&path, payload)
                 .map(|path| path.display().to_string())
         };
-        let reduced = compress_tool_output(&bash("cargo test --lib", &body, 0), &text, &store, &no_baseline)
-            .expect("native compression of passing test noise");
+        let reduced = compress_tool_output(
+            &bash("cargo test --lib", &body, 0),
+            &text,
+            &store,
+            &no_baseline,
+        )
+        .expect("native compression of passing test noise");
         assert!(reduced.text.len() < text.len() / 2);
         assert!(reduced.text.starts_with("exit: 0\n"));
         assert!(reduced.text.contains("80 passed; 0 failed; 0 ignored"));
@@ -559,14 +564,22 @@ mod tests {
         );
         let text = format!("exit: 101\n{body}");
         let store = |_: &str| Some("/tmp/native-output.txt".to_owned());
-        let reduced = compress_tool_output(&bash("cargo test", &body, 101), &text, &store, &no_baseline)
-            .expect("only passing records are collapsed");
+        let reduced =
+            compress_tool_output(&bash("cargo test", &body, 101), &text, &store, &no_baseline)
+                .expect("only passing records are collapsed");
         assert!(reduced.text.starts_with("exit: 101\n"));
         assert!(reduced.text.contains(failure));
         assert!(reduced.text.contains("test suite::later ... ignored"));
         assert!(reduced.text.contains("80 passed; 1 failed; 1 ignored"));
-        assert!(compress_tool_output(&bash("cargo test", &body, 101), &text, &|_| None, &no_baseline)
-            .is_none());
+        assert!(
+            compress_tool_output(
+                &bash("cargo test", &body, 101),
+                &text,
+                &|_| None,
+                &no_baseline
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -635,7 +648,10 @@ mod tests {
             "cargo test && cat results.txt",
             "cargo test --message-format=json",
         ] {
-            assert!(compress_tool_output(&bash(command, &body, 0), &body, &store, &no_baseline).is_none());
+            assert!(
+                compress_tool_output(&bash(command, &body, 0), &body, &store, &no_baseline)
+                    .is_none()
+            );
         }
         let mut output = bash("cargo test", &body, 0);
         let ToolOutput::Bash(ref mut result) = output else {
@@ -644,11 +660,15 @@ mod tests {
         result.truncated = true;
         assert!(compress_tool_output(&output, &body, &store, &no_baseline).is_none());
         let text = format!("{body}<system-reminder>preserve notice</system-reminder>");
-        assert!(compress_tool_output(&bash("cargo test", &body, 0), &text, &store, &no_baseline)
-            .is_none());
+        assert!(
+            compress_tool_output(&bash("cargo test", &body, 0), &text, &store, &no_baseline)
+                .is_none()
+        );
         let json = serde_json::json!({"output": body}).to_string();
-        assert!(compress_tool_output(&bash("cargo test", &json, 0), &json, &store, &no_baseline)
-            .is_none());
+        assert!(
+            compress_tool_output(&bash("cargo test", &json, 0), &json, &store, &no_baseline)
+                .is_none()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -725,14 +745,25 @@ mod tests {
         // `cd X && cargo test 2>&1 | tail -50` is how agents run tests; the
         // filter was refusing nearly every one of them.
         for (command, dir, invocation) in [
-            ("cd crates/x && cargo test 2>&1 | tail -50", "crates/x", "cargo test"),
-            ("cd \"/a b\" && cargo test --lib | head -n 80", "\"/a b\"", "cargo test --lib"),
+            (
+                "cd crates/x && cargo test 2>&1 | tail -50",
+                "crates/x",
+                "cargo test",
+            ),
+            (
+                "cd \"/a b\" && cargo test --lib | head -n 80",
+                "\"/a b\"",
+                "cargo test --lib",
+            ),
             ("cargo test 2>&1", "", "cargo test"),
             ("cargo test | tail -n40", "", "cargo test"),
         ] {
             assert_eq!(unwrap_command(command), (dir, invocation), "{command}");
         }
-        let body = format!("{}test result: ok. 80 passed; 0 failed; 0 ignored\n", passing_tests());
+        let body = format!(
+            "{}test result: ok. 80 passed; 0 failed; 0 ignored\n",
+            passing_tests()
+        );
         let text = BashOutput::make_output_for_prompt(&body);
         let store = |_: &str| Some("/tmp/native-output.txt".to_owned());
         let reduced = compress_tool_output(
@@ -787,7 +818,10 @@ mod tests {
         let command = "cd crates/x && cargo test 2>&1 | tail -200";
         let stale = cargo_failure("suite::stale", "assertion failed: left == right");
         let first = red_run(
-            &[stale.clone(), cargo_failure("suite::moving", "expected 1, got 2")],
+            &[
+                stale.clone(),
+                cargo_failure("suite::moving", "expected 1, got 2"),
+            ],
             &["suite::stale", "suite::moving"],
         );
         let archive = tempfile::tempdir().expect("store");
@@ -799,7 +833,10 @@ mod tests {
         let text = BashOutput::make_output_for_prompt(&first);
         let run = compress_tool_output(&bash(command, &first, 101), &text, &store, &no_baseline)
             .expect("first red run");
-        assert!(run.text.contains(&stale), "nothing to compare with: verbatim");
+        assert!(
+            run.text.contains(&stale),
+            "nothing to compare with: verbatim"
+        );
         let baseline = run.failures.expect("cargo runs leave a baseline");
         assert_eq!(baseline.len(), 2);
 
@@ -822,9 +859,18 @@ mod tests {
         assert!(rerun.text.contains(
             "[still failing with the same output as the previous run of this command: suite::stale]"
         ));
-        assert!(rerun.text.contains("expected 1, got 3"), "a changed message stays");
-        assert!(rerun.text.contains("index out of bounds"), "a new failure stays");
-        assert!(rerun.text.contains("    suite::stale\n"), "the failures list stays whole");
+        assert!(
+            rerun.text.contains("expected 1, got 3"),
+            "a changed message stays"
+        );
+        assert!(
+            rerun.text.contains("index out of bounds"),
+            "a new failure stays"
+        );
+        assert!(
+            rerun.text.contains("    suite::stale\n"),
+            "the failures list stays whole"
+        );
         assert_eq!(rerun.unchanged, 1);
         // The folded block is still recoverable from the stored original.
         let stored = std::fs::read_dir(archive.path())
@@ -841,16 +887,21 @@ mod tests {
         // After a rewrite the verbatim failure a fold points at may be gone,
         // so the next run must show every failure again.
         let failures = TestFailures::from([("suite::stale".to_owned(), "hash".to_owned())]);
-        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("rt");
-        runtime.block_on(crate::jev::with_session_scope("native-baseline-test", async {
-            crate::jev::note_test_failures("\ncargo test", failures.clone());
-            assert_eq!(crate::jev::previous_test_failures("\ncargo test"), failures);
-            crate::jev::invalidate_payload_reads_for_active_session();
-            assert!(crate::jev::previous_test_failures("\ncargo test").is_empty());
-            crate::jev::note_test_failures("\ncargo test", failures.clone());
-            crate::jev::invalidate_payload_reads_for_session("native-baseline-test");
-            assert!(crate::jev::previous_test_failures("\ncargo test").is_empty());
-        }));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
+        runtime.block_on(crate::jev::with_session_scope(
+            "native-baseline-test",
+            async {
+                crate::jev::note_test_failures("\ncargo test", failures.clone());
+                assert_eq!(crate::jev::previous_test_failures("\ncargo test"), failures);
+                crate::jev::invalidate_payload_reads_for_active_session();
+                assert!(crate::jev::previous_test_failures("\ncargo test").is_empty());
+                crate::jev::note_test_failures("\ncargo test", failures.clone());
+                crate::jev::invalidate_payload_reads_for_session("native-baseline-test");
+                assert!(crate::jev::previous_test_failures("\ncargo test").is_empty());
+            },
+        ));
     }
 
     #[test]
@@ -859,59 +910,72 @@ mod tests {
         // run 3 prints run 1's text again: folding run 3 against run 1 would
         // tell the model "unchanged" about text it last saw differently.
         let failures = TestFailures::from([("suite::stale".to_owned(), "hash".to_owned())]);
-        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("rt");
-        runtime.block_on(crate::jev::with_session_scope("native-verbatim-baseline", async {
-            let key = "crates/x\ncargo test";
-            crate::jev::note_test_failures(key, failures.clone());
-            let mut truncated = bash("cd crates/x && cargo test 2>&1 | tail -80", "red", 101);
-            let ToolOutput::Bash(ref mut result) = truncated else {
-                unreachable!()
-            };
-            result.truncated = true;
-            assert_eq!(cargo_baseline_key(&truncated).as_deref(), Some(key));
-            forget_rerun_baseline(&bash("git status", "clean", 0));
-            forget_rerun_baseline(&bash("cd crates/y && cargo test", "red", 101));
-            assert_eq!(
-                crate::jev::previous_test_failures(key),
-                failures,
-                "another command keeps this baseline"
-            );
-            forget_rerun_baseline(&truncated);
-            assert!(crate::jev::previous_test_failures(key).is_empty());
-        }));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
+        runtime.block_on(crate::jev::with_session_scope(
+            "native-verbatim-baseline",
+            async {
+                let key = "crates/x\ncargo test";
+                crate::jev::note_test_failures(key, failures.clone());
+                let mut truncated = bash("cd crates/x && cargo test 2>&1 | tail -80", "red", 101);
+                let ToolOutput::Bash(ref mut result) = truncated else {
+                    unreachable!()
+                };
+                result.truncated = true;
+                assert_eq!(cargo_baseline_key(&truncated).as_deref(), Some(key));
+                forget_rerun_baseline(&bash("git status", "clean", 0));
+                forget_rerun_baseline(&bash("cd crates/y && cargo test", "red", 101));
+                assert_eq!(
+                    crate::jev::previous_test_failures(key),
+                    failures,
+                    "another command keeps this baseline"
+                );
+                forget_rerun_baseline(&truncated);
+                assert!(crate::jev::previous_test_failures(key).is_empty());
+            },
+        ));
     }
 
     #[test]
     fn error_sites_are_counted_without_changing_any_output() {
         // Measurement for an autoquote: did the model read a site the failing
         // run cited? The site is consumed once.
-        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("rt");
-        runtime.block_on(crate::jev::with_session_scope("native-error-site-test", async {
-            let failing = "thread 'suite::broken' panicked at src/lib.rs:42:5:\nboom\n";
-            measure_error_site_reads(&bash("cargo test", failing, 101), failing);
-            measure_error_site_reads(&bash("cargo test", "all good\n", 0), "all good\n");
-            let read = |offset: Option<usize>| {
-                ToolOutput::ReadFile(ReadFileOutput::FileContent(
-                    distill_tools::types::output::FileContent {
-                        content: String::new(),
-                        content_concise: None,
-                        absolute_path: "/repo/src/lib.rs".into(),
-                        offset,
-                        limit: Some(20),
-                        raw_output: String::new(),
-                        total_lines: 400,
-                        extracted_images: Vec::new(),
-                    },
-                ))
-            };
-            measure_error_site_reads(&read(Some(300)), "");
-            assert!(
-                crate::jev::take_error_site(|path, line| path == "src/lib.rs" && line == 42),
-                "a read elsewhere in the file does not count, and a green run keeps the sites"
-            );
-            measure_error_site_reads(&bash("cargo test", failing, 101), failing);
-            measure_error_site_reads(&read(Some(30)), "");
-            assert!(!crate::jev::take_error_site(|_, _| true), "the covering read consumed it");
-        }));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
+        runtime.block_on(crate::jev::with_session_scope(
+            "native-error-site-test",
+            async {
+                let failing = "thread 'suite::broken' panicked at src/lib.rs:42:5:\nboom\n";
+                measure_error_site_reads(&bash("cargo test", failing, 101), failing);
+                measure_error_site_reads(&bash("cargo test", "all good\n", 0), "all good\n");
+                let read = |offset: Option<usize>| {
+                    ToolOutput::ReadFile(ReadFileOutput::FileContent(
+                        distill_tools::types::output::FileContent {
+                            content: String::new(),
+                            content_concise: None,
+                            absolute_path: "/repo/src/lib.rs".into(),
+                            offset,
+                            limit: Some(20),
+                            raw_output: String::new(),
+                            total_lines: 400,
+                            extracted_images: Vec::new(),
+                        },
+                    ))
+                };
+                measure_error_site_reads(&read(Some(300)), "");
+                assert!(
+                    crate::jev::take_error_site(|path, line| path == "src/lib.rs" && line == 42),
+                    "a read elsewhere in the file does not count, and a green run keeps the sites"
+                );
+                measure_error_site_reads(&bash("cargo test", failing, 101), failing);
+                measure_error_site_reads(&read(Some(30)), "");
+                assert!(
+                    !crate::jev::take_error_site(|_, _| true),
+                    "the covering read consumed it"
+                );
+            },
+        ));
     }
 }

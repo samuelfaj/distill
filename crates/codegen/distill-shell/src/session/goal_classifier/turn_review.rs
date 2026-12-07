@@ -33,8 +33,13 @@ pub(crate) const SNAPSHOT_BUDGET: Duration = super::GIT_BASELINE_CAPTURE_TIMEOUT
 /// Whether `root`, an effective config, sets `[modes.ultracode] contract = "v2"`
 /// or lists `ultracode` in `[modes] v2`.
 pub(crate) fn contract_v2_in(root: Option<&toml::Value>) -> bool {
-    root.and_then(|root| root.get("modes")?.get("ultracode")?.get("contract")?.as_str())
-        .is_some_and(|contract| contract.trim() == "v2")
+    root.and_then(|root| {
+        root.get("modes")?
+            .get("ultracode")?
+            .get("contract")?
+            .as_str()
+    })
+    .is_some_and(|contract| contract.trim() == "v2")
         || crate::agent::config::modes_v2(root)
             .contains(distill_tool_types::ExecutionMode::Ultracode)
 }
@@ -120,7 +125,9 @@ pub(crate) fn latest_check_blocker(
         CheckOutcome::Unknown => Some(format!("latest check `{command}` has an unknown outcome")),
         CheckOutcome::Passed => match (latest.worktree.as_deref(), current_tree) {
             (Some(then), Some(now)) if then == now => None,
-            _ => Some(format!("latest check `{command}` ran before the last change")),
+            _ => Some(format!(
+                "latest check `{command}` ran before the last change"
+            )),
         },
     }
 }
@@ -129,11 +136,18 @@ pub(crate) fn latest_check_blocker(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TurnReviewVerdict {
     NotRefuted,
-    Refuted { gaps: String, fingerprint: String },
+    Refuted {
+        gaps: String,
+        fingerprint: String,
+    },
     /// Every refuter says the gap needs the user, not another round.
-    Blocked { gaps: String },
+    Blocked {
+        gaps: String,
+    },
     /// No reviewer judged the patch.
-    Unavailable { reason: String },
+    Unavailable {
+        reason: String,
+    },
 }
 
 impl TurnReviewVerdict {
@@ -266,6 +280,11 @@ pub(crate) struct TurnReviewState {
     last_fingerprint: Option<String>,
     last_gaps: Option<String>,
     status: Option<TurnStatus>,
+    /// 100x: when the turn's first tool call ran, rework rounds the proof
+    /// gate used, and continuations the run driver gave.
+    started_at: Option<std::time::SystemTime>,
+    proof_rounds: u32,
+    x100_continuations: u32,
 }
 
 impl TurnReviewState {
@@ -274,8 +293,38 @@ impl TurnReviewState {
             prompt_id: prompt_id.to_owned(),
             snapshot: Some(snapshot),
             verifier_id: format!("turn-{}", uuid::Uuid::new_v4().simple()),
+            started_at: Some(std::time::SystemTime::now()),
             ..Default::default()
         }
+    }
+
+    /// When the turn's first tool call ran.
+    pub(crate) fn started_at(&self) -> std::time::SystemTime {
+        self.started_at.unwrap_or(std::time::UNIX_EPOCH)
+    }
+
+    /// The proof gate found gaps: `Some(round)` while rework rounds are
+    /// left, `None` once they are used up.
+    pub(crate) fn proof_rework(&mut self) -> Option<u32> {
+        (self.proof_rounds < MAX_REWORK_ROUNDS).then(|| {
+            self.proof_rounds += 1;
+            self.proof_rounds
+        })
+    }
+
+    /// Ends the turn UNVERIFIED with the gaps that keep it from verifying.
+    pub(crate) fn finish_with_gaps(&mut self, reason: &str, gaps: String) -> NextStep {
+        self.finish(TurnStatus::Unverified(reason.to_owned()), Some(gaps))
+    }
+
+    /// The next continuation of `prompt_id` the 100x run driver may give, or
+    /// `None` once `max` are used or the state belongs to another prompt.
+    pub(crate) fn next_x100_continuation(&mut self, prompt_id: &str, max: u32) -> Option<u32> {
+        if self.prompt_id != prompt_id || self.x100_continuations >= max {
+            return None;
+        }
+        self.x100_continuations += 1;
+        Some(self.x100_continuations)
     }
 
     /// Whether `prompt_id`'s snapshot was already attempted.
@@ -318,7 +367,8 @@ impl TurnReviewState {
     }
 
     pub(crate) fn gate_elapsed(&self) -> Duration {
-        self.gate_started.map_or(Duration::ZERO, |started| started.elapsed())
+        self.gate_started
+            .map_or(Duration::ZERO, |started| started.elapsed())
     }
 
     fn finish(&mut self, status: TurnStatus, gaps: Option<String>) -> NextStep {
@@ -422,6 +472,16 @@ impl TurnReviewState {
     }
 }
 
+/// The reminder that sends a turn with proof gaps back to work (100x mode).
+pub(crate) fn proof_reminder(round: u32, gaps: &str) -> String {
+    format!(
+        "The proof ledger does not cover this turn's changes (proof round {round} of {MAX_REWORK_ROUNDS}). \
+         Close each gap: record the properties and run them (`100x verify add`, `100x verify run`, `100x verify mutate`), \
+         sync a rule whose covered code changed (`100x verify sync <id> --note \"<what you read>\"`), or waive code with \
+         nothing to state (`100x verify waive <path> --why \"<reason>\"`). Then give your final answer:\n{gaps}"
+    )
+}
+
 /// The reminder that sends a refuted turn back to work.
 pub(crate) fn rework_reminder(round: u32, gaps: &str) -> String {
     format!(
@@ -430,10 +490,24 @@ pub(crate) fn rework_reminder(round: u32, gaps: &str) -> String {
     )
 }
 
+/// Text appended to the turn's final message; the status line comes first
+/// of the closing lines, then `extra` (100x: the proof and judge lines).
+pub(crate) fn final_text_with(status: &TurnStatus, gaps: Option<&str>, extra: &[String]) -> String {
+    let mut out = final_text(status, gaps);
+    for line in extra {
+        out.push('\n');
+        out.push_str(line);
+    }
+    out
+}
+
 /// Text appended to the turn's final message; the status is its last line.
 pub(crate) fn final_text(status: &TurnStatus, gaps: Option<&str>) -> String {
     let mut out = String::from("\n\n");
-    if let Some(gaps) = gaps.map(str::trim_end).filter(|gaps| !gaps.trim().is_empty()) {
+    if let Some(gaps) = gaps
+        .map(str::trim_end)
+        .filter(|gaps| !gaps.trim().is_empty())
+    {
         out.push_str("Open review gaps:\n");
         out.push_str(gaps);
         out.push_str(

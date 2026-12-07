@@ -240,9 +240,9 @@ impl PromptUsage {
             output_tokens,
             total_tokens: _, // derived from input + output
             cached_read_tokens,
-            cache_creation_tokens, // subset of input_tokens on the wire
+            cache_creation_tokens,       // subset of input_tokens on the wire
             cache_creation_1h_tokens: _, // subset of cache_creation_tokens
-            reasoning_tokens: _,   // subset of output_tokens
+            reasoning_tokens: _,         // subset of output_tokens
             model_calls,
             api_duration_ms: _, // timing, not tokens
             cost_usd_ticks: _,  // cost without usage cannot occur
@@ -461,7 +461,7 @@ pub(crate) fn project_result_usage(result: &mut serde_json::Value, usage: &Promp
                 cached_read_tokens,
                 cache_creation_tokens,
                 cache_creation_1h_tokens: _, // dropped: reduced per-model schema
-                reasoning_tokens: _, // dropped: reduced per-model schema
+                reasoning_tokens: _,         // dropped: reduced per-model schema
                 model_calls,
                 api_duration_ms: _, // dropped: reduced per-model schema
                 cost_usd_ticks,

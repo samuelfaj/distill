@@ -546,7 +546,6 @@ impl SlashController {
         &self.registry
     }
 
-
     /// Suppress (or restore) session-scoped commands in completion. Commands that act on a single session then never
     /// appear in the dropdown or inline ghost.
     pub fn set_hide_session_scoped(&mut self, hide: bool) {

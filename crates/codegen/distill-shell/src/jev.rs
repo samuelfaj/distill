@@ -103,7 +103,9 @@ pub fn flags_from_tiers(cfg: &JevConfig, env_enabled: Option<bool>) -> JevFlags 
 }
 
 /// Validates `[jev]` transport settings and applies safe defaults.
-pub fn client_config_from(cfg: &JevConfig) -> Result<JevClientConfig, distill_workspace::jev::JevError> {
+pub fn client_config_from(
+    cfg: &JevConfig,
+) -> Result<JevClientConfig, distill_workspace::jev::JevError> {
     use distill_workspace::jev::provider::{JevProvider, ReasoningShape};
     let defaults = JevClientConfig::default();
     let provider = match cfg.provider.as_deref() {
@@ -112,14 +114,24 @@ pub fn client_config_from(cfg: &JevConfig) -> Result<JevClientConfig, distill_wo
             .ok_or_else(|| distill_workspace::jev::JevError::invalid("unknown Jev provider"))?,
     };
     if provider != JevProvider::OpenRouterDecisions {
-        return Err(distill_workspace::jev::JevError::invalid("Jev requires OpenRouter Decisions"));
+        return Err(distill_workspace::jev::JevError::invalid(
+            "Jev requires OpenRouter Decisions",
+        ));
     }
     let base_url = cfg.base_url.clone().unwrap_or(defaults.base_url);
     if base_url.trim_end_matches('/') != distill_workspace::jev::client::DEFAULT_BASE_URL {
-        return Err(distill_workspace::jev::JevError::invalid("Jev endpoint must use https://openrouter.ai/api"));
+        return Err(distill_workspace::jev::JevError::invalid(
+            "Jev endpoint must use https://openrouter.ai/api",
+        ));
     }
-    if cfg.api_key_env.as_deref().is_some_and(|key| key != "OPENROUTER_API_KEY") {
-        return Err(distill_workspace::jev::JevError::invalid("Jev requires OPENROUTER_API_KEY"));
+    if cfg
+        .api_key_env
+        .as_deref()
+        .is_some_and(|key| key != "OPENROUTER_API_KEY")
+    {
+        return Err(distill_workspace::jev::JevError::invalid(
+            "Jev requires OPENROUTER_API_KEY",
+        ));
     }
     let model = cfg.model.clone().unwrap_or(defaults.model);
     if !distill_workspace::jev::client::is_decision_model(&model) {
@@ -127,17 +139,38 @@ pub fn client_config_from(cfg: &JevConfig) -> Result<JevClientConfig, distill_wo
             "decision model must be a typesafe/jev or liquid/d1.2 model",
         ));
     }
-    let reasoning_shape = cfg.reasoning_shape.as_deref()
-        .map(|name| ReasoningShape::from_name(name).ok_or_else(|| distill_workspace::jev::JevError::invalid("unknown Jev reasoning shape")))
-        .transpose()?.unwrap_or(defaults.reasoning_shape);
+    let reasoning_shape = cfg
+        .reasoning_shape
+        .as_deref()
+        .map(|name| {
+            ReasoningShape::from_name(name).ok_or_else(|| {
+                distill_workspace::jev::JevError::invalid("unknown Jev reasoning shape")
+            })
+        })
+        .transpose()?
+        .unwrap_or(defaults.reasoning_shape);
     Ok(JevClientConfig {
-        base_url, model,
-        timeout: cfg.timeout_ms.map(core::time::Duration::from_millis).unwrap_or(defaults.timeout),
+        base_url,
+        model,
+        timeout: cfg
+            .timeout_ms
+            .map(core::time::Duration::from_millis)
+            .unwrap_or(defaults.timeout),
         api_key_env: "OPENROUTER_API_KEY".to_owned(),
-        max_state_bytes: cfg.max_state_bytes.unwrap_or(defaults.max_state_bytes), provider,
-        reasoning_shape, reasoning_effort: cfg.reasoning_effort.clone().unwrap_or(defaults.reasoning_effort),
-        max_completion_tokens: cfg.max_completion_tokens.unwrap_or(defaults.max_completion_tokens),
-        item_budget: cfg.item_budget_ms.map(core::time::Duration::from_millis).unwrap_or(defaults.item_budget),
+        max_state_bytes: cfg.max_state_bytes.unwrap_or(defaults.max_state_bytes),
+        provider,
+        reasoning_shape,
+        reasoning_effort: cfg
+            .reasoning_effort
+            .clone()
+            .unwrap_or(defaults.reasoning_effort),
+        max_completion_tokens: cfg
+            .max_completion_tokens
+            .unwrap_or(defaults.max_completion_tokens),
+        item_budget: cfg
+            .item_budget_ms
+            .map(core::time::Duration::from_millis)
+            .unwrap_or(defaults.item_budget),
     })
 }
 
@@ -145,7 +178,11 @@ pub fn client_config_from(cfg: &JevConfig) -> Result<JevClientConfig, distill_wo
 /// credential is resolvable under the configured environment variable.
 pub fn status_from(cfg: &JevConfig) -> JevStatus {
     let flags = flags_from(cfg);
-    flags.status(client_config_from(cfg).ok().is_some_and(|config| credential_in_env(&config.api_key_env)))
+    flags.status(
+        client_config_from(cfg)
+            .ok()
+            .is_some_and(|config| credential_in_env(&config.api_key_env)),
+    )
 }
 
 /// The status the TUI badge renders, resolved once per process.
@@ -166,11 +203,23 @@ mod tests {
     #[test]
     fn openrouter_variant_resolves_unset_none_and_invalid() {
         assert_eq!(resolve_openrouter_variant(None).as_deref(), Some("floor"));
-        assert_eq!(resolve_openrouter_variant(Some("")).as_deref(), Some("floor"));
+        assert_eq!(
+            resolve_openrouter_variant(Some("")).as_deref(),
+            Some("floor")
+        );
         assert_eq!(resolve_openrouter_variant(Some("none")), None);
-        assert_eq!(resolve_openrouter_variant(Some("nitro")).as_deref(), Some("nitro"));
-        assert_eq!(resolve_openrouter_variant(Some("exacto")).as_deref(), Some("exacto"));
-        assert_eq!(resolve_openrouter_variant(Some("bogus")).as_deref(), Some("floor"));
+        assert_eq!(
+            resolve_openrouter_variant(Some("nitro")).as_deref(),
+            Some("nitro")
+        );
+        assert_eq!(
+            resolve_openrouter_variant(Some("exacto")).as_deref(),
+            Some("exacto")
+        );
+        assert_eq!(
+            resolve_openrouter_variant(Some("bogus")).as_deref(),
+            Some("floor")
+        );
     }
 
     /// A pinned mode's tier only fills an unset `main_variant`: the user's own variant wins,
@@ -362,7 +411,11 @@ mod tests {
         )
         .await;
         assert!(alone.is_none());
-        assert_eq!(test_decision_answers_remaining(), 1, "no request of its own");
+        assert_eq!(
+            test_decision_answers_remaining(),
+            1,
+            "no request of its own"
+        );
         set_test_decision_answers([Some(JevAnswerSet {
             model: "test".to_owned(),
             answers: [
@@ -441,18 +494,38 @@ c7_change_type = true"#,
         assert_eq!(config.base_url, "https://openrouter.ai/api");
         assert_eq!(config.model, "~typesafe/jev-latest");
         assert_eq!(config.api_key_env, "OPENROUTER_API_KEY");
-        assert_eq!(config.endpoint(), "https://openrouter.ai/api/alpha/decisions");
+        assert_eq!(
+            config.endpoint(),
+            "https://openrouter.ai/api/alpha/decisions"
+        );
     }
 
     #[test]
     fn config_rejects_legacy_provider_host_and_key() {
         for cfg in [
-            JevConfig { provider: Some("typesafe".into()), ..JevConfig::default() },
-            JevConfig { provider: Some("openrouter".into()), ..JevConfig::default() },
-            JevConfig { provider: Some("bogus".into()), ..JevConfig::default() },
-            JevConfig { base_url: Some("https://api.typesafe.ai".into()), ..JevConfig::default() },
-            JevConfig { api_key_env: Some("JEV_API_KEY".into()), ..JevConfig::default() },
-        ] { assert!(client_config_from(&cfg).is_err()); }
+            JevConfig {
+                provider: Some("typesafe".into()),
+                ..JevConfig::default()
+            },
+            JevConfig {
+                provider: Some("openrouter".into()),
+                ..JevConfig::default()
+            },
+            JevConfig {
+                provider: Some("bogus".into()),
+                ..JevConfig::default()
+            },
+            JevConfig {
+                base_url: Some("https://api.typesafe.ai".into()),
+                ..JevConfig::default()
+            },
+            JevConfig {
+                api_key_env: Some("JEV_API_KEY".into()),
+                ..JevConfig::default()
+            },
+        ] {
+            assert!(client_config_from(&cfg).is_err());
+        }
     }
 
     #[tokio::test]
@@ -509,11 +582,13 @@ c7_change_type = true"#,
         assert_eq!(ledger.totals.cost_usd_ticks, Some(0));
         assert_eq!(ledger.totals.cost_missing_calls, 0);
         assert!(ledger.incomplete);
-        assert!(!ledger
-            .attributions
-            .first()
-            .expect("partial attempt attribution")
-            .usage_complete);
+        assert!(
+            !ledger
+                .attributions
+                .first()
+                .expect("partial attempt attribution")
+                .usage_complete
+        );
 
         cancellation.cancel();
     }
@@ -532,22 +607,13 @@ fn decision_memo_key(
     client: &distill_workspace::jev::JevClient,
     lever: distill_workspace::jev::flags::JevLever,
     state: &serde_json::Value,
-    questions: &std::collections::BTreeMap<
-        String,
-        distill_workspace::jev::types::Question,
-    >,
+    questions: &std::collections::BTreeMap<String, distill_workspace::jev::types::Question>,
 ) -> Option<[u8; 32]> {
     use sha2::{Digest, Sha256};
 
     let config = client.config();
-    let state_hash = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(state).ok()?)
-    );
-    let questions_hash = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(questions).ok()?)
-    );
+    let state_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(state).ok()?));
+    let questions_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(questions).ok()?));
     let descriptor = serde_json::json!({
         "version": DECISION_MEMO_VERSION,
         "session_id": active_session_id(),
@@ -976,7 +1042,8 @@ async fn ask_once(
     if !flags.lever_active(lever) || !flags.lever_active(shared) {
         return Err((JevNoAnswerKind::LeverOff, 0));
     }
-    let Some(client) = client_for(shared.as_str()).filter(|client| client.credential_present()) else {
+    let Some(client) = client_for(shared.as_str()).filter(|client| client.credential_present())
+    else {
         return Err((JevNoAnswerKind::NoCredential, 0));
     };
     crate::jev_shadow::capture(lever, &client.config().model, &state, &questions);
@@ -2067,12 +2134,7 @@ pub(crate) fn emit_mode_switched(
     trigger: distill_session_events::ModeSwitchTrigger,
 ) {
     use distill_tool_types::ExecutionMode;
-    let id = |mode| match mode {
-        ExecutionMode::Normal => "normal",
-        ExecutionMode::Ultrafast => "ultrafast",
-        ExecutionMode::Ultracode => "ultracode",
-        ExecutionMode::Ultrasave => "ultrasave",
-    };
+    let id = |mode: ExecutionMode| mode.id();
     if from != to {
         emit_outcome_event(session_id, |round| {
             distill_session_events::Event::ModeSwitched {
@@ -2260,7 +2322,13 @@ fn event_distribution(
     probabilities: &std::collections::BTreeMap<String, f64>,
     opaque: bool,
 ) -> (std::collections::BTreeMap<String, f64>, usize) {
-    let id = |raw: &str| if opaque { opaque_id(raw) } else { event_id(raw) };
+    let id = |raw: &str| {
+        if opaque {
+            opaque_id(raw)
+        } else {
+            event_id(raw)
+        }
+    };
     if probabilities.len() <= EVENT_FULL_DISTRIBUTION {
         return (
             probabilities.iter().map(|(raw, p)| (id(raw), *p)).collect(),
@@ -2415,9 +2483,7 @@ pub(crate) fn record_tagged_workspace_attempt(
             usage_complete: attempt
                 .usage
                 .as_ref()
-                .is_some_and(|usage| {
-                    usage.input_tokens.is_some() && usage.output_tokens.is_some()
-                }),
+                .is_some_and(|usage| usage.input_tokens.is_some() && usage.output_tokens.is_some()),
             api_duration_ms: Some(attempt.latency_ms),
             cost_usd_ticks,
             cache_lifetime_secs: None,
@@ -2669,13 +2735,16 @@ pub(crate) fn recorded_decisions_for_test(session_id: &str) -> Vec<(String, Stri
     let Ok(state) = activity_state().lock() else {
         return Vec::new();
     };
-    state.sessions.get(session_id).map_or_else(Vec::new, |session| {
-        session
-            .ring
-            .iter()
-            .map(|entry| (entry.lever.clone(), entry.decision.clone()))
-            .collect()
-    })
+    state
+        .sessions
+        .get(session_id)
+        .map_or_else(Vec::new, |session| {
+            session
+                .ring
+                .iter()
+                .map(|entry| (entry.lever.clone(), entry.decision.clone()))
+                .collect()
+        })
 }
 
 /// Reads the status for one session without relying on whichever async task is
@@ -3033,7 +3102,11 @@ pub(crate) fn decision_model_for(cfg: &JevConfig, key: &str) -> String {
             .lock()
             .is_ok_and(|mut warned| warned.insert(key.to_owned()))
         {
-            tracing::warn!(key, model, "[jev.models] names a model that is not a decision model; keeping the shipped one");
+            tracing::warn!(
+                key,
+                model,
+                "[jev.models] names a model that is not a decision model; keeping the shipped one"
+            );
         }
     }
     if let Some((_, model)) = LEVER_MODEL_DEFAULTS.iter().find(|(lever, _)| *lever == key) {
@@ -3045,10 +3118,13 @@ pub(crate) fn decision_model_for(cfg: &JevConfig, key: &str) -> String {
 }
 
 /// The clients built so far, one per decision model.
-fn model_clients(
-) -> &'static std::sync::Mutex<std::collections::HashMap<String, Option<&'static distill_workspace::jev::JevClient>>> {
+fn model_clients() -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, Option<&'static distill_workspace::jev::JevClient>>,
+> {
     static CLIENTS: OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, Option<&'static distill_workspace::jev::JevClient>>>,
+        std::sync::Mutex<
+            std::collections::HashMap<String, Option<&'static distill_workspace::jev::JevClient>>,
+        >,
     > = OnceLock::new();
     CLIENTS.get_or_init(Default::default)
 }
@@ -3170,7 +3246,10 @@ mod catalogue_helper_tests {
     #[test]
     fn decision_models_follow_the_measurements_and_the_override() {
         let mut cfg = JevConfig::default();
-        assert_eq!(decision_model_for(&cfg, "stored_output_search"), "liquid/d1.2");
+        assert_eq!(
+            decision_model_for(&cfg, "stored_output_search"),
+            "liquid/d1.2"
+        );
         assert_eq!(decision_model_for(&cfg, "b6_work_shape"), "liquid/d1.2");
         assert_eq!(decision_model_for(&cfg, "jev_decide_fields"), "liquid/d1.2");
         assert_eq!(
@@ -3178,13 +3257,28 @@ mod catalogue_helper_tests {
             distill_workspace::jev::client::DEFAULT_MODEL,
             "the awaited per-round battery stays on the fastest model"
         );
-        assert_eq!(decision_model_for(&cfg, "c4_diff_risk"), distill_workspace::jev::client::DEFAULT_MODEL);
+        assert_eq!(
+            decision_model_for(&cfg, "c4_diff_risk"),
+            distill_workspace::jev::client::DEFAULT_MODEL
+        );
         cfg.model = Some("typesafe/jev-1.14-20261014".to_owned());
-        cfg.models.insert("b2_step_battery".to_owned(), "liquid/d1.2-ultra".to_owned());
-        cfg.models.insert("b6_work_shape".to_owned(), "openai/gpt-6-luna".to_owned());
-        assert_eq!(decision_model_for(&cfg, "b2_step_battery"), "liquid/d1.2-ultra");
-        assert_eq!(decision_model_for(&cfg, "b6_work_shape"), "liquid/d1.2", "not a decision model");
-        assert_eq!(decision_model_for(&cfg, "c4_diff_risk"), "typesafe/jev-1.14-20261014");
+        cfg.models
+            .insert("b2_step_battery".to_owned(), "liquid/d1.2-ultra".to_owned());
+        cfg.models
+            .insert("b6_work_shape".to_owned(), "openai/gpt-6-luna".to_owned());
+        assert_eq!(
+            decision_model_for(&cfg, "b2_step_battery"),
+            "liquid/d1.2-ultra"
+        );
+        assert_eq!(
+            decision_model_for(&cfg, "b6_work_shape"),
+            "liquid/d1.2",
+            "not a decision model"
+        );
+        assert_eq!(
+            decision_model_for(&cfg, "c4_diff_risk"),
+            "typesafe/jev-1.14-20261014"
+        );
     }
 
     #[test]
@@ -3192,8 +3286,10 @@ mod catalogue_helper_tests {
         // The decision service answers in well under a second: a short cap keeps
         // the tool-result path moving if it ever stops doing so.
         let cfg = JevConfig::default();
-        let client = distill_workspace::jev::JevClient::new(client_config_from(&cfg).expect("valid Jev config"))
-            .expect("client builds without I/O");
+        let client = distill_workspace::jev::JevClient::new(
+            client_config_from(&cfg).expect("valid Jev config"),
+        )
+        .expect("client builds without I/O");
         let budget = item_budget(&client);
         assert!(budget <= std::time::Duration::from_millis(4_000));
         assert!(!budget.is_zero());
@@ -3239,13 +3335,8 @@ mod catalogue_helper_tests {
         )]);
         assert_ne!(
             first,
-            decision_memo_key(
-                &client,
-                JevLever::A1FileToEdit,
-                &state,
-                &changed_questions,
-            )
-            .expect("changed criteria key")
+            decision_memo_key(&client, JevLever::A1FileToEdit, &state, &changed_questions,)
+                .expect("changed criteria key")
         );
         let changed_model = JevConfig {
             model: Some("typesafe/jev-1.14-20261014".to_owned()),
@@ -3257,13 +3348,8 @@ mod catalogue_helper_tests {
         .expect("changed client builds without I/O");
         assert_ne!(
             first,
-            decision_memo_key(
-                &changed_client,
-                JevLever::A1FileToEdit,
-                &state,
-                &questions,
-            )
-            .expect("changed model key")
+            decision_memo_key(&changed_client, JevLever::A1FileToEdit, &state, &questions,)
+                .expect("changed model key")
         );
     }
 

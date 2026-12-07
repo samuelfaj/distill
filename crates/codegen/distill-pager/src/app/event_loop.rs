@@ -44,12 +44,18 @@ pub(super) fn footer_chatgpt_model(app: &AppView) -> Option<(acp::SessionId, acp
     footer_agent_target(app.agents.get(&id)?)
 }
 
-fn footer_agent_target(agent: &super::agent_view::AgentView) -> Option<(acp::SessionId, acp::ModelId)> {
+fn footer_agent_target(
+    agent: &super::agent_view::AgentView,
+) -> Option<(acp::SessionId, acp::ModelId)> {
     let models = &agent.session.models;
     // ponytail: Turns can rotate accounts; hide quota until idle and refetch instead of tracking route revisions.
-    if !agent.session.state.is_idle() || agent.session.model_switch_pending
-        || agent.chat_kind || agent.app_chat_mode || models.auto_route.is_some()
-        || crate::views::credit_bar::main_provider(models) != Some(distill_shell::accounts::Provider::Chatgpt)
+    if !agent.session.state.is_idle()
+        || agent.session.model_switch_pending
+        || agent.chat_kind
+        || agent.app_chat_mode
+        || models.auto_route.is_some()
+        || crate::views::credit_bar::main_provider(models)
+            != Some(distill_shell::accounts::Provider::Chatgpt)
     {
         return None;
     }
@@ -62,7 +68,9 @@ pub(super) fn footer_usage_for_agent<'a>(
     usage: Option<&'a distill_shell::codex_auth::CodexUsageSnapshot>,
 ) -> Option<&'a distill_shell::codex_auth::CodexUsageSnapshot> {
     let agent_target = footer_agent_target(agent)?;
-    (target.as_ref() == Some(&agent_target)).then_some(usage).flatten()
+    (target.as_ref() == Some(&agent_target))
+        .then_some(usage)
+        .flatten()
 }
 fn sync_footer_target(app: &mut AppView, poll_at: &mut Option<Instant>) {
     let selected = footer_chatgpt_model(app);
@@ -4097,11 +4105,14 @@ mod tests {
     fn footer_chatgpt_turn_rearms_immediate_poll() {
         let mut app = crate::app::app_view::tests::test_app_with_agent();
         let id = app.active_view.agent_id().unwrap();
-        app.agents.get_mut(&id).unwrap().session.models = crate::views::credit_bar::weekly_test_fixtures::models();
+        app.agents.get_mut(&id).unwrap().session.models =
+            crate::views::credit_bar::weekly_test_fixtures::models();
         let mut poll = None;
         sync_footer_target(&mut app, &mut poll);
         assert!(poll.is_some_and(|at| at <= Instant::now()));
-        app.chatgpt_usage = Some(Box::new(crate::views::credit_bar::weekly_test_fixtures::snapshot()));
+        app.chatgpt_usage = Some(Box::new(
+            crate::views::credit_bar::weekly_test_fixtures::snapshot(),
+        ));
         app.agents.get_mut(&id).unwrap().session.state = crate::app::agent::AgentState::TurnRunning;
         invalidate_ineligible_footer(&mut app);
         app.agents.get_mut(&id).unwrap().session.state = crate::app::agent::AgentState::Idle;
@@ -4117,7 +4128,9 @@ mod tests {
         let mut app = crate::app::app_view::tests::test_app_with_agent();
         let id = acp::ModelId::new("gpt");
         let info = acp::ModelInfo::new(id.clone(), "gpt").meta(
-            serde_json::json!({"accountProvider": "chatgpt"}).as_object().cloned(),
+            serde_json::json!({"accountProvider": "chatgpt"})
+                .as_object()
+                .cloned(),
         );
         app.models.available.insert(id.clone(), info.clone());
         app.models.current = Some(id.clone());
@@ -4126,11 +4139,19 @@ mod tests {
         let agent = app.agents.get_mut(&agent_id).unwrap();
         agent.session.models.available.insert(id.clone(), info);
         agent.session.models.current = Some(id.clone());
-        assert_eq!(footer_chatgpt_model(&app), Some((acp::SessionId::new("test-session"), id.clone())));
+        assert_eq!(
+            footer_chatgpt_model(&app),
+            Some((acp::SessionId::new("test-session"), id.clone()))
+        );
         app.agents.get_mut(&agent_id).unwrap().session.session_id = None;
         assert_eq!(footer_chatgpt_model(&app), None);
         app.agents.get_mut(&agent_id).unwrap().session.session_id = Some("test-session".into());
-        app.agents.get_mut(&agent_id).unwrap().session.models.auto_route = Some((id.clone(), id.clone()));
+        app.agents
+            .get_mut(&agent_id)
+            .unwrap()
+            .session
+            .models
+            .auto_route = Some((id.clone(), id.clone()));
         assert_eq!(footer_chatgpt_model(&app), None);
         let agent = app.agents.get_mut(&agent_id).unwrap();
         agent.session.models.auto_route = None;

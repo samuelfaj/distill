@@ -2288,7 +2288,8 @@ fn server_instructions_come_with_results_only_when_enabled() {
         name: "linear".into(),
         description: Some("Use team keys.\n  Never delete issues.".into()),
     }];
-    let main = Bm25ToolSearchIndex::new(make_snapshot_with_servers(linear_tools(), servers.clone()));
+    let main =
+        Bm25ToolSearchIndex::new(make_snapshot_with_servers(linear_tools(), servers.clone()));
     assert_eq!(main.server_instructions("linear"), None);
     let child = Bm25ToolSearchIndex::new(make_snapshot_with_servers(linear_tools(), servers))
         .with_server_instructions(true);
@@ -2296,5 +2297,9 @@ fn server_instructions_come_with_results_only_when_enabled() {
         child.server_instructions("linear").as_deref(),
         Some("Use team keys. Never delete issues.")
     );
-    assert_eq!(child.server_instructions("demo-mcp"), None, "no instructions, no field");
+    assert_eq!(
+        child.server_instructions("demo-mcp"),
+        None,
+        "no instructions, no field"
+    );
 }

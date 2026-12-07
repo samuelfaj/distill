@@ -277,11 +277,7 @@ impl OnboardingState {
         }
     }
 
-    fn activate(
-        &mut self,
-        model_count: usize,
-        worker_count: usize,
-    ) -> Option<OnboardingCommand> {
+    fn activate(&mut self, model_count: usize, worker_count: usize) -> Option<OnboardingCommand> {
         match self.step {
             OnboardingStep::Budget => {
                 self.set_step(OnboardingStep::Connect);
@@ -435,9 +431,7 @@ impl OnboardingState {
                 None
             }
             KeyCode::End => {
-                self.selected = self
-                    .item_count(model_count, worker_count)
-                    .saturating_sub(1);
+                self.selected = self.item_count(model_count, worker_count).saturating_sub(1);
                 self.follow_selection = true;
                 None
             }

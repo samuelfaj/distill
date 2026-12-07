@@ -1,8 +1,8 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
+use distill_paths::ToAbsPath;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use distill_paths::ToAbsPath;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FsError {

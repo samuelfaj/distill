@@ -175,8 +175,15 @@ async fn a_subagent_assignment_is_ranked_not_pinned() {
             .await
             .expect("hint");
         assert!(!hint.contains("The user named"), "{hint}");
-        assert!(hint.contains("Relevant to the current request: `graphify`"), "{hint}");
-        assert_eq!(crate::jev::test_decision_answers_remaining(), 0, "Jev ranked it");
+        assert!(
+            hint.contains("Relevant to the current request: `graphify`"),
+            "{hint}"
+        );
+        assert_eq!(
+            crate::jev::test_decision_answers_remaining(),
+            0,
+            "Jev ranked it"
+        );
     })
     .await;
 }
@@ -192,30 +199,45 @@ async fn a_bare_skill_word_goes_to_the_ranking() {
             .await
             .expect("hint");
         assert!(!hint.contains("The user named"), "{hint}");
-        assert!(hint.contains("No skill in the catalog appears relevant"), "{hint}");
+        assert!(
+            hint.contains("No skill in the catalog appears relevant"),
+            "{hint}"
+        );
         assert_eq!(crate::jev::test_decision_answers_remaining(), 0);
     })
     .await;
 }
 
-fn discovered_skills(count: usize) -> Vec<distill_tools::implementations::skills::types::SkillInfo> {
+fn discovered_skills(
+    count: usize,
+) -> Vec<distill_tools::implementations::skills::types::SkillInfo> {
     (0..count)
-        .map(|index| distill_tools::implementations::skills::types::SkillInfo {
-            name: format!("repo-{index:02}"),
-            description: format!("Repo workflow {index}."),
-            path: format!("/repo/.claude/skills/repo-{index:02}/SKILL.md"),
-            enabled: true,
-            ..Default::default()
-        })
+        .map(
+            |index| distill_tools::implementations::skills::types::SkillInfo {
+                name: format!("repo-{index:02}"),
+                description: format!("Repo workflow {index}."),
+                path: format!("/repo/.claude/skills/repo-{index:02}/SKILL.md"),
+                enabled: true,
+                ..Default::default()
+            },
+        )
         .collect()
 }
 
 fn discovery_text(skills: &[distill_tools::implementations::skills::types::SkillInfo]) -> String {
     let rows: Vec<String> = skills
         .iter()
-        .map(|skill| format!("- {}: {}\n  Absolute path: {}", skill.name, skill.description, skill.path))
+        .map(|skill| {
+            format!(
+                "- {}: {}\n  Absolute path: {}",
+                skill.name, skill.description, skill.path
+            )
+        })
         .collect();
-    format!("The following skills are available for use:\n\n{}", rows.join("\n"))
+    format!(
+        "The following skills are available for use:\n\n{}",
+        rows.join("\n")
+    )
 }
 
 /// A Jev answer naming one skill of the delta.
@@ -246,11 +268,23 @@ async fn a_large_mid_session_discovery_is_narrowed_to_the_request() {
         let text = discovery_text(&delta);
         crate::jev::set_test_decision_answers([Some(delta_ranking("repo-03"))]);
         let narrowed = actor.jev_narrow_skill_announcement(&text, &delta).await;
-        assert!(narrowed.contains("/repo/.claude/skills/repo-03/SKILL.md"), "{narrowed}");
-        assert!(!narrowed.contains("/repo/.claude/skills/repo-05/SKILL.md"), "{narrowed}");
+        assert!(
+            narrowed.contains("/repo/.claude/skills/repo-03/SKILL.md"),
+            "{narrowed}"
+        );
+        assert!(
+            !narrowed.contains("/repo/.claude/skills/repo-05/SKILL.md"),
+            "{narrowed}"
+        );
         assert!(narrowed.contains("<other_skills"), "{narrowed}");
-        assert!(narrowed.contains("repo-05"), "omitted skills stay listed by name");
-        assert!(narrowed.contains("Full catalog index for recovery"), "{narrowed}");
+        assert!(
+            narrowed.contains("repo-05"),
+            "omitted skills stay listed by name"
+        );
+        assert!(
+            narrowed.contains("Full catalog index for recovery"),
+            "{narrowed}"
+        );
         assert!(narrowed.len() < text.len());
     })
     .await;
@@ -270,13 +304,27 @@ async fn a_discovery_without_a_ranking_keeps_its_announcement() {
         let small = discovered_skills(3);
         let small_text = discovery_text(&small);
         crate::jev::set_test_decision_answers([Some(delta_ranking("repo-01"))]);
-        assert_eq!(actor.jev_narrow_skill_announcement(&small_text, &small).await, small_text);
-        assert_eq!(crate::jev::test_decision_answers_remaining(), 1, "no Jev call");
+        assert_eq!(
+            actor
+                .jev_narrow_skill_announcement(&small_text, &small)
+                .await,
+            small_text
+        );
+        assert_eq!(
+            crate::jev::test_decision_answers_remaining(),
+            1,
+            "no Jev call"
+        );
 
         let large = discovered_skills(12);
         let large_text = discovery_text(&large);
         crate::jev::set_test_decision_answers([None]);
-        assert_eq!(actor.jev_narrow_skill_announcement(&large_text, &large).await, large_text);
+        assert_eq!(
+            actor
+                .jev_narrow_skill_announcement(&large_text, &large)
+                .await,
+            large_text
+        );
     })
     .await;
 }
@@ -385,7 +433,10 @@ async fn a_subagent_starts_from_its_parents_tool_families() {
             .jev_filter_tool_definitions(optional_family_defs(), false)
             .await;
         let kept: Vec<String> = kept.iter().map(|d| d.function.name.clone()).collect();
-        assert_eq!(kept, ["read_file", "run_terminal_command", "scheduler_list"]);
+        assert_eq!(
+            kept,
+            ["read_file", "run_terminal_command", "scheduler_list"]
+        );
         let asked = crate::jev::take_test_asked_questions().concat();
         assert!(
             !asked.iter().any(|id| id.ends_with("family_media")),
@@ -470,9 +521,14 @@ async fn a_family_joining_later_is_offered_by_a_tool_addition_and_never_runs_bef
 }
 
 fn optional_family_defs() -> Vec<ToolDefinition> {
-    ["read_file", "run_terminal_command", "image_gen", "scheduler_list"]
-        .map(tool_def)
-        .to_vec()
+    [
+        "read_file",
+        "run_terminal_command",
+        "image_gen",
+        "scheduler_list",
+    ]
+    .map(tool_def)
+    .to_vec()
 }
 
 /// Turn-start answers: both optional families dropped, and B6 judging the
@@ -483,9 +539,10 @@ fn prelude_answers(parallel: f64) -> distill_workspace::jev::JevAnswerSet {
     answers
         .answers
         .insert("2:fits_single_call".to_owned(), Answer::Noul { noul: 0.1 });
-    answers
-        .answers
-        .insert("2:needs_parallel".to_owned(), Answer::Noul { noul: parallel });
+    answers.answers.insert(
+        "2:needs_parallel".to_owned(),
+        Answer::Noul { noul: parallel },
+    );
     answers
 }
 
@@ -549,7 +606,10 @@ fn flags_with_b6(on: bool) -> distill_workspace::jev::JevFlags {
     }
 }
 
-fn work_shape_answers(shape: &[(&str, f64)], parallel: f64) -> distill_workspace::jev::JevAnswerSet {
+fn work_shape_answers(
+    shape: &[(&str, f64)],
+    parallel: f64,
+) -> distill_workspace::jev::JevAnswerSet {
     use distill_workspace::jev::Answer;
     let choice = shape
         .iter()
@@ -587,7 +647,9 @@ async fn the_work_shape_hint_names_what_to_hand_over_and_skips_short_work() {
         crate::jev::with_session_scope("b6-work-shape", async {
             crate::jev::set_test_flags(distill_workspace::jev::JevFlags::harness_default());
             set_worker_model(&actor, Some("worker-model"));
-            actor.execution_mode.store(distill_tool_types::ExecutionMode::Ultrasave);
+            actor
+                .execution_mode
+                .store(distill_tool_types::ExecutionMode::Ultrasave);
             for (request, shape, parallel, hint) in [
                 (
                     "rename getUserName to get_user_name in all 14 files",
@@ -597,17 +659,30 @@ async fn the_work_shape_hint_names_what_to_hand_over_and_skips_short_work() {
                 ),
                 (
                     "find out why the integration test flakes on CI and fix it",
-                    &[("investigation", 0.7), ("specified_work", 0.2), ("single_action", 0.1)][..],
+                    &[
+                        ("investigation", 0.7),
+                        ("specified_work", 0.2),
+                        ("single_action", 0.1),
+                    ][..],
                     0.1,
                     Some("found out first"),
                 ),
                 (
                     "design and implement a plugin system for the CLI",
-                    &[("open_design", 0.6), ("specified_work", 0.3), ("direct_answer", 0.1)][..],
+                    &[
+                        ("open_design", 0.6),
+                        ("specified_work", 0.3),
+                        ("direct_answer", 0.1),
+                    ][..],
                     0.7,
                     Some("leaves decisions open"),
                 ),
-                ("what does ENOENT mean?", &[("direct_answer", 0.9), ("single_action", 0.1)][..], 0.0, None),
+                (
+                    "what does ENOENT mean?",
+                    &[("direct_answer", 0.9), ("single_action", 0.1)][..],
+                    0.0,
+                    None,
+                ),
             ] {
                 ask_about(&actor, request);
                 crate::jev::set_test_decision_answers([Some(work_shape_answers(shape, parallel))]);
@@ -626,8 +701,17 @@ async fn the_work_shape_hint_names_what_to_hand_over_and_skips_short_work() {
                 }
             }
             let asked = crate::jev::take_test_asked_questions();
-            assert_eq!(asked.len(), 4, "one work-shape request per human request: {asked:?}");
-            assert!(asked.iter().all(|ids| ids == &["needs_parallel", "work_shape"]), "{asked:?}");
+            assert_eq!(
+                asked.len(),
+                4,
+                "one work-shape request per human request: {asked:?}"
+            );
+            assert!(
+                asked
+                    .iter()
+                    .all(|ids| ids == &["needs_parallel", "work_shape"]),
+                "{asked:?}"
+            );
             assert_eq!(
                 b6_decisions("b6-work-shape"),
                 ["delegate", "investigate", "settle_then_delegate", "single"]
@@ -648,10 +732,20 @@ async fn a_session_that_cannot_delegate_gets_only_the_open_design_check() {
         crate::jev::with_session_scope("b6-work-shape-solo", async {
             crate::jev::set_test_flags(distill_workspace::jev::JevFlags::harness_default());
             set_worker_model(&actor, Some("worker-model"));
-            actor.execution_mode.store(distill_tool_types::ExecutionMode::Ultrafast);
+            actor
+                .execution_mode
+                .store(distill_tool_types::ExecutionMode::Ultrafast);
             for (request, shape, adds_check) in [
-                ("design and build a voxel diorama page", &[("open_design", 0.7), ("specified_work", 0.3)][..], true),
-                ("rename getUserName in all 14 files", &[("specified_work", 0.8), ("single_action", 0.2)][..], false),
+                (
+                    "design and build a voxel diorama page",
+                    &[("open_design", 0.7), ("specified_work", 0.3)][..],
+                    true,
+                ),
+                (
+                    "rename getUserName in all 14 files",
+                    &[("specified_work", 0.8), ("single_action", 0.2)][..],
+                    false,
+                ),
             ] {
                 ask_about(&actor, request);
                 crate::jev::set_test_decision_answers([Some(work_shape_answers(shape, 0.1))]);
@@ -661,10 +755,15 @@ async fn a_session_that_cannot_delegate_gets_only_the_open_design_check() {
                 let checks = conversation
                     .iter()
                     .map(ConversationItem::text_content)
-                    .filter(|text| text.contains("<planning_hint>This request leaves decisions open"))
+                    .filter(|text| {
+                        text.contains("<planning_hint>This request leaves decisions open")
+                    })
                     .count();
                 assert_eq!(checks, usize::from(adds_check), "{request}");
-                assert!(delegation_hints(&actor).await.is_empty(), "{request}: no one to delegate to");
+                assert!(
+                    delegation_hints(&actor).await.is_empty(),
+                    "{request}: no one to delegate to"
+                );
             }
         })
         .await;
@@ -690,10 +789,16 @@ async fn a_late_work_shape_answer_does_not_hold_the_turn_and_joins_later() {
             });
             let before = std::time::Instant::now();
             actor.jev_flush_delegation_hint().await;
-            assert!(before.elapsed() < std::time::Duration::from_millis(500), "no wait left");
+            assert!(
+                before.elapsed() < std::time::Duration::from_millis(500),
+                "no wait left"
+            );
             assert!(delegation_hints(&actor).await.is_empty());
-            send.send(work_shape_answers(&[("specified_work", 0.9), ("single_action", 0.1)], 0.1))
-                .expect("the ask is still wanted");
+            send.send(work_shape_answers(
+                &[("specified_work", 0.9), ("single_action", 0.1)],
+                0.1,
+            ))
+            .expect("the ask is still wanted");
             actor.jev_flush_delegation_hint().await;
             assert_eq!(delegation_hints(&actor).await.len(), 1);
         })
@@ -740,7 +845,10 @@ async fn the_work_shape_is_asked_wherever_b6_is_on_and_delegation_needs_someone_
                     asked,
                     "worker={worker:?} {mode:?}"
                 );
-                assert!(delegation_hints(&actor).await.is_empty(), "worker={worker:?} {mode:?}");
+                assert!(
+                    delegation_hints(&actor).await.is_empty(),
+                    "worker={worker:?} {mode:?}"
+                );
                 crate::jev::clear_test_decision_answers();
             }
             crate::jev::set_test_flags(on);
@@ -752,7 +860,10 @@ async fn the_work_shape_is_asked_wherever_b6_is_on_and_delegation_needs_someone_
             ))]);
             actor.jev_start_work_shape(request);
             actor.jev_flush_delegation_hint().await;
-            assert!(delegation_hints(&actor).await.is_empty(), "Auto picked a mode without subagents");
+            assert!(
+                delegation_hints(&actor).await.is_empty(),
+                "Auto picked a mode without subagents"
+            );
             super::mode_policy::set_v2_modes_for_tests(None);
         })
         .await;
@@ -939,7 +1050,10 @@ async fn budget_reminders(actor: &SessionActor) -> usize {
         .get_conversation()
         .await
         .iter()
-        .filter(|item| item.text_content().contains("Budget reached: stop exploring"))
+        .filter(|item| {
+            item.text_content()
+                .contains("Budget reached: stop exploring")
+        })
         .count()
 }
 
@@ -953,7 +1067,9 @@ async fn report_budget_reminds_a_long_child_once() {
             actor.flush_report_budget(2, Some(99_999), &mut sent).await;
             assert_eq!(budget_reminders(&actor).await, 0);
             actor.flush_report_budget(requests, tokens, &mut sent).await;
-            actor.flush_report_budget(requests + 1, tokens, &mut sent).await;
+            actor
+                .flush_report_budget(requests + 1, tokens, &mut sent)
+                .await;
             assert_eq!(budget_reminders(&actor).await, 1);
         })
         .await;
@@ -965,7 +1081,9 @@ async fn report_budget_reminds_a_long_child_once() {
 async fn report_budget_skips_sessions_that_are_not_fresh_children() {
     with_actor(|actor| async move {
         let mut sent = false;
-        actor.flush_report_budget(99, Some(500_000), &mut sent).await;
+        actor
+            .flush_report_budget(99, Some(500_000), &mut sent)
+            .await;
         assert_eq!(budget_reminders(&actor).await, 0);
     })
     .await;
@@ -1014,25 +1132,42 @@ async fn ultrasave_narrows_descriptors_but_preserves_pins_and_catalog_recovery()
         flags.e_cheap_compress = false;
         crate::jev::set_test_flags(flags);
         crate::jev::set_test_decision_answers([None, None, None]);
-        let normal = actor.jev_model_skill_projection(Some("things")).await.unwrap();
-        actor.execution_mode.store(distill_tool_types::ExecutionMode::Ultrasave);
-        let saved = actor.jev_model_skill_projection(Some("things")).await.unwrap();
+        let normal = actor
+            .jev_model_skill_projection(Some("things"))
+            .await
+            .unwrap();
+        actor
+            .execution_mode
+            .store(distill_tool_types::ExecutionMode::Ultrasave);
+        let saved = actor
+            .jev_model_skill_projection(Some("things"))
+            .await
+            .unwrap();
         assert_eq!(normal.rows.matches("/skills/").count(), 8);
         assert_eq!(saved.rows.matches("/skills/").count(), 4);
         assert!(saved.envelope.len() < normal.envelope.len());
         assert!(saved.envelope.contains("Full catalog index for recovery"));
-        assert_eq!(actor.tool_bridge_handle().slash_skills().await.len(), SKILLS.len());
+        assert_eq!(
+            actor.tool_bridge_handle().slash_skills().await.len(),
+            SKILLS.len()
+        );
 
-        actor.chat_state_handle.replace_conversation(vec![
-            ConversationItem::system("<skill name=\"humanizer\">Required instructions.</skill>"),
-        ]);
-        let pinned = actor.jev_model_skill_projection(Some(
-            "Use /pdf /graphify /seo-audit /blog-write /ads-google /slides",
-        )).await.unwrap();
+        actor
+            .chat_state_handle
+            .replace_conversation(vec![ConversationItem::system(
+                "<skill name=\"humanizer\">Required instructions.</skill>",
+            )]);
+        let pinned = actor
+            .jev_model_skill_projection(Some(
+                "Use /pdf /graphify /seo-audit /blog-write /ads-google /slides",
+            ))
+            .await
+            .unwrap();
         for name in &SKILLS[..7] {
             assert!(pinned.rows.contains(&format!("/skills/{name}/SKILL.md")));
         }
-    }).await;
+    })
+    .await;
 }
 
 /// A skill name the events must never carry.

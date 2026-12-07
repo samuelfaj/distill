@@ -686,7 +686,10 @@ pub(super) async fn utility_prepass_capture_items(
         // Screened before planning, so an item that is never sent spends none
         // of the chunk budget the clean items after it need.
         if secret_blocks_utility(
-            units.iter().map(String::as_str).chain([CAPTURE_PREPASS_QUESTION]),
+            units
+                .iter()
+                .map(String::as_str)
+                .chain([CAPTURE_PREPASS_QUESTION]),
         ) {
             continue;
         }
@@ -2808,7 +2811,11 @@ mod tests {
                 let ConversationItem::ToolResult(untouched) = &shrunk[0] else {
                     panic!("item 0 must stay a tool result");
                 };
-                assert_eq!(&*untouched.content, secret.as_str(), "the secret item stays as it was");
+                assert_eq!(
+                    &*untouched.content,
+                    secret.as_str(),
+                    "the secret item stays as it was"
+                );
                 let ConversationItem::ToolResult(replaced) = &shrunk[1] else {
                     panic!("item 1 must stay a tool result");
                 };
@@ -2946,7 +2953,10 @@ mod tests {
                 crate::jev::clear_test_flags();
                 crate::jev::clear_test_local_config();
                 crate::jev::clear_test_decision_answers();
-                assert!(failed.is_none(), "a failed utility keeps every item as it was");
+                assert!(
+                    failed.is_none(),
+                    "a failed utility keeps every item as it was"
+                );
             })
             .await;
     }

@@ -21,7 +21,9 @@ use std::time::Instant;
 use dashmap::DashMap;
 use distill_file_utils::queue::UploadQueueStats;
 use distill_session_events::{Event, EventWriter, ToolCompletedSource, ToolOutcome};
-use distill_tool_protocol::{IdleWithholdReason, ToolServerLifecycleStatus, ToolServerStatusPayload};
+use distill_tool_protocol::{
+    IdleWithholdReason, ToolServerLifecycleStatus, ToolServerStatusPayload,
+};
 
 const LIFECYCLE_NONE: u8 = 0;
 const LIFECYCLE_DRAINING: u8 = 1;

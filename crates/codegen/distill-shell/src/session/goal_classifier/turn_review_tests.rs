@@ -16,13 +16,23 @@ fn the_review_is_on_unless_modes_v2_leaves_ultracode_out() {
     let parse = |text: &str| toml::from_str::<toml::Value>(text).unwrap();
     assert!(contract_v2_in(None));
     assert!(contract_v2_in(Some(&parse(""))));
-    assert!(contract_v2_in(Some(&parse("[cache]\nextended_ttl = \"auto\"\n"))));
+    assert!(contract_v2_in(Some(&parse(
+        "[cache]\nextended_ttl = \"auto\"\n"
+    ))));
     let off = "[modes]\nv2 = []\n";
     assert!(!contract_v2_in(Some(&parse(off))));
-    assert!(!contract_v2_in(Some(&parse(&format!("{off}[modes.ultracode]\ncontract = \"v1\"\n")))));
-    assert!(!contract_v2_in(Some(&parse(&format!("{off}[modes.ultrafast]\ncontract = \"v2\"\n")))));
-    assert!(contract_v2_in(Some(&parse(&format!("{off}[modes.ultracode]\ncontract = \"v2\"\n")))));
-    assert!(contract_v2_in(Some(&parse(&format!("{off}[modes.ultracode]\ncontract = \" v2 \"\n")))));
+    assert!(!contract_v2_in(Some(&parse(&format!(
+        "{off}[modes.ultracode]\ncontract = \"v1\"\n"
+    )))));
+    assert!(!contract_v2_in(Some(&parse(&format!(
+        "{off}[modes.ultrafast]\ncontract = \"v2\"\n"
+    )))));
+    assert!(contract_v2_in(Some(&parse(&format!(
+        "{off}[modes.ultracode]\ncontract = \"v2\"\n"
+    )))));
+    assert!(contract_v2_in(Some(&parse(&format!(
+        "{off}[modes.ultracode]\ncontract = \" v2 \"\n"
+    )))));
 }
 
 /// Listing `ultracode` in `[modes] v2` selects its target row, whose
@@ -30,9 +40,15 @@ fn the_review_is_on_unless_modes_v2_leaves_ultracode_out() {
 #[test]
 fn listing_ultracode_in_modes_v2_turns_the_review_on() {
     let parse = |text: &str| toml::from_str::<toml::Value>(text).unwrap();
-    assert!(contract_v2_in(Some(&parse("[modes]\nv2 = [\"ultracode\"]\n"))));
-    assert!(contract_v2_in(Some(&parse("[modes]\nv2 = [\"ultrasave\", \"ultracode\"]\n"))));
-    assert!(!contract_v2_in(Some(&parse("[modes]\nv2 = [\"ultrasave\", \"ultrafast\"]\n"))));
+    assert!(contract_v2_in(Some(&parse(
+        "[modes]\nv2 = [\"ultracode\"]\n"
+    ))));
+    assert!(contract_v2_in(Some(&parse(
+        "[modes]\nv2 = [\"ultrasave\", \"ultracode\"]\n"
+    ))));
+    assert!(!contract_v2_in(Some(&parse(
+        "[modes]\nv2 = [\"ultrasave\", \"ultrafast\"]\n"
+    ))));
     assert!(!contract_v2_in(Some(&parse("[modes]\nv2 = []\n"))));
 }
 
@@ -42,10 +58,24 @@ fn listing_ultracode_in_modes_v2_turns_the_review_on() {
 /// config file makes it a code turn.
 #[test]
 fn prose_is_documentation_and_plain_text_only() {
-    for prose in ["README.md", "docs/guide.rs", "site/docs/a.json", "a.mdx", "NOTES.TXT", "x.rst"] {
+    for prose in [
+        "README.md",
+        "docs/guide.rs",
+        "site/docs/a.json",
+        "a.mdx",
+        "NOTES.TXT",
+        "x.rst",
+    ] {
         assert!(is_prose_path(prose), "{prose}");
     }
-    for code in ["src/lib.rs", "Cargo.toml", "scripts/run.sh", "docs.rs", "src/docsy/a.rs", "md"] {
+    for code in [
+        "src/lib.rs",
+        "Cargo.toml",
+        "scripts/run.sh",
+        "docs.rs",
+        "src/docsy/a.rs",
+        "md",
+    ] {
         assert!(!is_prose_path(code), "{code}");
     }
     assert!(!has_non_prose(&["README.md".into(), "docs/a.png".into()]));
@@ -85,7 +115,11 @@ fn facts(runs: &[(&str, i32, &str, Option<&str>)]) -> TurnFacts {
     let mut facts = TurnFacts::default();
     for (index, (command, exit, output, tree)) in runs.iter().enumerate() {
         std::thread::sleep(Duration::from_millis(2));
-        facts.note_tool_result_at(&index.to_string(), &bash(command, *exit, output), &at(*tree));
+        facts.note_tool_result_at(
+            &index.to_string(),
+            &bash(command, *exit, output),
+            &at(*tree),
+        );
     }
     facts
 }
@@ -97,12 +131,18 @@ fn facts(runs: &[(&str, i32, &str, Option<&str>)]) -> TurnFacts {
 fn a_current_passing_latest_check_does_not_block() {
     assert_eq!(latest_check_blocker(&[], Some("t")), None);
     let passed = facts(&[("cargo test", 0, "test result: ok", Some("t"))]);
-    assert_eq!(latest_check_blocker(passed.recorded_checks(), Some("t")), None);
+    assert_eq!(
+        latest_check_blocker(passed.recorded_checks(), Some("t")),
+        None
+    );
     let fixed = facts(&[
         ("cargo test a", 101, "test result: FAILED", Some("t0")),
         ("cargo test", 0, "test result: ok", Some("t1")),
     ]);
-    assert_eq!(latest_check_blocker(fixed.recorded_checks(), Some("t1")), None);
+    assert_eq!(
+        latest_check_blocker(fixed.recorded_checks(), Some("t1")),
+        None
+    );
 }
 
 /// A failed, unknown or stale latest check blocks REVIEWED even when the
@@ -111,7 +151,12 @@ fn a_current_passing_latest_check_does_not_block() {
 fn a_failed_unknown_or_stale_latest_check_blocks() {
     let failed = facts(&[
         ("cargo test", 0, "test result: ok", Some("t")),
-        ("cargo test b", 101, "test result: FAILED. 1 failed", Some("t")),
+        (
+            "cargo test b",
+            101,
+            "test result: FAILED. 1 failed",
+            Some("t"),
+        ),
     ]);
     let reason = latest_check_blocker(failed.recorded_checks(), Some("t")).unwrap();
     assert!(reason.contains("`cargo test b` failed"), "{reason}");
@@ -163,16 +208,28 @@ fn finish(status: TurnStatus, gaps: Option<&str>) -> NextStep {
 fn a_passing_review_is_reviewed_unless_a_check_blocks() {
     let mut s = state();
     assert_eq!(s.before_review(), None);
-    assert_eq!(s.after_review(TurnReviewVerdict::NotRefuted, None), finish(TurnStatus::Reviewed, None));
+    assert_eq!(
+        s.after_review(TurnReviewVerdict::NotRefuted, None),
+        finish(TurnStatus::Reviewed, None)
+    );
     assert_eq!(s.status_for("p1"), Some(&TurnStatus::Reviewed));
     assert_eq!(s.status_for("p2"), None, "another prompt has no status");
-    assert!(s.open_snapshot("p1").is_none(), "a finished review never runs again");
+    assert!(
+        s.open_snapshot("p1").is_none(),
+        "a finished review never runs again"
+    );
 
     let mut s = state();
     s.before_review();
     assert_eq!(
-        s.after_review(TurnReviewVerdict::NotRefuted, Some("latest check `x` failed".into())),
-        finish(TurnStatus::Unverified("latest check `x` failed".into()), None)
+        s.after_review(
+            TurnReviewVerdict::NotRefuted,
+            Some("latest check `x` failed".into())
+        ),
+        finish(
+            TurnStatus::Unverified("latest check `x` failed".into()),
+            None
+        )
     );
 }
 
@@ -190,7 +247,10 @@ fn an_unavailable_review_is_unverified() {
     );
     assert_eq!(
         step,
-        finish(TurnStatus::Unverified("the review could not run: sampler_error".into()), None)
+        finish(
+            TurnStatus::Unverified("the review could not run: sampler_error".into()),
+            None
+        )
     );
 }
 
@@ -227,7 +287,10 @@ fn rework_is_bounded_to_two_rounds() {
 fn a_repeated_refutation_gets_one_panel_and_the_panel_decides() {
     let mut s = state();
     s.before_review();
-    assert!(matches!(s.after_review(refuted("a"), None), NextStep::Rework { .. }));
+    assert!(matches!(
+        s.after_review(refuted("a"), None),
+        NextStep::Rework { .. }
+    ));
     s.before_review();
     assert_eq!(s.after_review(refuted("a"), None), NextStep::Panel);
     s.before_review();
@@ -246,7 +309,10 @@ fn a_repeated_refutation_gets_one_panel_and_the_panel_decides() {
     s.before_review();
     assert_eq!(s.after_review(refuted("a"), None), NextStep::Panel);
     s.before_review();
-    assert_eq!(s.after_panel(TurnReviewVerdict::NotRefuted, None), finish(TurnStatus::Reviewed, None));
+    assert_eq!(
+        s.after_panel(TurnReviewVerdict::NotRefuted, None),
+        finish(TurnStatus::Reviewed, None)
+    );
 }
 
 /// After two rework rounds a repeated refutation still gets its one panel;
@@ -289,7 +355,12 @@ fn the_gate_time_budget_ends_the_turn() {
 fn blocked_gaps_end_the_turn_unverified() {
     let mut s = state();
     s.before_review();
-    let step = s.after_review(TurnReviewVerdict::Blocked { gaps: "- needs prod access".into() }, None);
+    let step = s.after_review(
+        TurnReviewVerdict::Blocked {
+            gaps: "- needs prod access".into(),
+        },
+        None,
+    );
     assert_eq!(
         step,
         finish(
@@ -351,7 +422,12 @@ impl GoalClassifierSpawner for Scripted {
         _details_path: &Path,
         _resume_from: Option<&str>,
     ) -> Result<String, SpawnError> {
-        let (terminal, json) = self.responses.lock().unwrap().pop_front().expect("scripted response");
+        let (terminal, json) = self
+            .responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("scripted response");
         if let (Some(path), Some(json)) = (parse_verdict_path_from_prompt(&prompt.primary), json) {
             tokio::fs::write(path, json).await.unwrap();
         }
@@ -396,7 +472,9 @@ async fn review(spawner: Arc<Scripted>) -> (TurnReviewVerdict, Vec<String>) {
         &|event| events.lock().unwrap().push(format!("{event:?}")),
     )
     .await;
-    let _ = std::fs::remove_dir_all(crate::session::goal_tracker::goal_scratch_root(&verifier_id));
+    let _ = std::fs::remove_dir_all(crate::session::goal_tracker::goal_scratch_root(
+        &verifier_id,
+    ));
     (verdict, events.into_inner().unwrap())
 }
 
@@ -413,7 +491,10 @@ async fn a_passing_review_uses_the_turn_lens_and_the_turn_patch() {
     let prompts = spawner.prompts.lock().unwrap();
     let prompt = &prompts[0];
     assert!(prompt.contains("independent code reviewer"));
-    assert!(!prompt.contains("adversarial verifier"), "not the goal verifier prompt");
+    assert!(
+        !prompt.contains("adversarial verifier"),
+        "not the goal verifier prompt"
+    );
     assert!(prompt.contains("OBJECTIVE:\nfix the off-by-one in a.rs"));
     assert!(prompt.contains("- src/a.rs"));
     assert_eq!(events.len(), 1, "{events:?}");
@@ -461,4 +542,48 @@ async fn fail_open_outcomes_are_unavailable() {
         );
         assert!(events[0].contains("unavailable"), "{events:?}");
     }
+}
+
+// ── 100x ──────────────────────────────────────────────────────────────
+
+/// The proof gate has its own two rework rounds, so a turn with ledger gaps
+/// does not use up the reviewer's rounds or reach the panel.
+#[test]
+fn the_proof_gate_has_two_rounds_of_its_own() {
+    let mut state = TurnReviewState::begin("p", TurnSnapshot::NoRepository);
+    assert_eq!(state.proof_rework(), Some(1));
+    assert_eq!(state.proof_rework(), Some(2));
+    assert_eq!(state.proof_rework(), None);
+    assert_eq!(state.rework_rounds(), 0);
+    assert!(!state.panel_used());
+    let step = state.finish_with_gaps("proof gaps open", "- NO RULE src/a.rs".to_owned());
+    assert_eq!(
+        step,
+        NextStep::Finish {
+            status: TurnStatus::Unverified("proof gaps open".to_owned()),
+            gaps: Some("- NO RULE src/a.rs".to_owned()),
+        }
+    );
+    assert!(proof_reminder(1, "- NO RULE src/a.rs").contains("proof round 1 of 2"));
+}
+
+/// The run driver counts its continuations per prompt and stops at the cap.
+#[test]
+fn the_run_driver_stops_at_its_cap_and_on_another_prompt() {
+    let mut state = TurnReviewState::begin("p", TurnSnapshot::NoRepository);
+    assert_eq!(state.next_x100_continuation("other", 3), None);
+    assert_eq!(state.next_x100_continuation("p", 2), Some(1));
+    assert_eq!(state.next_x100_continuation("p", 2), Some(2));
+    assert_eq!(state.next_x100_continuation("p", 2), None);
+}
+
+/// The proof and judge lines follow the status line.
+#[test]
+fn extra_lines_follow_the_status_line() {
+    let text = final_text_with(
+        &TurnStatus::Reviewed,
+        None,
+        &["Proof: 1 rule holds (1 exhaustive).".to_owned()],
+    );
+    assert!(text.ends_with("Verification: REVIEWED\nProof: 1 rule holds (1 exhaustive)."));
 }

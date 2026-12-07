@@ -2279,10 +2279,26 @@ fn footer_chatgpt_usage_result_is_silent_and_rejects_stale_targets() {
     app.chatgpt_usage_target = Some((other.clone(), model_id.clone()));
     app.chatgpt_usage_generation = 3;
     app.chatgpt_usage = None;
-    assert!(dispatch(result(other.clone(), model_id.clone(), 3, Ok(usage())), &mut app).is_empty());
-    let stale_usage = Box::new(serde_json::from_value(serde_json::json!({"plan_type": "stale"})).unwrap());
-    assert!(dispatch(result(session_id.clone(), model_id.clone(), 2, Ok(stale_usage)), &mut app).is_empty());
-    assert_eq!(app.chatgpt_usage.as_ref().unwrap().plan_type.as_deref(), Some("pro"));
+    assert!(
+        dispatch(
+            result(other.clone(), model_id.clone(), 3, Ok(usage())),
+            &mut app
+        )
+        .is_empty()
+    );
+    let stale_usage =
+        Box::new(serde_json::from_value(serde_json::json!({"plan_type": "stale"})).unwrap());
+    assert!(
+        dispatch(
+            result(session_id.clone(), model_id.clone(), 2, Ok(stale_usage)),
+            &mut app
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        app.chatgpt_usage.as_ref().unwrap().plan_type.as_deref(),
+        Some("pro")
+    );
     app.chatgpt_usage_target = Some((session_id.clone(), model_id.clone()));
     app.chatgpt_usage_generation = 2;
     app.agents.get_mut(&AgentId(0)).unwrap().session.session_id = Some(session_id.clone());
@@ -2311,29 +2327,54 @@ fn footer_chatgpt_turn_hides_old_account_and_rejects_delayed_result() {
     app.chatgpt_usage_generation = 7;
     let warning = |app: &AppView| {
         let agent = &app.agents[&id];
-        provider_usage_warning(Some(&agent.session.models), None, None, true, false,
-            footer_usage_for_agent(agent, &app.chatgpt_usage_target, app.chatgpt_usage.as_deref()))
+        provider_usage_warning(
+            Some(&agent.session.models),
+            None,
+            None,
+            true,
+            false,
+            footer_usage_for_agent(
+                agent,
+                &app.chatgpt_usage_target,
+                app.chatgpt_usage.as_deref(),
+            ),
+        )
     };
     assert!(warning(&app).unwrap().0.contains("ChatGPT"));
     let effects = dispatch(Action::SendPrompt("turn".into()), &mut app);
-    let prompt_id = effects.iter().find_map(|effect| match effect {
-        Effect::SendPrompt { prompt_id, .. } => Some(prompt_id.clone()),
-        _ => None,
-    }).expect("prompt starts turn");
+    let prompt_id = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::SendPrompt { prompt_id, .. } => Some(prompt_id.clone()),
+            _ => None,
+        })
+        .expect("prompt starts turn");
     assert!(app.agents[&id].session.state.is_turn_running());
     assert!(warning(&app).is_none());
     assert!(app.chatgpt_usage.is_none());
     assert!(app.chatgpt_usage_target.is_none());
     assert!(app.chatgpt_usage_generation > 7);
-    let delayed = || Action::TaskComplete(TaskResult::FooterChatGptUsageResult {
-        session_id: target.0.clone(), model_id: target.1.clone(), generation: 7, usage: Ok(usage.clone()),
-    });
+    let delayed = || {
+        Action::TaskComplete(TaskResult::FooterChatGptUsageResult {
+            session_id: target.0.clone(),
+            model_id: target.1.clone(),
+            generation: 7,
+            usage: Ok(usage.clone()),
+        })
+    };
     assert!(dispatch(delayed(), &mut app).is_empty());
     assert!(app.chatgpt_usage.is_none());
-    dispatch(Action::TaskComplete(TaskResult::PromptResponse {
-        agent_id: id, result: Ok(agent_client_protocol::PromptResponse::new(agent_client_protocol::StopReason::EndTurn)),
-        http_status: None, prompt_id: Some(prompt_id),
-    }), &mut app);
+    dispatch(
+        Action::TaskComplete(TaskResult::PromptResponse {
+            agent_id: id,
+            result: Ok(agent_client_protocol::PromptResponse::new(
+                agent_client_protocol::StopReason::EndTurn,
+            )),
+            http_status: None,
+            prompt_id: Some(prompt_id),
+        }),
+        &mut app,
+    );
     assert!(app.agents[&id].session.state.is_idle());
     assert_eq!(footer_chatgpt_model(&app), Some(target.clone()));
     assert!(app.chatgpt_usage_target.is_none());
@@ -2345,11 +2386,19 @@ fn footer_chatgpt_turn_hides_old_account_and_rejects_delayed_result() {
     assert!(app.chatgpt_usage.is_none());
     assert!(warning(&app).is_none());
     app.chatgpt_usage = Some(usage);
-    app.agents.get_mut(&id).unwrap().session.model_switch_pending = true;
+    app.agents
+        .get_mut(&id)
+        .unwrap()
+        .session
+        .model_switch_pending = true;
     assert!(warning(&app).is_none());
     crate::app::event_loop::invalidate_ineligible_footer(&mut app);
     assert!(app.chatgpt_usage.is_none());
     assert!(app.chatgpt_usage_target.is_none());
-    app.agents.get_mut(&id).unwrap().session.model_switch_pending = false;
+    app.agents
+        .get_mut(&id)
+        .unwrap()
+        .session
+        .model_switch_pending = false;
     assert_eq!(footer_chatgpt_model(&app), Some(target));
 }

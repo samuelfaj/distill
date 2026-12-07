@@ -878,7 +878,11 @@ mod tests {
         assert!(flags.lever_asks(JevLever::B6DelegationHint));
         assert!(flags.lever_asks(JevLever::C1PrematureStop));
         assert!(flags.lever_asks(JevLever::C3CompletionCheck));
-        assert!(!flags.with_enabled(false).lever_asks(JevLever::B6DelegationHint));
+        assert!(
+            !flags
+                .with_enabled(false)
+                .lever_asks(JevLever::B6DelegationHint)
+        );
     }
 
     #[test]

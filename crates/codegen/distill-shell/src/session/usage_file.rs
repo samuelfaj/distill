@@ -258,7 +258,11 @@ impl UsageSummary {
             .utility_outcomes
             .iter()
             .map(|(source, row)| {
-                let previous = other.utility_outcomes.get(source).cloned().unwrap_or_default();
+                let previous = other
+                    .utility_outcomes
+                    .get(source)
+                    .cloned()
+                    .unwrap_or_default();
                 (source.clone(), row.saturating_sub(&previous))
             })
             .filter(|(_, row)| !row.is_empty())
@@ -850,7 +854,10 @@ fn combine_outcomes(
 ) -> BTreeMap<String, UtilityOutcomeCounts> {
     let mut out = first.clone();
     for (source, row) in second {
-        let merged = combine(out.get(source).unwrap_or(&UtilityOutcomeCounts::default()), row);
+        let merged = combine(
+            out.get(source).unwrap_or(&UtilityOutcomeCounts::default()),
+            row,
+        );
         out.insert(source.clone(), merged);
     }
     out

@@ -1706,12 +1706,14 @@ fn dispatch_side_marks_side_chat_and_emits_side_kind() {
         &mut app,
     );
     match effects.as_slice() {
-        [Effect::ForkSession {
-            agent_id,
-            parent_is_worktree,
-            session_kind,
-            ..
-        }] => {
+        [
+            Effect::ForkSession {
+                agent_id,
+                parent_is_worktree,
+                session_kind,
+                ..
+            },
+        ] => {
             assert_eq!(*agent_id, AgentId(1));
             assert!(!*parent_is_worktree, "/side never uses a worktree");
             assert_eq!(
@@ -1723,7 +1725,10 @@ fn dispatch_side_marks_side_chat_and_emits_side_kind() {
     }
     let side = app.agents.get(&AgentId(1)).expect("side agent created");
     assert_eq!(side.side_parent, Some(AgentId(0)));
-    assert_eq!(side.pending_first_prompt.as_deref(), Some("explain the parser"));
+    assert_eq!(
+        side.pending_first_prompt.as_deref(),
+        Some("explain the parser")
+    );
     assert_eq!(app.active_view, ActiveView::Agent(AgentId(1)));
 }
 
@@ -1808,7 +1813,14 @@ fn cancel_turn_on_busy_side_cancels_instead_of_returning() {
     let effects = dispatch(Action::CancelTurn, &mut app);
     assert_eq!(app.active_view, ActiveView::Agent(AgentId(1)));
     assert!(effects.is_empty());
-    assert!(app.agents.get(&AgentId(1)).unwrap().session.state.is_cancelling());
+    assert!(
+        app.agents
+            .get(&AgentId(1))
+            .unwrap()
+            .session
+            .state
+            .is_cancelling()
+    );
 }
 
 #[test]

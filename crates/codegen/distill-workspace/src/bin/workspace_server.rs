@@ -5,9 +5,6 @@
 //! server, exposes workspace tools, and refreshes tokens automatically.
 #![deny(clippy::indexing_slicing)]
 use clap::Parser;
-use std::path::PathBuf;
-use std::time::Duration;
-use url::Url;
 use distill_diag_server::{self as diag_server, DiagHandle, ErrorClass};
 use distill_workspace::WorkspaceHostKind;
 use distill_workspace::config::{
@@ -18,6 +15,9 @@ use distill_workspace_daemon::daemonize;
 use distill_workspace_daemon::preview_supervisor::{
     self, PreviewActivitySink, PreviewArgs, PreviewVisibility,
 };
+use std::path::PathBuf;
+use std::time::Duration;
+use url::Url;
 /// OTLP `service.name` for this binary's exported traces/logs/metrics and direct-OTLP fastrace export.
 /// Single source so the call sites can't drift.
 const SERVICE_NAME: &str = "prod_grok_workspace";
@@ -877,8 +877,9 @@ mod tests {
         unsafe { std::env::remove_var("GROK_WORKSPACE_PROJECT_LSP_TRUSTED") };
         let args = Args::try_parse_from(["distill-workspace-server"]).unwrap();
         assert!(!args.project_lsp_trusted);
-        let args = Args::try_parse_from(["distill-workspace-server", "--project-lsp-trusted", "true"])
-            .unwrap();
+        let args =
+            Args::try_parse_from(["distill-workspace-server", "--project-lsp-trusted", "true"])
+                .unwrap();
         assert!(args.project_lsp_trusted);
     }
     #[test]
@@ -937,7 +938,8 @@ mod tests {
     #[test]
     fn ready_file_is_accepted_as_a_deprecated_no_op() {
         let args =
-            Args::try_parse_from(["distill-workspace-server", "--ready-file", "/tmp/x.ready"]).unwrap();
+            Args::try_parse_from(["distill-workspace-server", "--ready-file", "/tmp/x.ready"])
+                .unwrap();
         assert_eq!(args.ready_file, Some(PathBuf::from("/tmp/x.ready")));
     }
     #[test]

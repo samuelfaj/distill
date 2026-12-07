@@ -96,7 +96,9 @@ fn variant_label(variant: Option<String>) -> &'static str {
 /// The saved worker; its effort counts only when a model is set.
 fn saved_worker() -> InstanceWorker {
     let model = distill_shell::jev::worker_model().map(acp::ModelId::new);
-    let effort = model.as_ref().and_then(|_| distill_shell::jev::worker_effort());
+    let effort = model
+        .as_ref()
+        .and_then(|_| distill_shell::jev::worker_effort());
     (model, effort)
 }
 
@@ -187,7 +189,11 @@ impl ModelState {
 
     pub fn worker_model_name(&self) -> Option<String> {
         let id = self.worker_model.as_ref()?;
-        Some(self.available.get(id).map_or_else(|| id.0.to_string(), |info| info.name.clone()))
+        Some(
+            self.available
+                .get(id)
+                .map_or_else(|| id.0.to_string(), |info| info.name.clone()),
+        )
     }
 
     /// The worker's name with its effort, as the footer shows it: `Luna (auto)`.
@@ -597,7 +603,9 @@ mod tests {
             Some(acp::ModelId::new("default-worker"))
         );
         assert_eq!(legacy.worker_effort, Some(ReasoningEffort::Medium));
-        wire.meta = serde_json::json!({"workerModelId": "session-worker", "workerEffort": "high"}).as_object().cloned();
+        wire.meta = serde_json::json!({"workerModelId": "session-worker", "workerEffort": "high"})
+            .as_object()
+            .cloned();
         let state = ModelState::from(Some(wire.clone()));
         assert_eq!(
             state.worker_model,
@@ -707,10 +715,14 @@ mod tests {
         let mut state = ModelState::from(Some(wire));
         state.worker_model = Some(acp::ModelId::new("chatgpt/luna"));
         assert_eq!(state.auto_route, Some((main, worker)));
-        let tiers = crate::views::prompt_widget::PromptModelTiers::from_model_state(&state).unwrap();
+        let tiers =
+            crate::views::prompt_widget::PromptModelTiers::from_model_state(&state).unwrap();
         assert!(tiers.main.starts_with("Auto → Opus"), "{}", tiers.main);
         assert_eq!(tiers.worker.as_deref(), Some("Auto → Haiku (auto)"));
-        assert_eq!(ModelState::from(Some(sample_session_model_state())).auto_route, None);
+        assert_eq!(
+            ModelState::from(Some(sample_session_model_state())).auto_route,
+            None
+        );
     }
 
     fn state_with_meta(meta: Option<serde_json::Value>) -> ModelState {

@@ -298,7 +298,8 @@ fn map_append_result(
             | FeedbackStoreError::AreaTooLarge { .. }
             | FeedbackStoreError::DraftNotFound { .. }),
         )) => Err(
-            distill_tool_runtime::ToolError::invalid_arguments(error.to_string()).with_source(error),
+            distill_tool_runtime::ToolError::invalid_arguments(error.to_string())
+                .with_source(error),
         ),
         Ok(Err(error)) => Err(distill_tool_runtime::ToolError::new(
             distill_tool_runtime::ToolErrorKind::Execution,

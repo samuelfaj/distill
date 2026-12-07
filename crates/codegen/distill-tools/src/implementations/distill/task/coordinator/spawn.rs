@@ -94,7 +94,11 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         }
         let running = self.session_running_count(&request.parent_session_id);
         let decision = if spawner_session_id.is_some()
-            && request.runtime_overrides.execution_policy.as_ref().is_some_and(|policy| policy.is_enabled())
+            && request
+                .runtime_overrides
+                .execution_policy
+                .as_ref()
+                .is_some_and(|policy| policy.is_enabled())
             && !self.admission.has_capacity(running)
         {
             // Keeping a waiting parent in the live-agent limit is conservative.
@@ -170,7 +174,11 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                     },
                 );
                 let message = if spawner_session_id.is_some()
-                    && request.runtime_overrides.execution_policy.as_ref().is_some_and(|policy| policy.is_enabled())
+                    && request
+                        .runtime_overrides
+                        .execution_policy
+                        .as_ref()
+                        .is_some_and(|policy| policy.is_enabled())
                 {
                     format!(
                         "{} Execute this bounded task locally; do not wait for a queued child.",
@@ -254,7 +262,8 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                 ));
             }
             if policy.is_enabled() {
-                request.runtime_overrides.inherited_model = Some(spawner.effective_model_id.clone());
+                request.runtime_overrides.inherited_model =
+                    Some(spawner.effective_model_id.clone());
                 request.runtime_overrides.inherited_reasoning_effort = spawner
                     .request
                     .runtime_overrides

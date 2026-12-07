@@ -434,9 +434,8 @@ mod tests {
     use crate::sampling::ConversationItem;
 
     use super::{
-        TITLE_SOURCE_MAX_BYTES, bounded_display_text, clean_title_text,
+        TITLE_SOURCE_MAX_BYTES, bounded_display_text, clean_title_text, initial_title_from_utility,
         strip_system_reminder_blocks, title_display_text, title_fallback_from_user_text,
-        initial_title_from_utility,
         title_refresh_instruction, title_refresh_payload, title_source_text,
     };
 
@@ -465,9 +464,13 @@ mod tests {
         assert!(usable_fallback_title(&title_fallback_from_user_text(
             "fix the flaky parser test in the tokenizer module please"
         )));
-        assert!(!usable_fallback_title(&title_fallback_from_user_text("   ")));
+        assert!(!usable_fallback_title(&title_fallback_from_user_text(
+            "   "
+        )));
         let path = format!("/{}", "deeply/nested/".repeat(10));
-        assert!(!usable_fallback_title(&title_fallback_from_user_text(&path)));
+        assert!(!usable_fallback_title(&title_fallback_from_user_text(
+            &path
+        )));
     }
 
     #[test]

@@ -368,8 +368,12 @@ pub async fn run_stdio_agent(
                 let _ = tx.shutdown().await;
             });
             let handle_io = spawn_agent_local(
-                agent_config, prefetched_models, memory_config, cancel_for_agent,
-                outgoing, incoming,
+                agent_config,
+                prefetched_models,
+                memory_config,
+                cancel_for_agent,
+                outgoing,
+                incoming,
             );
             handle_io.await?;
             Ok::<(), anyhow::Error>(())
@@ -1433,10 +1437,14 @@ mod tests {
             let mut received = vec![0; initialize.len()];
             incoming.read_exact(&mut received).await.unwrap();
             assert_eq!(received, initialize);
-        }).await;
+        })
+        .await;
         release_tx.send(()).unwrap();
         watcher.await.unwrap();
-        assert!(delivered.is_ok(), "ACP input waited for skills watch registration");
+        assert!(
+            delivered.is_ok(),
+            "ACP input waited for skills watch registration"
+        );
     }
 
     /// Create a throwaway shutdown_tx for tests that don't care about the reason.

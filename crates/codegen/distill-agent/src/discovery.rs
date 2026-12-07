@@ -192,6 +192,8 @@ pub(crate) fn user_agent_dirs(
     }
     if let Some(g) = distill_home {
         dirs.push((g.join("bundled").join("agents"), AgentScope::Bundled));
+        // The 100x agents (x100-judge), extracted from the binary at start-up.
+        dirs.push((g.join("x100").join("agents"), AgentScope::Bundled));
     }
     if let Some(l) = &legacy_grok {
         dirs.push((l.join("bundled").join("agents"), AgentScope::Bundled));
@@ -258,7 +260,12 @@ fn by_name_with_home(
 /// Project-level `.grok/agents/` has highest priority, then falls back to built-ins, user-level, and finally bundled definitions.
 pub fn by_name_in_cwd(name: &str, cwd: &Path) -> Option<AgentDefinition> {
     let grok = distill_config::user_distill_home();
-    by_name_in_cwd_with_home(name, cwd, distill_dirs::home_dir().as_deref(), grok.as_deref())
+    by_name_in_cwd_with_home(
+        name,
+        cwd,
+        distill_dirs::home_dir().as_deref(),
+        grok.as_deref(),
+    )
 }
 
 fn by_name_in_cwd_with_home(
@@ -978,12 +985,7 @@ mod tests {
         fs::create_dir_all(&agents_dir).unwrap();
 
         // Create a project-level "distill" that shadows the built-in
-        write_agent_file(
-            &agents_dir,
-            "distill.md",
-            "distill",
-            "Custom distill",
-        );
+        write_agent_file(&agents_dir, "distill.md", "distill", "Custom distill");
 
         let def = by_name_in_cwd("distill", tmp.path());
         assert!(def.is_some());

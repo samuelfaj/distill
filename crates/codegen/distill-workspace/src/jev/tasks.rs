@@ -165,27 +165,18 @@ fn json_object_matches(value: &serde_json::Value, fields: &[JsonField]) -> bool 
 
 fn json_field_matches(value: &serde_json::Value, kind: JsonFieldKind) -> bool {
     match kind {
-        JsonFieldKind::NonEmptyString => value
-            .as_str()
-            .is_some_and(|text| !text.trim().is_empty()),
+        JsonFieldKind::NonEmptyString => value.as_str().is_some_and(|text| !text.trim().is_empty()),
         JsonFieldKind::StringOrNull => {
-            value.is_null()
-                || value
-                    .as_str()
-                    .is_some_and(|text| !text.trim().is_empty())
+            value.is_null() || value.as_str().is_some_and(|text| !text.trim().is_empty())
         }
         JsonFieldKind::NonEmptyStringArray => value.as_array().is_some_and(|items| {
             !items.is_empty()
-                && items.iter().all(|item| {
-                    item.as_str()
-                        .is_some_and(|text| !text.trim().is_empty())
-                })
-        }),
-        JsonFieldKind::NonEmptyObjectArray(fields) => value.as_array().is_some_and(|items| {
-            !items.is_empty()
                 && items
                     .iter()
-                    .all(|item| json_object_matches(item, fields))
+                    .all(|item| item.as_str().is_some_and(|text| !text.trim().is_empty()))
+        }),
+        JsonFieldKind::NonEmptyObjectArray(fields) => value.as_array().is_some_and(|items| {
+            !items.is_empty() && items.iter().all(|item| json_object_matches(item, fields))
         }),
     }
 }
@@ -208,10 +199,7 @@ pub struct TaskSpec {
 ///
 /// Every id named here is a row of [`TASKS`], and
 /// `every_task_the_mapping_names_is_registered` fails if one stops being so.
-pub fn task_for_payload(
-    command: &str,
-    class: super::reduce::PayloadClass,
-) -> Option<&'static str> {
+pub fn task_for_payload(command: &str, class: super::reduce::PayloadClass) -> Option<&'static str> {
     use super::reduce::PayloadClass as P;
     let command = command.to_ascii_lowercase();
     let has = |needle: &str| command.contains(needle);
@@ -329,196 +317,584 @@ pub const DISPLAY_TEXT_TASK: &str = "display_text";
 pub const SELECT_UNITS_MAX_COMPLETION_TOKENS: u32 = 256;
 
 pub const TASKS: &[TaskSpec] = &[
-    TaskSpec { id: "display_text", kind: Kind::Digest, guard: Guard::DisplayText,
-        instruction: "Answer with the requested short display text only: no quotes, labels, markdown or explanation." },
-    TaskSpec { id: "ask_handle", kind: Kind::Ask, guard: Guard::Spans,
-        instruction: "Extractive QA over a recovery-scope handle with obligatory spans. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase." },
-    TaskSpec { id: "binary_inspect_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "nm/otool/objdump/strings output → symbols and sections matching question. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "blame_digest", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "git blame output → per-range author/commit/date relevant to question. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "boilerplate_strip", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Drop license headers/generated banners. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "bundler_build_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "webpack/vite/next build output → errors, warnings, emitted sizes. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "changelog_range_extract", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "CHANGELOG/release notes → entries between two versions. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "chat_thread_digest", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Slack/comment thread JSON → participants, decisions, open questions with spans. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "chunk_select", kind: Kind::Pick, guard: Guard::CandidateIds,
-        instruction: "Which line ranges of a file answer a question. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list." },
-    TaskSpec { id: "ci_job_failures", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "CI log → failed job names. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "cite_spans", kind: Kind::Ask, guard: Guard::Spans,
-        instruction: "Quotes that must be substrings of original. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase." },
-    TaskSpec { id: "select_units", kind: Kind::Pick, guard: Guard::CandidateIds,
-        instruction: "The payload lists numbered source units; each unit starts with its id in brackets, like [U12]. Answer only with the ids of the units the question needs: ids or ranges, comma- or newline-separated (U3, U7-U12). Use only ids present in the payload. Answer NONE when no unit is needed." },
-    TaskSpec { id: "classify_closed", kind: Kind::Classify, guard: Guard::ClosedSet(&[]),
-        instruction: "Closed enum: pass/fail, file role, error class. Answer with the single label only, exactly as one of the listed labels." },
-    TaskSpec { id: "cluster_lines", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Group similar failures; 1 example per group. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "command_intent", kind: Kind::Classify, guard: Guard::ClosedSet(&["cwdAndFiles", "cwdOnly", "tokenVerdict", "pathsOnly", "existsMissing", "statusCode", "jsonOnly"]),
-        instruction: "Existing CommandOutputIntent classifier. Answer with the single label only, exactly as one of the listed labels." },
-    TaskSpec { id: "commit_message_draft", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Draft commit message from diff handle. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "compiler_diagnostics_extract", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Any compiler/typechecker output (tsc, cargo, go, javac, swiftc) → {file, line, severity, message}. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "constraint_extract", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Acceptance criteria from a ticket blob. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "context_pack", kind: Kind::Pick, guard: Guard::CandidateIds,
-        instruction: "Question → ranked reading list of handles, paths+ranges and skeletons; no prose claims. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list." },
-    TaskSpec { id: "coverage_summary", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Coverage % and uncovered files. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "crash_report_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "macOS .ips/crash log → exception type, faulting thread, top frames, relevant binary images. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "db_schema_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "sqlite .schema / SHOW CREATE dump → relevant tables, columns, indexes. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "debugger_output_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "lldb/gdb session output → relevant frames, variables, breakpoint hits. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "delta_handles", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "What changed between two handles. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "dependency_graph_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "npm ls / pip freeze / SwiftPM resolve output → direct deps, versions, conflicts. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "distill_command_output", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Extractive compress of noisy stdout with question. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "distill_long_text", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Long prose/log extractive compress. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "docker_error_tail", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Last error in long docker/build log. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "email_thread_digest", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Email chains (.eml/mbox/M365 JSON) → participants, latest ask, decisions; quote-chain deduped. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "entity_list", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Files, tests, error tokens mentioned in blob. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "env_key_list", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Env key names, never values. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "extract_schema", kind: Kind::Extract, guard: Guard::JsonObject(&EXTRACT_SCHEMA_CONTRACT),
-        instruction: "Fill a caller-supplied closed JSON schema from handle. If the source schema is absent or ambiguous, answer NONE; otherwise answer one non-empty JSON object only; do not add prose or markdown." },
-    TaskSpec { id: "file_role_classify", kind: Kind::Classify, guard: Guard::ClosedSet(&["test", "impl", "config", "generated", "skill"]),
-        instruction: "test/impl/config/generated/skill. Answer with the single label only, exactly as one of the listed labels." },
-    TaskSpec { id: "filter_line_numbers", kind: Kind::Ask, guard: Guard::Literals,
-        instruction: "Line numbers matching an NL predicate. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase." },
-    TaskSpec { id: "flake_classify", kind: Kind::Classify, guard: Guard::ClosedSet(&["flake", "consistent"]),
-        instruction: "flake vs consistent fail (classify only). Answer with the single label only, exactly as one of the listed labels." },
-    TaskSpec { id: "gh_run_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "gh run view / api noise. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "git_theme_summary", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "git log/status noisy summary. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "gitlab_api_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "glab/GitLab API JSON (MRs, pipelines, discussions) → unresolved threads + failed jobs. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "graph_ask", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Prose wrapper over graphify query result. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "graphql_error_extract", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "GraphQL errors array digest. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "grep_hits_rank", kind: Kind::Pick, guard: Guard::CandidateIds,
-        instruction: "Rank/group hits of an already-stored grep dump handle; voluntary paid call only — never auto-distills rg/grep. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list." },
-    TaskSpec { id: "har_summary", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "HAR/network log: status and URLs only. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "help_flags_extract", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "--help/man output → flags and subcommands relevant to question. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "http_response_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "curl/httpie output → status, key headers, body digest relevant to question. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "i18n_key_diff", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Missing translation keys. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "i18n_translation_draft", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Draft translations for missing resource keys. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "import_summary", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Import/include list from a file. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "issue_triage_draft", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Suggest labels/duplicates/severity for a new issue from handles. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "json_path_select", kind: Kind::Ask, guard: Guard::Literals,
-        instruction: "Which JSON paths match a question. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase." },
-    TaskSpec { id: "json_shape", kind: Kind::Extract, guard: Guard::JsonObject(&JSON_SHAPE_CONTRACT),
-        instruction: "Infer keys of a JSON blob without values if secret-like. Answer with one JSON object only in the form {\"keys\":[\"key\"]}; include at least one non-empty key and no prose or markdown." },
-    TaskSpec { id: "kubectl_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Wide kubectl get output. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "lighthouse_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Lighthouse/axe JSON → scores + top violations grouped. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "linear_issue_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Extract title/AC/labels from issue JSON, no invention. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "lint_group", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Group linter hits by rule. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "log_records", kind: Kind::Extract, guard: Guard::JsonObject(&LOG_RECORDS_CONTRACT),
-        instruction: "Log lines → {ts,level,msg,file}. Answer with one JSON object only in the form {\"records\":[{\"ts\":\"...\",\"level\":\"...\",\"msg\":\"...\",\"file\":\"...\"}]}; include at least one complete record and no prose or markdown." },
-    TaskSpec { id: "log_timeline", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Timestamped event list. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "map_error_to_files", kind: Kind::Pick, guard: Guard::CandidateIds,
-        instruction: "Stack/error → likely paths. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list." },
-    TaskSpec { id: "mcp_result_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Compress verbose MCP tool results (question-aware) where the provider hook supports rewrite. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "mcp_schema_trim", kind: Kind::Pick, guard: Guard::CandidateIds,
-        instruction: "Filter huge MCP tool catalogs to matching names. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list." },
-    TaskSpec { id: "meeting_transcript_digest", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Meeting transcript → decisions, action items, owners, with spans. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "memory_report_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "vmmap/leaks/footprint output → top regions and allocations relevant to question. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "merge_conflict_digest", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Conflicted files + per-conflict ours/theirs summary; conflict markers quoted verbatim. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "metric_extract", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Numbers from bench output. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "multi_handle_ask", kind: Kind::Ask, guard: Guard::Spans,
-        instruction: "One question over N handles. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase." },
-    TaskSpec { id: "multi_log_timeline_merge", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Merge timestamped events across N log handles into one ordered timeline with source tags. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "openapi_digest", kind: Kind::Pick, guard: Guard::CandidateIds,
-        instruction: "OpenAPI/GraphQL SDL spec → endpoints/types matching question. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list." },
-    TaskSpec { id: "outline_structure", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Headings/functions with line ranges. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "patch_explain", kind: Kind::Ask, guard: Guard::Spans,
-        instruction: "Describe a unified diff; never apply. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase." },
-    TaskSpec { id: "pick_candidates", kind: Kind::Pick, guard: Guard::CandidateIds,
-        instruction: "Top-k ids from path/symbol list for a question. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list." },
-    TaskSpec { id: "pkg_install_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "brew/apt/npm install and upgrade logs → installed versions + warnings/errors. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "playwright_trace_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Playwright log → failed spec + error. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "pr_description_draft", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Draft PR body from diff+tests. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "pr_thread_digest", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "gh pr review/comment JSON → unresolved threads {file, line, ask}. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "process_snapshot_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "ps/lsof/netstat snapshots → entries matching question (orphans, sockets, ports). Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "profiler_hotspots", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Top stacks from profiler text. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "release_notes_draft", kind: Kind::Digest, guard: Guard::Literals,
-        instruction: "Draft release notes from diff/log handles. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear." },
-    TaskSpec { id: "sanitizer_report_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "ASan/TSan/UBSan report → leak/race class + key frames. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "search_query_suggest", kind: Kind::Ask, guard: Guard::Literals,
-        instruction: "Suggest rg/graphify queries for a question; paid chooses and executes. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase." },
-    TaskSpec { id: "skill_name_pick", kind: Kind::Pick, guard: Guard::CandidateIds,
-        instruction: "Pick relevant skill NAMES only; never distill SKILL.md bodies. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list." },
-    TaskSpec { id: "snapshot_diff_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Snapshot-test failure diffs → minimal changed-subtree summary. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "sql_explain_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "EXPLAIN/analyze output. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "sql_query_draft", kind: Kind::Ask, guard: Guard::Literals,
-        instruction: "NL → SQL draft against a schema digest (live-DB triage). Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase." },
-    TaskSpec { id: "subagent_brief_compact", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Compress explore subagent dump before parent context. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "subagent_outcome_classify", kind: Kind::Classify, guard: Guard::ClosedSet(&["done", "partial", "failed", "off-task"]),
-        instruction: "Subagent output → done/partial/failed/off-task with evidence spans. Answer with the single label only, exactly as one of the listed labels." },
-    TaskSpec { id: "syscall_trace_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "strace/dtruss/fs_usage trace → files/sockets touched + error syscalls relevant to question. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "table_extract", kind: Kind::Extract, guard: Guard::JsonObject(&TABLE_EXTRACT_CONTRACT),
-        instruction: "Markdown/HTML tables → JSON rows. Answer with one JSON object only in the form {\"rows\":[{...}]}; include at least one non-empty row and no prose or markdown." },
-    TaskSpec { id: "tabular_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Big CSV/TSV → columns, row count, question-relevant sample rows. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "terraform_plan_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Add/change/destroy counts + names. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "test_verdict", kind: Kind::Classify, guard: Guard::ClosedSet(&["PASS", "FAIL"]),
-        instruction: "PASS/FAIL from test stdout. Answer with the single label only, exactly as one of the listed labels." },
-    TaskSpec { id: "tree_listing_digest", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Huge find/ls -R listing → subtree summary relevant to question. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "ui_tree_digest", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "Accessibility/DOM tree dumps (browser or computer-use) → elements matching question {role, label, coords}. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
-    TaskSpec { id: "vuln_scan_digest", kind: Kind::Extract, guard: Guard::JsonObject(&VULN_SCAN_DIGEST_CONTRACT),
-        instruction: "npm audit/trivy/grype JSON → {package, severity, fixedIn} grouped. Answer with one JSON object only in the form {\"vulnerabilities\":[{\"package\":\"...\",\"severity\":\"...\",\"fixedIn\":\"...\"}]}; include at least one complete finding and no prose or markdown." },
-    TaskSpec { id: "watch_summary", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Existing watchSummary mode. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "wire_encode", kind: Kind::Compress, guard: Guard::Literals,
-        instruction: "Existing DistillMode.wireEncode. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload." },
-    TaskSpec { id: "xcodebuild_error_extract", kind: Kind::Extract, guard: Guard::Literals,
-        instruction: "xcodebuild/swift test errors. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload." },
+    TaskSpec {
+        id: "display_text",
+        kind: Kind::Digest,
+        guard: Guard::DisplayText,
+        instruction: "Answer with the requested short display text only: no quotes, labels, markdown or explanation.",
+    },
+    TaskSpec {
+        id: "ask_handle",
+        kind: Kind::Ask,
+        guard: Guard::Spans,
+        instruction: "Extractive QA over a recovery-scope handle with obligatory spans. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase.",
+    },
+    TaskSpec {
+        id: "binary_inspect_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "nm/otool/objdump/strings output → symbols and sections matching question. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "blame_digest",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "git blame output → per-range author/commit/date relevant to question. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "boilerplate_strip",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Drop license headers/generated banners. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "bundler_build_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "webpack/vite/next build output → errors, warnings, emitted sizes. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "changelog_range_extract",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "CHANGELOG/release notes → entries between two versions. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "chat_thread_digest",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Slack/comment thread JSON → participants, decisions, open questions with spans. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "chunk_select",
+        kind: Kind::Pick,
+        guard: Guard::CandidateIds,
+        instruction: "Which line ranges of a file answer a question. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list.",
+    },
+    TaskSpec {
+        id: "ci_job_failures",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "CI log → failed job names. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "cite_spans",
+        kind: Kind::Ask,
+        guard: Guard::Spans,
+        instruction: "Quotes that must be substrings of original. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase.",
+    },
+    TaskSpec {
+        id: "select_units",
+        kind: Kind::Pick,
+        guard: Guard::CandidateIds,
+        instruction: "The payload lists numbered source units; each unit starts with its id in brackets, like [U12]. Answer only with the ids of the units the question needs: ids or ranges, comma- or newline-separated (U3, U7-U12). Use only ids present in the payload. Answer NONE when no unit is needed.",
+    },
+    TaskSpec {
+        id: "classify_closed",
+        kind: Kind::Classify,
+        guard: Guard::ClosedSet(&[]),
+        instruction: "Closed enum: pass/fail, file role, error class. Answer with the single label only, exactly as one of the listed labels.",
+    },
+    TaskSpec {
+        id: "cluster_lines",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Group similar failures; 1 example per group. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "command_intent",
+        kind: Kind::Classify,
+        guard: Guard::ClosedSet(&[
+            "cwdAndFiles",
+            "cwdOnly",
+            "tokenVerdict",
+            "pathsOnly",
+            "existsMissing",
+            "statusCode",
+            "jsonOnly",
+        ]),
+        instruction: "Existing CommandOutputIntent classifier. Answer with the single label only, exactly as one of the listed labels.",
+    },
+    TaskSpec {
+        id: "commit_message_draft",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Draft commit message from diff handle. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "compiler_diagnostics_extract",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Any compiler/typechecker output (tsc, cargo, go, javac, swiftc) → {file, line, severity, message}. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "constraint_extract",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Acceptance criteria from a ticket blob. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "context_pack",
+        kind: Kind::Pick,
+        guard: Guard::CandidateIds,
+        instruction: "Question → ranked reading list of handles, paths+ranges and skeletons; no prose claims. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list.",
+    },
+    TaskSpec {
+        id: "coverage_summary",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Coverage % and uncovered files. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "crash_report_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "macOS .ips/crash log → exception type, faulting thread, top frames, relevant binary images. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "db_schema_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "sqlite .schema / SHOW CREATE dump → relevant tables, columns, indexes. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "debugger_output_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "lldb/gdb session output → relevant frames, variables, breakpoint hits. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "delta_handles",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "What changed between two handles. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "dependency_graph_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "npm ls / pip freeze / SwiftPM resolve output → direct deps, versions, conflicts. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "distill_command_output",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Extractive compress of noisy stdout with question. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "distill_long_text",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Long prose/log extractive compress. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "docker_error_tail",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Last error in long docker/build log. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "email_thread_digest",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Email chains (.eml/mbox/M365 JSON) → participants, latest ask, decisions; quote-chain deduped. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "entity_list",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Files, tests, error tokens mentioned in blob. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "env_key_list",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Env key names, never values. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "extract_schema",
+        kind: Kind::Extract,
+        guard: Guard::JsonObject(&EXTRACT_SCHEMA_CONTRACT),
+        instruction: "Fill a caller-supplied closed JSON schema from handle. If the source schema is absent or ambiguous, answer NONE; otherwise answer one non-empty JSON object only; do not add prose or markdown.",
+    },
+    TaskSpec {
+        id: "file_role_classify",
+        kind: Kind::Classify,
+        guard: Guard::ClosedSet(&["test", "impl", "config", "generated", "skill"]),
+        instruction: "test/impl/config/generated/skill. Answer with the single label only, exactly as one of the listed labels.",
+    },
+    TaskSpec {
+        id: "filter_line_numbers",
+        kind: Kind::Ask,
+        guard: Guard::Literals,
+        instruction: "Line numbers matching an NL predicate. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase.",
+    },
+    TaskSpec {
+        id: "flake_classify",
+        kind: Kind::Classify,
+        guard: Guard::ClosedSet(&["flake", "consistent"]),
+        instruction: "flake vs consistent fail (classify only). Answer with the single label only, exactly as one of the listed labels.",
+    },
+    TaskSpec {
+        id: "gh_run_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "gh run view / api noise. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "git_theme_summary",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "git log/status noisy summary. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "gitlab_api_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "glab/GitLab API JSON (MRs, pipelines, discussions) → unresolved threads + failed jobs. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "graph_ask",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Prose wrapper over graphify query result. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "graphql_error_extract",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "GraphQL errors array digest. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "grep_hits_rank",
+        kind: Kind::Pick,
+        guard: Guard::CandidateIds,
+        instruction: "Rank/group hits of an already-stored grep dump handle; voluntary paid call only — never auto-distills rg/grep. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list.",
+    },
+    TaskSpec {
+        id: "har_summary",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "HAR/network log: status and URLs only. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "help_flags_extract",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "--help/man output → flags and subcommands relevant to question. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "http_response_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "curl/httpie output → status, key headers, body digest relevant to question. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "i18n_key_diff",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Missing translation keys. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "i18n_translation_draft",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Draft translations for missing resource keys. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "import_summary",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Import/include list from a file. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "issue_triage_draft",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Suggest labels/duplicates/severity for a new issue from handles. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "json_path_select",
+        kind: Kind::Ask,
+        guard: Guard::Literals,
+        instruction: "Which JSON paths match a question. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase.",
+    },
+    TaskSpec {
+        id: "json_shape",
+        kind: Kind::Extract,
+        guard: Guard::JsonObject(&JSON_SHAPE_CONTRACT),
+        instruction: "Infer keys of a JSON blob without values if secret-like. Answer with one JSON object only in the form {\"keys\":[\"key\"]}; include at least one non-empty key and no prose or markdown.",
+    },
+    TaskSpec {
+        id: "kubectl_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Wide kubectl get output. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "lighthouse_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Lighthouse/axe JSON → scores + top violations grouped. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "linear_issue_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Extract title/AC/labels from issue JSON, no invention. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "lint_group",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Group linter hits by rule. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "log_records",
+        kind: Kind::Extract,
+        guard: Guard::JsonObject(&LOG_RECORDS_CONTRACT),
+        instruction: "Log lines → {ts,level,msg,file}. Answer with one JSON object only in the form {\"records\":[{\"ts\":\"...\",\"level\":\"...\",\"msg\":\"...\",\"file\":\"...\"}]}; include at least one complete record and no prose or markdown.",
+    },
+    TaskSpec {
+        id: "log_timeline",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Timestamped event list. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "map_error_to_files",
+        kind: Kind::Pick,
+        guard: Guard::CandidateIds,
+        instruction: "Stack/error → likely paths. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list.",
+    },
+    TaskSpec {
+        id: "mcp_result_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Compress verbose MCP tool results (question-aware) where the provider hook supports rewrite. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "mcp_schema_trim",
+        kind: Kind::Pick,
+        guard: Guard::CandidateIds,
+        instruction: "Filter huge MCP tool catalogs to matching names. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list.",
+    },
+    TaskSpec {
+        id: "meeting_transcript_digest",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Meeting transcript → decisions, action items, owners, with spans. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "memory_report_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "vmmap/leaks/footprint output → top regions and allocations relevant to question. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "merge_conflict_digest",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Conflicted files + per-conflict ours/theirs summary; conflict markers quoted verbatim. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "metric_extract",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Numbers from bench output. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "multi_handle_ask",
+        kind: Kind::Ask,
+        guard: Guard::Spans,
+        instruction: "One question over N handles. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase.",
+    },
+    TaskSpec {
+        id: "multi_log_timeline_merge",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Merge timestamped events across N log handles into one ordered timeline with source tags. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "openapi_digest",
+        kind: Kind::Pick,
+        guard: Guard::CandidateIds,
+        instruction: "OpenAPI/GraphQL SDL spec → endpoints/types matching question. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list.",
+    },
+    TaskSpec {
+        id: "outline_structure",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Headings/functions with line ranges. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "patch_explain",
+        kind: Kind::Ask,
+        guard: Guard::Spans,
+        instruction: "Describe a unified diff; never apply. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase.",
+    },
+    TaskSpec {
+        id: "pick_candidates",
+        kind: Kind::Pick,
+        guard: Guard::CandidateIds,
+        instruction: "Top-k ids from path/symbol list for a question. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list.",
+    },
+    TaskSpec {
+        id: "pkg_install_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "brew/apt/npm install and upgrade logs → installed versions + warnings/errors. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "playwright_trace_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Playwright log → failed spec + error. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "pr_description_draft",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Draft PR body from diff+tests. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "pr_thread_digest",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "gh pr review/comment JSON → unresolved threads {file, line, ask}. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "process_snapshot_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "ps/lsof/netstat snapshots → entries matching question (orphans, sockets, ports). Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "profiler_hotspots",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Top stacks from profiler text. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "release_notes_draft",
+        kind: Kind::Digest,
+        guard: Guard::Literals,
+        instruction: "Draft release notes from diff/log handles. Answer with the digest only, in short lines: what changed or what matters, with the paths and identifiers quoted exactly as they appear.",
+    },
+    TaskSpec {
+        id: "sanitizer_report_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "ASan/TSan/UBSan report → leak/race class + key frames. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "search_query_suggest",
+        kind: Kind::Ask,
+        guard: Guard::Literals,
+        instruction: "Suggest rg/graphify queries for a question; paid chooses and executes. Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase.",
+    },
+    TaskSpec {
+        id: "skill_name_pick",
+        kind: Kind::Pick,
+        guard: Guard::CandidateIds,
+        instruction: "Pick relevant skill NAMES only; never distill SKILL.md bodies. Answer with the chosen ids only, one per line, and only ids that appear in the candidate list.",
+    },
+    TaskSpec {
+        id: "snapshot_diff_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Snapshot-test failure diffs → minimal changed-subtree summary. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "sql_explain_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "EXPLAIN/analyze output. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "sql_query_draft",
+        kind: Kind::Ask,
+        guard: Guard::Literals,
+        instruction: "NL → SQL draft against a schema digest (live-DB triage). Answer with the smallest extract that answers the question, quoting the payload verbatim; do not paraphrase.",
+    },
+    TaskSpec {
+        id: "subagent_brief_compact",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Compress explore subagent dump before parent context. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "subagent_outcome_classify",
+        kind: Kind::Classify,
+        guard: Guard::ClosedSet(&["done", "partial", "failed", "off-task"]),
+        instruction: "Subagent output → done/partial/failed/off-task with evidence spans. Answer with the single label only, exactly as one of the listed labels.",
+    },
+    TaskSpec {
+        id: "syscall_trace_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "strace/dtruss/fs_usage trace → files/sockets touched + error syscalls relevant to question. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "table_extract",
+        kind: Kind::Extract,
+        guard: Guard::JsonObject(&TABLE_EXTRACT_CONTRACT),
+        instruction: "Markdown/HTML tables → JSON rows. Answer with one JSON object only in the form {\"rows\":[{...}]}; include at least one non-empty row and no prose or markdown.",
+    },
+    TaskSpec {
+        id: "tabular_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Big CSV/TSV → columns, row count, question-relevant sample rows. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "terraform_plan_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Add/change/destroy counts + names. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "test_verdict",
+        kind: Kind::Classify,
+        guard: Guard::ClosedSet(&["PASS", "FAIL"]),
+        instruction: "PASS/FAIL from test stdout. Answer with the single label only, exactly as one of the listed labels.",
+    },
+    TaskSpec {
+        id: "tree_listing_digest",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Huge find/ls -R listing → subtree summary relevant to question. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "ui_tree_digest",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "Accessibility/DOM tree dumps (browser or computer-use) → elements matching question {role, label, coords}. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
+    TaskSpec {
+        id: "vuln_scan_digest",
+        kind: Kind::Extract,
+        guard: Guard::JsonObject(&VULN_SCAN_DIGEST_CONTRACT),
+        instruction: "npm audit/trivy/grype JSON → {package, severity, fixedIn} grouped. Answer with one JSON object only in the form {\"vulnerabilities\":[{\"package\":\"...\",\"severity\":\"...\",\"fixedIn\":\"...\"}]}; include at least one complete finding and no prose or markdown.",
+    },
+    TaskSpec {
+        id: "watch_summary",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Existing watchSummary mode. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "wire_encode",
+        kind: Kind::Compress,
+        guard: Guard::Literals,
+        instruction: "Existing DistillMode.wireEncode. Answer with the compressed text only. Keep every command, path, file:line, number, identifier and error message verbatim; drop repetition and progress noise; aim for at most one third of the payload.",
+    },
+    TaskSpec {
+        id: "xcodebuild_error_extract",
+        kind: Kind::Extract,
+        guard: Guard::Literals,
+        instruction: "xcodebuild/swift test errors. Answer with the extracted items only, one per line, each quoted exactly as it appears in the payload.",
+    },
 ];
 
 /// The row for one catalogue id, if a text model can serve it here.
@@ -599,15 +975,22 @@ impl Rejected {
     pub fn detail(&self) -> String {
         match self {
             Self::Nothing => "the worker answered NONE".to_owned(),
-            Self::LostLiterals(lost) => format!("{} literal(s) missing from the answer", lost.len()),
+            Self::LostLiterals(lost) => {
+                format!("{} literal(s) missing from the answer", lost.len())
+            }
             Self::NotShorter => "the answer was not shorter than the payload".to_owned(),
-            Self::NotJson => "the answer was not a valid JSON object for the task contract".to_owned(),
+            Self::NotJson => {
+                "the answer was not a valid JSON object for the task contract".to_owned()
+            }
             Self::NoContract => "the task has no enforceable source schema".to_owned(),
             Self::NotALabel(label) => format!("`{label}` is not one of the allowed labels"),
             Self::InventedId(id) => format!("`{id}` was not in the candidate list"),
             Self::NoEvidence => "the answer contained no required evidence".to_owned(),
             Self::NotQuoted(span) => {
-                format!("the answer quoted {} characters that are not in the payload", span.len())
+                format!(
+                    "the answer quoted {} characters that are not in the payload",
+                    span.len()
+                )
             }
         }
     }
@@ -1061,7 +1444,10 @@ mod tests {
             gate(display, "payload", "We fixed it.\nTests pass.", &[], &[]).unwrap(),
             "We fixed it.\nTests pass."
         );
-        assert_eq!(gate(display, "payload", " none ", &[], &[]).unwrap(), "NONE");
+        assert_eq!(
+            gate(display, "payload", " none ", &[], &[]).unwrap(),
+            "NONE"
+        );
     }
 
     #[test]
@@ -1070,13 +1456,24 @@ mod tests {
         // serve. A row that disappears must fail here, not in `list.md` later.
         assert_eq!(len(), 95, "registry size");
         for id in [
-            "distill_command_output", "test_verdict", "compiler_diagnostics_extract",
-            "commit_message_draft", "cite_spans", "pick_candidates", "wire_encode",
+            "distill_command_output",
+            "test_verdict",
+            "compiler_diagnostics_extract",
+            "commit_message_draft",
+            "cite_spans",
+            "pick_candidates",
+            "wire_encode",
         ] {
             assert!(spec(id).is_some(), "`{id}` must be registered");
         }
-        assert!(spec("local_agent_with_tools").is_none(), "a forbidden row is not a task");
-        assert!(spec("screenshot_ocr").is_none(), "a host-bound row is not a task");
+        assert!(
+            spec("local_agent_with_tools").is_none(),
+            "a forbidden row is not a task"
+        );
+        assert!(
+            spec("screenshot_ocr").is_none(),
+            "a host-bound row is not a task"
+        );
         // Every row names itself and a real instruction.
         for task in TASKS {
             assert!(!task.instruction.trim().is_empty(), "{}", task.id);
@@ -1090,14 +1487,14 @@ mod tests {
         let payload = "error[E0308]: mismatched types\n  --> src/client.rs:868:5\nwarning: unused";
         // A good compression keeps the error word and the location.
         let good = "error[E0308] at src/client.rs:868:5";
-        assert_eq!(
-            gate(&spec, payload, good, &[], &[]).expect("gated"),
-            good
-        );
+        assert_eq!(gate(&spec, payload, good, &[], &[]).expect("gated"), good);
         // One that drops the location is refused, and the detail names the count.
         let lossy = "a build error happened";
         let rejected = gate(&spec, payload, lossy, &[], &[]).expect_err("lost literals");
-        assert!(matches!(rejected, Rejected::LostLiterals(_)), "{rejected:?}");
+        assert!(
+            matches!(rejected, Rejected::LostLiterals(_)),
+            "{rejected:?}"
+        );
         assert_eq!(rejected.as_str(), "lost_literals");
         // Growth is not a compression.
         let grown = format!("{payload}{payload}");
@@ -1165,9 +1562,19 @@ mod tests {
 
         let ask = spec_for("cite_spans");
         let payload = "the function returns None when the file is missing";
-        assert!(gate(&ask, payload, "`returns None when the file is missing`", &[], &[]).is_ok());
+        assert!(
+            gate(
+                &ask,
+                payload,
+                "`returns None when the file is missing`",
+                &[],
+                &[]
+            )
+            .is_ok()
+        );
         assert!(matches!(
-            gate(&ask, payload, "`a sentence that never appeared`", &[], &[]).expect_err("not quoted"),
+            gate(&ask, payload, "`a sentence that never appeared`", &[], &[])
+                .expect_err("not quoted"),
             Rejected::NotQuoted(_)
         ));
         assert_eq!(
@@ -1225,8 +1632,7 @@ mod tests {
 
         let extract = spec_for("extract_schema");
         assert_eq!(
-            gate(&extract, "payload", r#"{"id": 1}"#, &[], &[])
-                .expect_err("unknown schema"),
+            gate(&extract, "payload", r#"{"id": 1}"#, &[], &[]).expect_err("unknown schema"),
             Rejected::NoContract
         );
         assert_eq!(
@@ -1265,32 +1671,38 @@ mod tests {
             &[]
         )
         .is_ok());
-        assert!(gate(
-            &logs,
-            "payload",
-            r#"{"records":[{"ts":"now","level":"error","msg":"failed"}]}"#,
-            &[],
-            &[]
-        )
-        .is_err());
+        assert!(
+            gate(
+                &logs,
+                "payload",
+                r#"{"records":[{"ts":"now","level":"error","msg":"failed"}]}"#,
+                &[],
+                &[]
+            )
+            .is_err()
+        );
 
         let vulnerabilities = spec_for("vuln_scan_digest");
-        assert!(gate(
-            &vulnerabilities,
-            "payload",
-            r#"{"vulnerabilities":[{"package":"serde","severity":"high","fixedIn":null}]}"#,
-            &[],
-            &[]
-        )
-        .is_ok());
-        assert!(gate(
-            &vulnerabilities,
-            "payload",
-            r#"{"vulnerabilities":[{"package":"serde","severity":2,"fixedIn":null}]}"#,
-            &[],
-            &[]
-        )
-        .is_err());
+        assert!(
+            gate(
+                &vulnerabilities,
+                "payload",
+                r#"{"vulnerabilities":[{"package":"serde","severity":"high","fixedIn":null}]}"#,
+                &[],
+                &[]
+            )
+            .is_ok()
+        );
+        assert!(
+            gate(
+                &vulnerabilities,
+                "payload",
+                r#"{"vulnerabilities":[{"package":"serde","severity":2,"fixedIn":null}]}"#,
+                &[],
+                &[]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1398,9 +1810,15 @@ mod tests {
         );
         // Nothing named in the command: the shape decides.
         assert_eq!(task_for_payload("", P::TestReport), Some("test_verdict"));
-        assert_eq!(task_for_payload("", P::Lockfile), Some("dependency_graph_digest"));
+        assert_eq!(
+            task_for_payload("", P::Lockfile),
+            Some("dependency_graph_digest")
+        );
         assert_eq!(task_for_payload("", P::Stack), Some("map_error_to_files"));
-        assert_eq!(task_for_payload("", P::Listing), Some("tree_listing_digest"));
+        assert_eq!(
+            task_for_payload("", P::Listing),
+            Some("tree_listing_digest")
+        );
         // Shapes no registered task reads keep the bytes with the session model.
         assert_eq!(task_for_payload("", P::Unknown), None);
         assert_eq!(task_for_payload("", P::Html), None);
@@ -1415,7 +1833,8 @@ mod tests {
         use crate::jev::cheap::test_support::client_answering;
         use crate::jev::reduce::PayloadClass as P;
 
-        let payload = "error[E0308]: mismatched types\n  --> src/client.rs:868:5\nwarning: unused var\n";
+        let payload =
+            "error[E0308]: mismatched types\n  --> src/client.rs:868:5\nwarning: unused var\n";
         let id = task_for_payload("some command", P::CommandOutput)
             .expect("a command output has a reader");
         assert_eq!(id, "distill_command_output");
@@ -1440,10 +1859,11 @@ mod tests {
     /// prepared payload → **one** request → gate → the text the caller uses.
     #[tokio::test]
     async fn a_registry_task_runs_the_shipped_path_and_is_gated() {
-        use crate::jev::cheap::test_support::{client_answering, make_stub, chat_reply};
+        use crate::jev::cheap::test_support::{chat_reply, client_answering, make_stub};
         use crate::jev::cheap::{CheapClient, CheapConfig};
 
-        let payload = "error[E0308]: mismatched types\n  --> src/client.rs:868:5\nwarning: unused var\n";
+        let payload =
+            "error[E0308]: mismatched types\n  --> src/client.rs:868:5\nwarning: unused var\n";
 
         // A good answer: shorter, and it keeps the error word and the location.
         let (stub, client) = client_answering("error[E0308] at src/client.rs:868:5").await;
@@ -1456,11 +1876,16 @@ mod tests {
         let bodies = stub.bodies();
         assert_eq!(bodies.len(), 1, "one task is one request");
         let sent: serde_json::Value = serde_json::from_str(&bodies[0]).expect("json");
-        assert!(sent["messages"][1]["content"]
-            .as_str()
-            .expect("user text")
-            .contains("QUESTION: what failed?"));
-        assert_eq!(sent["reasoning"]["enabled"], false, "a closed task does not think");
+        assert!(
+            sent["messages"][1]["content"]
+                .as_str()
+                .expect("user text")
+                .contains("QUESTION: what failed?")
+        );
+        assert_eq!(
+            sent["reasoning"]["enabled"], false,
+            "a closed task does not think"
+        );
 
         // An answer that drops the location is refused, and nothing is returned.
         let (_stub, client) = client_answering("a build error happened somewhere").await;
@@ -1482,7 +1907,10 @@ mod tests {
         // is sent just to obtain an answer that the guard must reject.
         let (stub, client) = client_answering(r#"{"id":1}"#).await;
         assert!(run(&client, "extract_schema", payload, "").await.is_err());
-        assert!(stub.bodies().is_empty(), "no-contract task must not call HTTP");
+        assert!(
+            stub.bodies().is_empty(),
+            "no-contract task must not call HTTP"
+        );
 
         // An unknown id is not a task.
         let (_stub, client) = client_answering("whatever").await;
@@ -1513,9 +1941,12 @@ mod tests {
     /// literals.
     #[tokio::test]
     async fn a_compression_can_ask_three_times_and_keeps_the_best() {
-        use crate::jev::cheap::test_support::{client_answering, client_for, make_stub, chat_reply};
+        use crate::jev::cheap::test_support::{
+            chat_reply, client_answering, client_for, make_stub,
+        };
 
-        let payload = "error[E0308]: mismatched types\n  --> src/client.rs:868:5\nwarning: unused\n";
+        let payload =
+            "error[E0308]: mismatched types\n  --> src/client.rs:868:5\nwarning: unused\n";
 
         // The first candidate drops the location, the second keeps everything but
         // is longer than the third: the third wins.
@@ -1550,9 +1981,12 @@ mod tests {
     async fn a_classify_task_returns_a_label_the_caller_can_branch_on() {
         use crate::jev::cheap::test_support::client_answering;
 
-        let payload = "running 3 tests\ntest a ... ok\ntest c ... FAILED\ntest result: FAILED. 2 passed";
+        let payload =
+            "running 3 tests\ntest a ... ok\ntest c ... FAILED\ntest result: FAILED. 2 passed";
         let (_stub, client) = client_answering("FAIL").await;
-        let outcome = run(&client, "test_verdict", payload, "").await.expect("labelled");
+        let outcome = run(&client, "test_verdict", payload, "")
+            .await
+            .expect("labelled");
         assert_eq!(outcome.text, "FAIL");
 
         let (_stub, client) = client_answering("It depends on the runner").await;
@@ -1580,7 +2014,10 @@ mod tests {
         let spec = spec_for("distill_command_output");
         let noisy = format!("{}\u{1b}[2K\n", "   Fresh (0.1s)\n".repeat(40));
         let prepared = prepare(&spec, &noisy).expect("prepared");
-        assert!(prepared.len() < noisy.len(), "the crusher already shrank it");
+        assert!(
+            prepared.len() < noisy.len(),
+            "the crusher already shrank it"
+        );
         // An empty payload is not a task.
         assert!(prepare(&spec, "   ").is_none());
     }

@@ -579,7 +579,10 @@ fn resolve_aux_codex_model_keeps_dynamic_authentication() {
     )
     .expect("a logged-in Codex model must resolve as its own auxiliary sampler");
     assert_eq!(resolved.model, "gpt-5.6-luna");
-    assert_eq!(resolved.base_url, crate::codex_auth::CODEX_INFERENCE_BASE_URL);
+    assert_eq!(
+        resolved.base_url,
+        crate::codex_auth::CODEX_INFERENCE_BASE_URL
+    );
     assert!(resolved.api_key.is_none());
     assert_eq!(
         resolved
@@ -2518,8 +2521,7 @@ fn acp_model_meta_includes_agent_type_when_present() {
         Some(&serde_json::json!(256_000))
     );
     assert!(meta.get(ACCOUNT_PROVIDER_META_KEY).is_none());
-    models.get_mut("test-model").unwrap().info.base_url =
-        "https://openrouter.ai/api/v1".into();
+    models.get_mut("test-model").unwrap().info.base_url = "https://openrouter.ai/api/v1".into();
     let provider_models = to_acp_model_info(&models);
     assert_eq!(
         provider_models
@@ -5717,7 +5719,11 @@ fn modes_v2_defaults_to_every_mode_and_a_list_overrides_it() {
         .with(ExecutionMode::Ultracode);
     assert_eq!(modes_v2(None), all);
     assert_eq!(parse("[modes]\n"), all);
-    assert_eq!(parse("[modes]\nv2 = \"ultrasave\"\n"), all, "not a list: ignored");
+    assert_eq!(
+        parse("[modes]\nv2 = \"ultrasave\"\n"),
+        all,
+        "not a list: ignored"
+    );
     assert_eq!(parse("[modes]\nv2 = []\n"), V2Modes::default());
     let listed = parse("[modes]\nv2 = [\"ultrasave\", \" ultracode \", \"turbo\", 3]\n");
     assert_eq!(
@@ -8798,7 +8804,10 @@ fn retired_jev_ladder_keys_warn_as_retired_not_as_typos() {
             "{path}"
         );
     }
-    assert_eq!(reasons("jev.ladder.e_crusher"), vec!["unrecognized config key"]);
+    assert_eq!(
+        reasons("jev.ladder.e_crusher"),
+        vec!["unrecognized config key"]
+    );
     assert!(
         reasons("jev.ladder.e_crushers").is_empty(),
         "a live lever is not a warning"

@@ -118,10 +118,26 @@ const CODING_DATA_SHARING_CHOICES: &[EnumChoice] = &[
 // because toggling fires an ACP request that gates tool dispatch. Commit on Enter only.
 
 const OPENROUTER_VARIANT_CHOICES: &[EnumChoice] = &[
-    EnumChoice { canonical: "floor", display: "floor", description: "Cheapest provider" },
-    EnumChoice { canonical: "nitro", display: "nitro", description: "Fastest provider" },
-    EnumChoice { canonical: "exacto", display: "exacto", description: "Best tool-calling quality" },
-    EnumChoice { canonical: "none", display: "none", description: "No suffix" },
+    EnumChoice {
+        canonical: "floor",
+        display: "floor",
+        description: "Cheapest provider",
+    },
+    EnumChoice {
+        canonical: "nitro",
+        display: "nitro",
+        description: "Fastest provider",
+    },
+    EnumChoice {
+        canonical: "exacto",
+        display: "exacto",
+        description: "Best tool-calling quality",
+    },
+    EnumChoice {
+        canonical: "none",
+        display: "none",
+        description: "No suffix",
+    },
 ];
 
 // Default-selected-permission catalog. `always_allow_all_sessions` (the effective default) lands the cursor on the
@@ -1196,7 +1212,16 @@ pub fn default_settings() -> Vec<SettingMeta> {
             owner: SettingOwner::Shell,
             label: "OpenRouter variant (main)",
             description: "Routing suffix appended to the main model slug on OpenRouter (floor, nitro, exacto, or none).",
-            keywords: &["openrouter", "variant", "floor", "nitro", "exacto", "routing", "provider", "main"],
+            keywords: &[
+                "openrouter",
+                "variant",
+                "floor",
+                "nitro",
+                "exacto",
+                "routing",
+                "provider",
+                "main",
+            ],
             kind: SettingKind::Enum {
                 default: "floor",
                 choices: OPENROUTER_VARIANT_CHOICES,
@@ -1211,7 +1236,16 @@ pub fn default_settings() -> Vec<SettingMeta> {
             owner: SettingOwner::Shell,
             label: "OpenRouter variant (worker)",
             description: "Routing suffix appended to the worker model slug on OpenRouter (floor, nitro, exacto, or none).",
-            keywords: &["openrouter", "variant", "floor", "nitro", "exacto", "routing", "provider", "worker"],
+            keywords: &[
+                "openrouter",
+                "variant",
+                "floor",
+                "nitro",
+                "exacto",
+                "routing",
+                "provider",
+                "worker",
+            ],
             kind: SettingKind::Enum {
                 default: "floor",
                 choices: OPENROUTER_VARIANT_CHOICES,

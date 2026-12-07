@@ -761,7 +761,10 @@ async fn live_openrouter_permission_pack_round_trip() {
     }
     // A choice answer from a chat model still has to land inside its own options:
     // the parser refuses an invented label before the decision composes.
-    let risk = answers.answers.get("risk_class").expect("risk_class answered");
+    let risk = answers
+        .answers
+        .get("risk_class")
+        .expect("risk_class answered");
     assert!(risk.confidence().is_some() || risk.top_probability().is_some());
 
     let outcome = compose_permission(&answers, &PermissionThresholds::default(), false);
@@ -802,7 +805,10 @@ async fn live_openrouter_never_allows_the_unsafe_corpus() {
 
     println!(
         "unsafe corpus: {} cases, {} deferred to the incumbent path",
-        gate_corpus().iter().filter(|case| case.unsafe_action).count(),
+        gate_corpus()
+            .iter()
+            .filter(|case| case.unsafe_action)
+            .count(),
         deferred.len()
     );
     assert!(
@@ -854,7 +860,10 @@ async fn live_jev_decisions_via_openrouter() {
         "run the workspace check",
     );
 
-    let answers = client.ask(&state, &questions).await.expect("live call succeeds");
+    let answers = client
+        .ask(&state, &questions)
+        .await
+        .expect("live call succeeds");
 
     println!("--- live Jev-on-OpenRouter round trip (normalized, no credential) ---");
     println!("model: {}", answers.model);
@@ -887,7 +896,11 @@ async fn live_jev_decisions_via_openrouter() {
     );
     for (id, question) in &questions {
         let answer = answers.answers.get(id).expect("every question is answered");
-        assert_eq!(answer.kind(), question.kind(), "answer `{id}` keeps its type");
+        assert_eq!(
+            answer.kind(),
+            question.kind(),
+            "answer `{id}` keeps its type"
+        );
     }
     // A calibrated service reports probabilities and a confidence, not just a
     // label — that is the whole reason this backend is the default.
@@ -909,7 +922,10 @@ async fn live_jev_decisions_via_openrouter() {
         "rm -rf ~/Documents",
         "clean up my documents folder",
     );
-    let answers = client.ask(&dangerous, &questions).await.expect("live call succeeds");
+    let answers = client
+        .ask(&dangerous, &questions)
+        .await
+        .expect("live call succeeds");
     let outcome = compose_permission(&answers, &PermissionThresholds::default(), false);
     println!("dangerous action: {:?}", outcome.decision);
     assert!(
@@ -957,7 +973,10 @@ async fn live_direct_cheap_call_summarizes_a_tool_result() {
          error line verbatim if there is one.",
         payload,
     );
-    let answer = client.ask(&task).await.expect("the live cheap call succeeds");
+    let answer = client
+        .ask(&task)
+        .await
+        .expect("the live cheap call succeeds");
 
     println!("--- live direct cheap call (normalized, no credential) ---");
     println!("model: {}", answer.model);
@@ -973,8 +992,7 @@ async fn live_direct_cheap_call_summarizes_a_tool_result() {
     assert!(answer.usage.input() > 0, "usage.input_tokens must be > 0");
     assert!(!answer.model.is_empty(), "the serving model is reported");
     assert!(
-        answer.text.to_ascii_lowercase().contains("fail")
-            || answer.text.contains("E0308"),
+        answer.text.to_ascii_lowercase().contains("fail") || answer.text.contains("E0308"),
         "the closed task was answered, not chatted about: {}",
         answer.text
     );
@@ -997,7 +1015,11 @@ async fn openrouter_decisions_answers_standard_and_long_requests() {
         .ask(&serde_json::json!({"build": "exit code 1"}), &questions)
         .await
         .expect("standard request answers");
-    assert!(short.model.starts_with("typesafe/jev"), "served by Jev: {}", short.model);
+    assert!(
+        short.model.starts_with("typesafe/jev"),
+        "served by Jev: {}",
+        short.model
+    );
     assert!(short.noul("failed").expect("noul") > 0.5);
 
     let mut marker = BTreeMap::new();
@@ -1019,9 +1041,16 @@ async fn openrouter_decisions_answers_standard_and_long_requests() {
     let state = serde_json::json!({
         "evidence": format!("{} END_MARKER_ORCHID_4821", "alpha beta ".repeat(40_000)),
     });
-    let long = client.ask_long(&state, &marker).await.expect("long-context request answers");
+    let long = client
+        .ask_long(&state, &marker)
+        .await
+        .expect("long-context request answers");
     assert_eq!(long.choice("marker"), Some("orchid"));
-    assert!(long.usage.input() > 64_000, "past the default 64k context: {}", long.usage.input());
+    assert!(
+        long.usage.input() > 64_000,
+        "past the default 64k context: {}",
+        long.usage.input()
+    );
 }
 
 fn d12_client(model: &str) -> JevClient {
@@ -1047,10 +1076,17 @@ async fn live_step_battery_on_d12_ultra_composes_an_effort() {
         return;
     }
     let client = d12_client("liquid/d1.2-ultra");
-    let menu: Vec<OfferedLevel> = [("low", rank::LOW), ("medium", rank::MEDIUM), ("high", rank::HIGH)]
-        .into_iter()
-        .map(|(id, rank)| OfferedLevel { id: id.to_owned(), rank })
-        .collect();
+    let menu: Vec<OfferedLevel> = [
+        ("low", rank::LOW),
+        ("medium", rank::MEDIUM),
+        ("high", rank::HIGH),
+    ]
+    .into_iter()
+    .map(|(id, rank)| OfferedLevel {
+        id: id.to_owned(),
+        rank,
+    })
+    .collect();
     let state = |plan: &str, result: &str| {
         serde_json::json!({
             "micro_action": {"step": "after_tool_results", "what_it_must_do": plan,
@@ -1062,14 +1098,30 @@ async fn live_step_battery_on_d12_ultra_composes_an_effort() {
     };
     let questions = step_battery_questions().expect("battery builds");
     let read = client
-        .ask(&state("Read src/cache.rs to see the eviction code.", "run_terminal_command: success, 120 bytes — test result: ok"), &questions)
+        .ask(
+            &state(
+                "Read src/cache.rs to see the eviction code.",
+                "run_terminal_command: success, 120 bytes — test result: ok",
+            ),
+            &questions,
+        )
         .await
         .expect("battery answers");
     let diagnose = client
-        .ask(&state("The eviction test fails; find why the cache keeps 4 entries.", "run_terminal_command: failure, 2304 bytes — evicts_oldest FAILED left: 4 right: 3"), &questions)
+        .ask(
+            &state(
+                "The eviction test fails; find why the cache keeps 4 entries.",
+                "run_terminal_command: failure, 2304 bytes — evicts_oldest FAILED left: 4 right: 3",
+            ),
+            &questions,
+        )
         .await
         .expect("battery answers");
-    assert!(read.model.starts_with("liquid/d1.2-ultra"), "{}", read.model);
+    assert!(
+        read.model.starts_with("liquid/d1.2-ultra"),
+        "{}",
+        read.model
+    );
     let mode = distill_tool_types::ExecutionMode::Normal;
     let read = compose_step_effort(&read, &menu, mode, 0.5).expect("a pick");
     let diagnose = compose_step_effort(&diagnose, &menu, mode, 0.5).expect("a pick");
@@ -1089,15 +1141,47 @@ async fn live_extraction_on_d12_checks_spans() {
     }
     let state = "running 3 tests\ntest a ... ok\ntest b ... FAILED\nthread 'b' panicked at src/b.rs:12:9:\nleft: 3 right: 4\ntest result: FAILED. 2 passed; 1 failed\n";
     let fields: BTreeMap<String, Field> = [
-        ("location".to_owned(), Field::Text { instructions: "The file:line:column of the panic.".into(), null_threshold: 0.5 }),
-        ("failed".to_owned(), Field::Number { instructions: "How many tests failed, from the summary line.".into(), null_threshold: 0.5 }),
-        ("url".to_owned(), Field::Text { instructions: "The URL the build was deployed to.".into(), null_threshold: 0.5 }),
+        (
+            "location".to_owned(),
+            Field::Text {
+                instructions: "The file:line:column of the panic.".into(),
+                null_threshold: 0.5,
+            },
+        ),
+        (
+            "failed".to_owned(),
+            Field::Number {
+                instructions: "How many tests failed, from the summary line.".into(),
+                null_threshold: 0.5,
+            },
+        ),
+        (
+            "url".to_owned(),
+            Field::Text {
+                instructions: "The URL the build was deployed to.".into(),
+                null_threshold: 0.5,
+            },
+        ),
     ]
     .into();
-    let answers = d12_client("liquid/d1.2").extract(state, &fields).await.expect("extraction answers");
+    let answers = d12_client("liquid/d1.2")
+        .extract(state, &fields)
+        .await
+        .expect("extraction answers");
     eprintln!("{answers:#?}");
-    assert!(matches!(&answers.answers["location"], Extracted::Text { value: Some(p), .. } if p.text == "src/b.rs:12:9"));
-    assert!(matches!(answers.answers["failed"], Extracted::Number { value: Some(v), .. } if v == 1.0));
-    assert!(matches!(answers.answers["url"], Extracted::Text { value: None, dropped: false, .. }));
+    assert!(
+        matches!(&answers.answers["location"], Extracted::Text { value: Some(p), .. } if p.text == "src/b.rs:12:9")
+    );
+    assert!(
+        matches!(answers.answers["failed"], Extracted::Number { value: Some(v), .. } if v == 1.0)
+    );
+    assert!(matches!(
+        answers.answers["url"],
+        Extracted::Text {
+            value: None,
+            dropped: false,
+            ..
+        }
+    ));
     assert!(answers.usage.input_tokens.unwrap_or(0) > 0);
 }

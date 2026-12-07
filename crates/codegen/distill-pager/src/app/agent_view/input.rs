@@ -2312,7 +2312,10 @@ mod mid_turn_esc_hint_tests {
             let mut agent = make_agent();
             agent.side_parent = Some(crate::app::agent::AgentId(0));
             agent.side_parent_status = parent_status;
-            assert!(matches!(press_ctrl_c(&mut agent), InputOutcome::Action(Action::CancelTurn)));
+            assert!(matches!(
+                press_ctrl_c(&mut agent),
+                InputOutcome::Action(Action::CancelTurn)
+            ));
         }
     }
     #[test]
@@ -2321,7 +2324,10 @@ mod mid_turn_esc_hint_tests {
         assert!(matches!(press_ctrl_c(&mut main), InputOutcome::Unchanged));
         let mut busy_side = running_agent(false);
         busy_side.side_parent = Some(crate::app::agent::AgentId(0));
-        assert!(matches!(press_ctrl_c(&mut busy_side), InputOutcome::Action(Action::CancelTurn)));
+        assert!(matches!(
+            press_ctrl_c(&mut busy_side),
+            InputOutcome::Action(Action::CancelTurn)
+        ));
     }
     /// Ctrl+C on an empty prompt is still the cancel gesture.
     #[test]

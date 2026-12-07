@@ -717,7 +717,12 @@ impl BuiltinAgentName {
     }
     /// Built-in agents available as subagents via the Task tool.
     pub fn subagent_variants() -> &'static [Self] {
-        &[Self::GeneralPurpose, Self::Explore, Self::Plan, Self::CodeReviewer]
+        &[
+            Self::GeneralPurpose,
+            Self::Explore,
+            Self::Plan,
+            Self::CodeReviewer,
+        ]
     }
 }
 /// Portable agent identity, parsed from .grok/agents/*.md. Usable as a top-level agent or a subagent.
@@ -1673,7 +1678,8 @@ mod tests {
     #[test]
     fn jev_decide_is_available_in_main_and_supported_subagent_toolsets() {
         let jev_id = ToolConfig::from(&distill::JevDecideTool).id;
-        let contains_jev = |config: &ToolServerConfig| config.tools.iter().any(|tool| tool.id == jev_id);
+        let contains_jev =
+            |config: &ToolServerConfig| config.tools.iter().any(|tool| tool.id == jev_id);
         for (name, config) in [
             ("main", workspace_distill_toolset()),
             ("general-purpose", general_purpose_toolset()),
@@ -1681,11 +1687,17 @@ mod tests {
             ("plan", plan_toolset()),
             ("distill-concise", distill_concise_toolset()),
             ("distill-plan", distill_plan_toolset()),
-            ("distill-plan-no-subagents", distill_plan_no_subagents_toolset()),
+            (
+                "distill-plan-no-subagents",
+                distill_plan_no_subagents_toolset(),
+            ),
             ("distill-ask-user", distill_ask_user_toolset()),
             ("hashline", distill_hashline_toolset(Vec::new())),
         ] {
-            assert!(contains_jev(&config), "{name} toolset must include jev_decide");
+            assert!(
+                contains_jev(&config),
+                "{name} toolset must include jev_decide"
+            );
         }
         for (name, definition) in [
             ("general-purpose", AgentDefinition::general_purpose()),
@@ -1693,7 +1705,10 @@ mod tests {
             ("plan", AgentDefinition::plan()),
             ("code-reviewer", AgentDefinition::code_reviewer()),
         ] {
-            assert!(contains_jev(&definition.tool_config), "{name} agent must include jev_decide");
+            assert!(
+                contains_jev(&definition.tool_config),
+                "{name} agent must include jev_decide"
+            );
         }
     }
 
@@ -2639,7 +2654,10 @@ description: Test default tool config
             .iter()
             .map(|tool| tool.id.as_str())
             .collect();
-        assert!(!ids.iter().any(|id| id.contains("bash") || id.contains("edit")));
+        assert!(
+            !ids.iter()
+                .any(|id| id.contains("bash") || id.contains("edit"))
+        );
         let prompt = definition.prompt_body.unwrap();
         assert!(prompt.contains("concrete defects"));
         // A reviewer holding a repository rule over the user's explicit request

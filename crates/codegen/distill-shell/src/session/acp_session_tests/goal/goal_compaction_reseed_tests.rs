@@ -249,7 +249,15 @@ async fn observed_progress_resolves_the_escalation() {
             for _ in 0..3 {
                 actor.run_goal_round_end().await;
             }
-            assert_eq!(actor.goal_tracker.lock().snapshot().unwrap().escalation_runs, 1);
+            assert_eq!(
+                actor
+                    .goal_tracker
+                    .lock()
+                    .snapshot()
+                    .unwrap()
+                    .escalation_runs,
+                1
+            );
             actor.run_goal_round_end().await;
             {
                 let tracker = actor.goal_tracker.lock();

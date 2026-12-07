@@ -77,6 +77,7 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
             | Command::Update { .. }
             | Command::Version { .. }
             | Command::Completions { .. }
+            | Command::X100 { .. }
             | Command::Worktree(_)
             | Command::DiskUsage(_)
             | Command::Workspace(_),
@@ -118,6 +119,7 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
             | Command::Update { .. }
             | Command::Version { .. }
             | Command::Completions { .. }
+            | Command::X100 { .. }
             | Command::DiskUsage(_)
             | Command::Workspace(_),
         ) => false,
@@ -1984,8 +1986,36 @@ fn dispatch_doctor_if_requested(args: &PagerArgs) -> bool {
     }
     true
 }
+/// `distill x100 ...` (or `distill 100x ...`): the 100x command, run before
+/// anything else starts so it stays as quick as a standalone tool.
+fn run_x100(args: &[String]) -> i32 {
+    let exe = std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "distill".to_owned());
+    distill_x100::cli::set_self_command(vec![exe, "x100".to_owned()]);
+    distill_x100::cli::main(args)
+}
+
+/// Extracts the 100x skills and agents for discovery and writes the `100x`
+/// shim the agent's shell finds on PATH. Both only write when the embedded
+/// content or the executable changed. A failure leaves 100x without its
+/// skills, which `distill x100 doctor` reports.
+fn install_x100_resources() {
+    let global = distill_x100::paths::global_dir();
+    let _ = distill_x100::embedded::extract(&global);
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = distill_x100::harness::install_shim(&global, &exe);
+    }
+}
+
 fn main() {
     distill_version::set_full_version(env!("VERSION_WITH_COMMIT"));
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some(sub) = argv.get(1)
+        && matches!(sub.as_str(), "x100" | "100x")
+    {
+        std::process::exit(run_x100(argv.get(2..).unwrap_or_default()));
+    }
     distill_telemetry::startup::mark_process_start();
     if let Some(code) = distill_pager::app::mermaid_worker::maybe_run_render_subprocess() {
         std::process::exit(code);
@@ -2000,6 +2030,7 @@ fn main() {
     if dispatch_version_if_requested(&args) || dispatch_doctor_if_requested(&args) {
         return;
     }
+    install_x100_resources();
     distill_pager_minimal::install();
     #[cfg(all(feature = "jemalloc", unix))]
     distill_pager::memory_release::install_release_hook(purge_jemalloc_retained_pages);
@@ -2482,6 +2513,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 distill_pager::completions_cmd::run(shell);
                 return Ok(());
             }
+            Command::X100 { args } => std::process::exit(run_x100(&args)),
             Command::Dashboard => {
                 args.command = Some(Command::Dashboard);
                 flag_dashboard_at_startup_if_requested(&mut args)?;

@@ -93,10 +93,8 @@ pub(crate) fn auxiliary_attempt(
             .unwrap_or_else(|| "<unknown>".to_owned()),
         endpoint: client.attribution_endpoint(),
         requested_effort: request.reasoning_effort.map(|effort| effort.to_string()),
-        applied_effort: client.attribution_applied_effort(
-            request.reasoning_effort,
-            request.max_output_tokens,
-        ),
+        applied_effort: client
+            .attribution_applied_effort(request.reasoning_effort, request.max_output_tokens),
     }
 }
 
@@ -340,13 +338,19 @@ fn display_fragments(source: &str, accept: fn(&str) -> Option<String>) -> Vec<St
             fragments.push(text);
         }
     };
-    for line in source.lines().map(str::trim).filter(|line| !line.is_empty()) {
+    for line in source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
         push(line);
         let mut start = 0;
         let chars: Vec<(usize, char)> = line.char_indices().collect();
         for (index, (at, c)) in chars.iter().enumerate() {
             let ends_sentence = matches!(c, '.' | '?' | '!')
-                && chars.get(index + 1).is_some_and(|(_, next)| next.is_whitespace());
+                && chars
+                    .get(index + 1)
+                    .is_some_and(|(_, next)| next.is_whitespace());
             if ends_sentence {
                 push(&line[start..at + c.len_utf8()]);
                 start = at + c.len_utf8();
@@ -428,7 +432,8 @@ pub(crate) async fn run_display_task(
     }
     let fragments = display_fragments(source, accept);
     if fragments.len() >= 2
-        && let Some(picked) = jev_pick_display_fragment(payload, &fragments, choice_instruction).await
+        && let Some(picked) =
+            jev_pick_display_fragment(payload, &fragments, choice_instruction).await
     {
         return picked;
     }
@@ -520,7 +525,9 @@ impl SessionActor {
         conversation: Vec<ConversationItem>,
     ) -> Vec<ConversationItem> {
         let items = distill_chat_state::image_budget::apply_image_budget(conversation).items;
-        self.chat_state_handle.apply_turn_request_pruning(items).await
+        self.chat_state_handle
+            .apply_turn_request_pruning(items)
+            .await
     }
 
     /// Request skeleton for an auxiliary call that replays the parent conversation on the main call's route.

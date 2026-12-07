@@ -45,7 +45,8 @@ pub(crate) struct WorkShapeAsk {
     /// counted from here.
     pub(crate) started: std::time::Instant,
     /// The answer on its way; `None` once a flush took it.
-    pub(crate) answer: Option<tokio::task::JoinHandle<Option<distill_workspace::jev::JevAnswerSet>>>,
+    pub(crate) answer:
+        Option<tokio::task::JoinHandle<Option<distill_workspace::jev::JevAnswerSet>>>,
 }
 
 /// The turn's model/effort split. Cheap by construction: one row per pair the
@@ -462,16 +463,25 @@ impl JevTurnLedger {
     /// choose: a new turn, another session model, no round chosen yet (or a
     /// compaction since), or a prompt still small enough that a cache miss is
     /// cheap.
-    pub(crate) fn kept_turn_route(&self, turn: u64, session_model: &str, reuse_small_prompt: bool, mode: distill_tool_types::ExecutionMode) -> Option<TurnRoute> {
+    pub(crate) fn kept_turn_route(
+        &self,
+        turn: u64,
+        session_model: &str,
+        reuse_small_prompt: bool,
+        mode: distill_tool_types::ExecutionMode,
+    ) -> Option<TurnRoute> {
         let anchor = self.turn_route.as_ref()?;
-        if anchor.turn != turn || anchor.session_model != session_model || anchor.mode != mode
+        if anchor.turn != turn
+            || anchor.session_model != session_model
+            || anchor.mode != mode
             || (reuse_small_prompt && anchor.failed_tool_count != self.facts.failed_tool_count())
         {
             return None;
         }
-        if !reuse_small_prompt && self
-            .last_main_prompt_tokens
-            .is_none_or(|tokens| tokens < EFFORT_SWITCH_FREE_PROMPT_TOKENS)
+        if !reuse_small_prompt
+            && self
+                .last_main_prompt_tokens
+                .is_none_or(|tokens| tokens < EFFORT_SWITCH_FREE_PROMPT_TOKENS)
         {
             return None;
         }
@@ -686,9 +696,8 @@ impl JevTurnLedger {
         self.pending_effort_label = None;
         self.effort_floor = None;
         self.review_escalated = false;
-        self.previous_turn = Some(crate::session::acp_session::jev_auto_mode::PreviousTurn::of(
-            &self.facts,
-        ));
+        self.previous_turn =
+            Some(crate::session::acp_session::jev_auto_mode::PreviousTurn::of(&self.facts));
         self.facts = Default::default();
         self.turn_intent = None;
         self.last_execution = None;
@@ -1099,7 +1108,10 @@ mod tests {
             "a miss on a small prompt is cheap, so the round may still choose"
         );
         ledger.add_usage(80_000, 10);
-        assert_eq!(ledger.kept_turn_route(3, "sol", false, mode), Some(high.clone()));
+        assert_eq!(
+            ledger.kept_turn_route(3, "sol", false, mode),
+            Some(high.clone())
+        );
         assert_eq!(
             ledger.kept_turn_route(4, "sol", false, mode),
             None,
@@ -1111,8 +1123,11 @@ mod tests {
             "after a model switch the old route's cache is not this model's"
         );
         ledger.note_compaction();
-        assert_eq!(ledger.last_main_prompt_tokens(), None,
-            "the old prefix is not a switching cost after history changes");
+        assert_eq!(
+            ledger.last_main_prompt_tokens(),
+            None,
+            "the old prefix is not a switching cost after history changes"
+        );
         assert_eq!(
             ledger.kept_turn_route(3, "sol", false, mode),
             None,
@@ -1204,9 +1219,15 @@ mod tests {
         ledger.tier_route_touched = true;
         ledger.tier_route_slug = Some("worker".to_owned());
         ledger.invalidate_cached_prompt();
-        assert!(ledger.tier_route_touched, "a tool-list change does not rewrite foreign reasoning");
+        assert!(
+            ledger.tier_route_touched,
+            "a tool-list change does not rewrite foreign reasoning"
+        );
         let _ = ledger.take_rows();
-        assert!(ledger.tier_route_touched, "next turn's history still holds it");
+        assert!(
+            ledger.tier_route_touched,
+            "next turn's history still holds it"
+        );
         assert_eq!(ledger.tier_route_slug, None, "the kept route is per turn");
         ledger.note_compaction();
         assert!(!ledger.tier_route_touched);

@@ -222,8 +222,7 @@ pub(crate) mod test_home {
     impl TestHomeGuard {
         pub(crate) fn new(home: &std::path::Path) -> Self {
             let serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
-            *HOME.lock().unwrap_or_else(|poison| poison.into_inner()) =
-                Some(home.to_path_buf());
+            *HOME.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(home.to_path_buf());
             Self { _serial: serial }
         }
     }

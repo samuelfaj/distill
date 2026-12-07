@@ -404,8 +404,14 @@ fn an_explicit_request_lifts_one_nesting_level_except_for_leaves_and_no_nesting_
         explicit_nesting_ceiling(1, true, true, Some(&normal)),
         Some(2)
     );
-    assert_eq!(explicit_nesting_ceiling(1, true, false, Some(&normal)), None);
-    assert_eq!(explicit_nesting_ceiling(1, false, true, Some(&normal)), None);
+    assert_eq!(
+        explicit_nesting_ceiling(1, true, false, Some(&normal)),
+        None
+    );
+    assert_eq!(
+        explicit_nesting_ceiling(1, false, true, Some(&normal)),
+        None
+    );
     assert_eq!(explicit_nesting_ceiling(2, true, true, None), Some(3));
     // A mode pinned to one level still honors the ask: the user asked for it.
     for one in [
@@ -586,6 +592,53 @@ pub(super) fn task_model_override_error(
     let requested = requested?;
     crate::agent::remote_config::task_model_error_for_catalog(requested, available, is_session_auth)
 }
+/// A subagent that worked inside a 100x project is written to its
+/// `.100x/helpers.jsonl` with the model that really ran, so `100x
+/// review-verify` and the solo check read the harness's record. In 100x
+/// mode, in a 100x project, or once a bake-off made the receipts folder, it
+/// also gets a sealed receipt that `100x eval bakeoff mark` reads.
+fn record_x100_helper(
+    request: &distill::task::types::SubagentRequest,
+    cwd: &str,
+    model: &str,
+    status: &str,
+    duration_ms: u64,
+    tokens: Option<u64>,
+) {
+    let global = distill_x100::paths::global_dir();
+    let root = distill_x100::paths::find_project_root(std::path::Path::new(cwd), &global);
+    let x100_mode = request
+        .runtime_overrides
+        .execution_policy
+        .as_ref()
+        .is_some_and(|policy| policy.mode.load() == distill_tool_types::ExecutionMode::X100);
+    if root.is_none() && !x100_mode && !global.join("receipts").is_dir() {
+        return;
+    }
+    let entry = distill_x100::harness::HelperRecord {
+        agent_id: &request.id,
+        subagent_type: &request.subagent_type,
+        model,
+        requested: request.runtime_overrides.model.as_deref(),
+        builder: request
+            .runtime_overrides
+            .inherited_model
+            .as_deref()
+            .unwrap_or_default(),
+        task: &request.prompt,
+        status,
+        seconds: duration_ms / 1000,
+    };
+    if let Some(root) = root
+        && let Err(error) = distill_x100::harness::record_helper(&root, &entry)
+    {
+        tracing::warn!(%error, "could not record the subagent in .100x/helpers.jsonl");
+    }
+    if let Err(error) = distill_x100::harness::write_receipt(&global, &entry, tokens) {
+        tracing::warn!(error = %error.message, "could not write the 100x receipt for the subagent");
+    }
+}
+
 #[tracing::instrument(
     name = "subagent.handle_request",
     skip_all,
@@ -1155,16 +1208,26 @@ pub(crate) async fn run_shell_child(
         .parent_execution_policy
         .as_ref()
         .is_some_and(|policy| policy.is_enabled());
-    let inherited_mode_active = request.runtime_overrides.execution_policy.as_ref().is_some_and(|policy| policy.is_enabled());
-    let execution_mode = ctx.parent_execution_policy.as_ref()
+    let inherited_mode_active = request
+        .runtime_overrides
+        .execution_policy
+        .as_ref()
+        .is_some_and(|policy| policy.is_enabled());
+    let execution_mode = ctx
+        .parent_execution_policy
+        .as_ref()
         .map(|policy| Arc::new(policy.mode.inherited()));
-    let mut execution_policy = request.runtime_overrides.execution_policy.clone().filter(|_| {
-        ctx.parent_execution_policy.is_some()
-            && !request.owner.is_workflow()
-            && request.runtime_overrides.harness_agent_type.is_none()
-            && request.runtime_overrides.model_override_provenance
-                == distill::task::types::ModelOverrideProvenance::Tool
-    });
+    let mut execution_policy = request
+        .runtime_overrides
+        .execution_policy
+        .clone()
+        .filter(|_| {
+            ctx.parent_execution_policy.is_some()
+                && !request.owner.is_workflow()
+                && request.runtime_overrides.harness_agent_type.is_none()
+                && request.runtime_overrides.model_override_provenance
+                    == distill::task::types::ModelOverrideProvenance::Tool
+        });
     let output_budgeted = request.runtime_overrides.output_token_budget.is_some();
     let isolated_leaf = worktree_path.is_some();
     let physical_leaf = isolated_leaf
@@ -3066,6 +3129,20 @@ pub(crate) async fn run_shell_child(
     };
     spawn_timer.write_event_phases(&mut completed);
     distill_telemetry::session_ctx::log_event(completed);
+    record_x100_helper(
+        &request,
+        child_handle.info.cwd.as_str(),
+        effective_model_id.0.as_ref(),
+        if result.success {
+            "finished"
+        } else if result.cancelled {
+            "cancelled"
+        } else {
+            "failed"
+        },
+        result.duration_ms,
+        (telemetry_tokens > 0).then_some(telemetry_tokens),
+    );
     match (
         &ctx.parent_terminal_backend,
         &ctx.parent_notification_handle,

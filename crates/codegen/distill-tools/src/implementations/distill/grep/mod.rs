@@ -1785,10 +1785,13 @@ mod tests {
             (resources, input)
         };
         let run = |resources: Resources, input| async {
-            let out =
-                distill_tool_runtime::Tool::run(&GrepTool, test_ctx(resources.into_shared()), input)
-                    .await
-                    .unwrap();
+            let out = distill_tool_runtime::Tool::run(
+                &GrepTool,
+                test_ctx(resources.into_shared()),
+                input,
+            )
+            .await
+            .unwrap();
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
 
@@ -2576,7 +2579,8 @@ mod tests {
 
         let tool = GrepTool;
         let mut stream =
-            distill_tool_runtime::Tool::execute(&tool, test_ctx(resources.into_shared()), input).await;
+            distill_tool_runtime::Tool::execute(&tool, test_ctx(resources.into_shared()), input)
+                .await;
 
         let mut deltas = String::new();
         let mut terminal: Option<Result<GrepSearchOutput, distill_tool_runtime::ToolError>> = None;

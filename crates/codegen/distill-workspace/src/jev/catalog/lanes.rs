@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use super::super::error::JevError;
-use super::super::types::{Json, JevAnswerSet, Question, QuestionId};
+use super::super::types::{JevAnswerSet, Json, Question, QuestionId};
 
 /// Question ids of the battery.
 pub const LANE_QUESTION: &str = "lane";
@@ -190,7 +190,13 @@ mod tests {
     use super::*;
     use crate::jev::types::{Answer, Usage};
 
-    fn answers(lane: &str, form: Option<&str>, effort: Option<&str>, confidence: Option<f64>, cheap_p: Option<f64>) -> JevAnswerSet {
+    fn answers(
+        lane: &str,
+        form: Option<&str>,
+        effort: Option<&str>,
+        confidence: Option<f64>,
+        cheap_p: Option<f64>,
+    ) -> JevAnswerSet {
         let mut map = BTreeMap::new();
         map.insert(
             LANE_QUESTION.to_owned(),
@@ -198,12 +204,9 @@ mod tests {
                 choice: lane.to_owned(),
                 probabilities: cheap_p
                     .map(|p| {
-                        [
-                            (LANE_CHEAP.to_owned(), p),
-                            (LANE_MAIN.to_owned(), 1.0 - p),
-                        ]
-                        .into_iter()
-                        .collect()
+                        [(LANE_CHEAP.to_owned(), p), (LANE_MAIN.to_owned(), 1.0 - p)]
+                            .into_iter()
+                            .collect()
                     })
                     .unwrap_or_default(),
                 confidence,
@@ -249,18 +252,36 @@ mod tests {
 
     #[test]
     fn a_confident_cheap_verdict_is_the_only_thing_that_runs_cheap() {
-        let confident = answers(LANE_CHEAP, Some(FORM_DIRECT), Some("none"), Some(0.9), Some(0.9));
+        let confident = answers(
+            LANE_CHEAP,
+            Some(FORM_DIRECT),
+            Some("none"),
+            Some(0.9),
+            Some(0.9),
+        );
         let choice = compose_lane(&confident, true, CHEAP_CONFIDENCE_FLOOR).expect("cheap");
         assert!(choice.cheap && choice.direct);
         assert_eq!(choice.effort.as_deref(), Some("none"));
         assert_eq!(choice.label(), "cheap/direct/none");
 
         // `main` is not a cheap lane, whatever else the battery said.
-        let main = answers(LANE_MAIN, Some(FORM_DIRECT), Some("none"), Some(0.99), Some(0.01));
+        let main = answers(
+            LANE_MAIN,
+            Some(FORM_DIRECT),
+            Some("none"),
+            Some(0.99),
+            Some(0.01),
+        );
         assert!(compose_lane(&main, true, CHEAP_CONFIDENCE_FLOOR).is_none());
 
         // A hesitant cheap verdict falls back to the main model.
-        let hesitant = answers(LANE_CHEAP, Some(FORM_DIRECT), Some("none"), Some(0.5), Some(0.55));
+        let hesitant = answers(
+            LANE_CHEAP,
+            Some(FORM_DIRECT),
+            Some("none"),
+            Some(0.5),
+            Some(0.55),
+        );
         assert!(compose_lane(&hesitant, true, CHEAP_CONFIDENCE_FLOOR).is_none());
 
         // No cheap worker configured ⇒ no cheap lane, whatever the answer says.
@@ -273,13 +294,25 @@ mod tests {
 
     #[test]
     fn the_form_and_the_effort_follow_the_answer_and_stay_in_range() {
-        let subagent = answers(LANE_CHEAP, Some(FORM_SUBAGENT), Some("high"), Some(0.8), Some(0.8));
+        let subagent = answers(
+            LANE_CHEAP,
+            Some(FORM_SUBAGENT),
+            Some("high"),
+            Some(0.8),
+            Some(0.8),
+        );
         let choice = compose_lane(&subagent, true, CHEAP_CONFIDENCE_FLOOR).expect("cheap");
         assert!(!choice.direct);
         assert_eq!(choice.label(), "cheap/subagent/high");
 
         // An effort the question never offered is dropped, not invented.
-        let odd = answers(LANE_CHEAP, Some(FORM_DIRECT), Some("turbo"), Some(0.8), Some(0.8));
+        let odd = answers(
+            LANE_CHEAP,
+            Some(FORM_DIRECT),
+            Some("turbo"),
+            Some(0.8),
+            Some(0.8),
+        );
         let choice = compose_lane(&odd, true, CHEAP_CONFIDENCE_FLOOR).expect("cheap");
         assert_eq!(choice.effort, None);
         assert_eq!(choice.label(), "cheap/direct");

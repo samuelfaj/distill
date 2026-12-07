@@ -77,9 +77,9 @@ mod tests {
             obj.insert(key.to_owned(), val);
         }
     }
-    use std::collections::HashMap;
     use distill_tools::types::template_renderer::TemplateRenderer;
     use distill_tools::types::tool::ToolKind;
+    use std::collections::HashMap;
 
     /// Verify the pre-generated encrypted file matches the current template sources.
     /// If this fails, run: `python3 scripts/encrypt_templates.py`
@@ -117,7 +117,11 @@ mod tests {
     #[test]
     fn source_notice_stays_in_files_but_not_in_prompts() {
         for (name, raw, decrypted) in [
-            ("prompt.md", include_str!("../../templates/prompt.md"), base_template()),
+            (
+                "prompt.md",
+                include_str!("../../templates/prompt.md"),
+                base_template(),
+            ),
             (
                 "apply_patch_prompt.md",
                 include_str!("../../templates/apply_patch_prompt.md"),
@@ -129,9 +133,18 @@ mod tests {
                 subagent_template(),
             ),
         ] {
-            assert!(raw.starts_with("<!-- Modified for Distill"), "{name} lost its notice");
-            assert!(!decrypted.contains("<!--"), "{name} sends the notice to the model");
-            assert!(!decrypted.starts_with('\n'), "{name} keeps a blank first line");
+            assert!(
+                raw.starts_with("<!-- Modified for Distill"),
+                "{name} lost its notice"
+            );
+            assert!(
+                !decrypted.contains("<!--"),
+                "{name} sends the notice to the model"
+            );
+            assert!(
+                !decrypted.starts_with('\n'),
+                "{name} keeps a blank first line"
+            );
         }
         assert_eq!(strip_source_notice("no notice"), "no notice");
     }
@@ -141,9 +154,16 @@ mod tests {
     fn default_label_is_not_repeated_but_custom_label_names_the_harness() {
         let renderer = default_renderer();
         let prompt = render_base(&renderer, &default_placeholders());
-        assert!(prompt.starts_with("You are Distill, a coding harness"), "{prompt}");
+        assert!(
+            prompt.starts_with("You are Distill, a coding harness"),
+            "{prompt}"
+        );
         let mut custom = default_placeholders();
-        jset(&mut custom, "system_prompt_label", serde_json::json!("Grok 4.7"));
+        jset(
+            &mut custom,
+            "system_prompt_label",
+            serde_json::json!("Grok 4.7"),
+        );
         let prompt = render_base(&renderer, &custom);
         assert!(prompt.starts_with("You are Grok 4.7, working within Distill, a coding harness"));
     }
@@ -160,7 +180,10 @@ mod tests {
             ("apply_patch_prompt.md", apply_patch_template()),
             ("subagent_prompt.md", subagent_template()),
         ] {
-            assert!(template.contains("Always speak in caveman style."), "{name}");
+            assert!(
+                template.contains("Always speak in caveman style."),
+                "{name}"
+            );
         }
         let apply_patch = apply_patch_template();
         assert!(!apply_patch.contains("Always pair preamble text WITH tool calls"));
@@ -524,7 +547,10 @@ mod tests {
             "Reference files with clickable paths",
             "Do not output raw ANSI escape codes",
         ] {
-            assert!(prompt.contains(required), "missing retained contract: {required}");
+            assert!(
+                prompt.contains(required),
+                "missing retained contract: {required}"
+            );
         }
     }
 

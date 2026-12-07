@@ -204,10 +204,7 @@ fn chatgpt_weekly_warning(
         return None;
     }
     Some((
-        format!(
-            "ChatGPT weekly limit left: {}%",
-            100 - used.floor() as i64
-        ),
+        format!("ChatGPT weekly limit left: {}%", 100 - used.floor() as i64),
         used > 95.0,
     ))
 }
@@ -446,7 +443,14 @@ mod tests {
         w.reset_after_seconds = 0;
         assert!(warning(&usage).is_none());
         usage.fetched_at = now - chrono::Duration::seconds(60);
-        usage.rate_limit.as_mut().unwrap().primary_window.as_mut().unwrap().reset_after_seconds = 60;
+        usage
+            .rate_limit
+            .as_mut()
+            .unwrap()
+            .primary_window
+            .as_mut()
+            .unwrap()
+            .reset_after_seconds = 60;
         assert!(warning(&usage).is_none());
         usage = snapshot();
         let mut models = models();

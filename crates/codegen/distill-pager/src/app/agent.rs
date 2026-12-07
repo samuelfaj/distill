@@ -1136,7 +1136,10 @@ mod tests {
         assert_eq!(retry_secs_remaining(1_000, 999), 1);
         assert_eq!(retry_secs_remaining(1_000, 1_000), 0);
         assert_eq!(retry_secs_remaining(1_000, 5_000), 0);
-        assert_eq!(retry_countdown_label(42), ("Retrying in 42 seconds ".into(), true));
+        assert_eq!(
+            retry_countdown_label(42),
+            ("Retrying in 42 seconds ".into(), true)
+        );
         assert_eq!(retry_countdown_label(0), ("Retrying…".into(), false));
 
         let mut goal = GoalDisplayState::test_stub();

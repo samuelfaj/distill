@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use tokio::sync::mpsc;
 use distill_message_delivery_core::{AgentId, AttemptId};
+use tokio::sync::mpsc;
 
 use crate::implementations::distill::task::active_message::{
     ActiveAgentMessageQuotaKind, ActiveMessageIngress,

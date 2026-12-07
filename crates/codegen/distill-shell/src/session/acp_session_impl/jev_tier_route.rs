@@ -283,7 +283,10 @@ impl SessionActor {
                     ));
                 }
                 Err(error) => {
-                    skip(&format!("{} candidate `{slug}` dropped: {error}", tier.id()));
+                    skip(&format!(
+                        "{} candidate `{slug}` dropped: {error}",
+                        tier.id()
+                    ));
                 }
             }
         }
@@ -621,13 +624,19 @@ mod tests {
             entry(Tier::Worker, "sol"),
             entry(Tier::Utility, "luna"),
         ]);
-        assert_eq!(kept, vec![entry(Tier::Utility, "luna"), entry(Tier::Main, "sol")]);
+        assert_eq!(
+            kept,
+            vec![entry(Tier::Utility, "luna"), entry(Tier::Main, "sol")]
+        );
         let kept = dedupe_tiers(vec![
             entry(Tier::Main, "sol"),
             entry(Tier::Worker, "luna"),
             entry(Tier::Utility, "luna"),
         ]);
-        assert_eq!(kept, vec![entry(Tier::Worker, "luna"), entry(Tier::Main, "sol")]);
+        assert_eq!(
+            kept,
+            vec![entry(Tier::Worker, "luna"), entry(Tier::Main, "sol")]
+        );
     }
 
     /// An even split goes to the cheaper model: a wrong-by-a-little cheap pick is
@@ -641,7 +650,10 @@ mod tests {
         ]);
         let split = answer("main", &[("utility", 0.1), ("worker", 0.4), ("main", 0.5)]);
         assert_eq!(compose_tier(&split, &entries), Some(Tier::Worker));
-        let sure = answer("main", &[("utility", 0.05), ("worker", 0.05), ("main", 0.9)]);
+        let sure = answer(
+            "main",
+            &[("utility", 0.05), ("worker", 0.05), ("main", 0.9)],
+        );
         assert_eq!(compose_tier(&sure, &entries), Some(Tier::Main));
         let cheap = answer("utility", &[("utility", 0.7), ("main", 0.3)]);
         assert_eq!(compose_tier(&cheap, &entries), Some(Tier::Utility));
@@ -815,7 +827,9 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let actor = super::super::support::plain_actor().await;
-                actor.execution_mode.store(distill_tool_types::ExecutionMode::Ultrasave);
+                actor
+                    .execution_mode
+                    .store(distill_tool_types::ExecutionMode::Ultrasave);
                 actor
                     .jev_effort_auto
                     .store(true, std::sync::atomic::Ordering::Relaxed);

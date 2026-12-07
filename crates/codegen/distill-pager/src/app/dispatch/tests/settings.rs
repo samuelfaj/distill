@@ -420,8 +420,14 @@ fn explicit_pick_while_auto_routed_leaves_auto_for_the_session_only() {
     let route = || Some((opus.clone(), haiku.clone()));
     {
         let models = &mut app.agents.get_mut(&id).unwrap().session.models;
-        for (model, name) in [(&opus, "Opus 5.5"), (&sonnet, "Sonnet 5.5"), (&haiku, "Haiku 5.5")] {
-            models.available.insert(model.clone(), acp::ModelInfo::new(model.clone(), name));
+        for (model, name) in [
+            (&opus, "Opus 5.5"),
+            (&sonnet, "Sonnet 5.5"),
+            (&haiku, "Haiku 5.5"),
+        ] {
+            models
+                .available
+                .insert(model.clone(), acp::ModelInfo::new(model.clone(), name));
         }
         models.set_current(opus.clone(), None);
         models.auto_route = route();
@@ -429,27 +435,54 @@ fn explicit_pick_while_auto_routed_leaves_auto_for_the_session_only() {
     app.models.auto_route = route();
 
     let effects = dispatch(Action::SendPrompt("/model Sonnet 5.5".into()), &mut app);
-    assert!(!effects.iter().any(|e| matches!(e, Effect::ToggleAutoRouting | Effect::Accounts(_))), "{effects:?}");
-    assert!(effects.iter().any(|e| matches!(e, Effect::SwitchModel { model_id, .. } if model_id == &sonnet)));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ToggleAutoRouting | Effect::Accounts(_))),
+        "{effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::SwitchModel { model_id, .. } if model_id == &sonnet))
+    );
     assert_eq!(expect_agent(&app, id).session.models.auto_route, None);
     assert_eq!(app.models.auto_route, None);
 
     app.agents.get_mut(&id).unwrap().session.models.auto_route = route();
-    let effects = dispatch(Action::SendPrompt("/worker-model Sonnet 5.5".into()), &mut app);
-    assert!(!effects.iter().any(|e| matches!(e, Effect::ToggleAutoRouting | Effect::Accounts(_))), "{effects:?}");
+    let effects = dispatch(
+        Action::SendPrompt("/worker-model Sonnet 5.5".into()),
+        &mut app,
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ToggleAutoRouting | Effect::Accounts(_))),
+        "{effects:?}"
+    );
     assert_eq!(expect_agent(&app, id).session.models.auto_route, None);
     assert!(effects.iter().any(|e| matches!(e, Effect::SetSessionWorker { model_id, .. } if model_id == "claude/claude-sonnet-5-5")));
     assert!(
-        effects.iter().any(|e| matches!(e, Effect::SwitchModel { model_id, .. } if model_id == &opus)),
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::SwitchModel { model_id, .. } if model_id == &opus)),
         "the routed Main must be pinned: {effects:?}"
     );
 
     // Choosing Auto itself is not an opt-out.
     let effects = dispatch(
-        Action::SwitchModel { model_id: acp::ModelId::new("auto"), effort: None },
+        Action::SwitchModel {
+            model_id: acp::ModelId::new("auto"),
+            effort: None,
+        },
         &mut app,
     );
-    assert!(!effects.iter().any(|e| matches!(e, Effect::ToggleAutoRouting | Effect::Accounts(_))), "{effects:?}");
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ToggleAutoRouting | Effect::Accounts(_))),
+        "{effects:?}"
+    );
 }
 
 /// The worker model is a separate, optional preference: choosing it saves
@@ -543,8 +576,12 @@ fn slash_worker_model_with_an_effort_saves_both() {
     let worker = acp::ModelId::new("worker-test-luna");
     {
         let models = &mut app.agents.get_mut(&agent_id).unwrap().session.models;
-        models.available.insert(main.clone(), effort_capable(&main, "GPT-6-Sol"));
-        models.available.insert(worker.clone(), effort_capable(&worker, "Worker Test Luna"));
+        models
+            .available
+            .insert(main.clone(), effort_capable(&main, "GPT-6-Sol"));
+        models
+            .available
+            .insert(worker.clone(), effort_capable(&worker, "Worker Test Luna"));
         models.set_current(main.clone(), None);
     }
 
@@ -576,7 +613,11 @@ fn slash_worker_model_with_an_effort_saves_both() {
         agent.session.models.worker_effort,
         Some(distill_shell::sampling::types::ReasoningEffort::Medium)
     );
-    assert_eq!(agent.session.models.current, Some(main), "the main model is untouched");
+    assert_eq!(
+        agent.session.models.current,
+        Some(main),
+        "the main model is untouched"
+    );
 }
 
 /// Each TUI instance keeps its own worker: `/worker-model` is judged against
@@ -589,7 +630,9 @@ fn worker_model_change_is_judged_against_the_instance_worker() {
     let medium = Some(distill_shell::sampling::types::ReasoningEffort::Medium);
     {
         let models = &mut app.agents.get_mut(&AgentId(0)).unwrap().session.models;
-        models.available.insert(worker.clone(), effort_capable(&worker, "Instance Worker X"));
+        models
+            .available
+            .insert(worker.clone(), effort_capable(&worker, "Instance Worker X"));
         models.worker_model = Some(worker.clone());
     }
     app.models.worker_model = Some(worker.clone());
@@ -608,7 +651,10 @@ fn worker_model_change_is_judged_against_the_instance_worker() {
 
     crate::acp::ModelState::set_instance_worker(Some(worker.clone()), medium);
     let effects = dispatch(Action::SetWorkerModel(worker, medium), &mut app);
-    assert!(effects.is_empty(), "already this instance's worker: {effects:?}");
+    assert!(
+        effects.is_empty(),
+        "already this instance's worker: {effects:?}"
+    );
 }
 
 /// The Model tiers screen takes `model [effort]` for the main model and the
@@ -625,8 +671,12 @@ fn tier_editor_saves_main_and_worker_efforts() {
         let agent = app.agents.get_mut(&agent_id).unwrap();
         agent.session.session_id = Some(acp::SessionId::new("tier-session"));
         let models = &mut agent.session.models;
-        models.available.insert(main.clone(), effort_capable(&main, "GPT-6-Sol"));
-        models.available.insert(worker.clone(), effort_capable(&worker, "Worker Test Luna"));
+        models
+            .available
+            .insert(main.clone(), effort_capable(&main, "GPT-6-Sol"));
+        models
+            .available
+            .insert(worker.clone(), effort_capable(&worker, "Worker Test Luna"));
         models.set_current(main.clone(), None);
         models.effort_auto = true;
     }
@@ -667,7 +717,10 @@ fn tier_editor_saves_main_and_worker_efforts() {
     )));
     let agent = expect_agent(&app, agent_id);
     assert!(!agent.session.models.effort_auto, "a level turns auto off");
-    assert_eq!(agent.session.models.worker_effort, None, "the worker stays on auto");
+    assert_eq!(
+        agent.session.models.worker_effort, None,
+        "the worker stays on auto"
+    );
 }
 
 #[test]
@@ -675,28 +728,56 @@ fn tier_editor_execution_mode_requires_a_session_and_keeps_the_draft() {
     let mut app = test_app();
     app.active_view = ActiveView::Welcome;
     let main = acp::ModelId::new("tier-test-main");
-    app.models.available.insert(main.clone(), effort_capable(&main, "Tier Test Main"));
+    app.models
+        .available
+        .insert(main.clone(), effort_capable(&main, "Tier Test Main"));
     app.models.set_current(main, None);
     dispatch(Action::ShowTierEditor, &mut app);
-    let Some(crate::views::modal::ActiveModal::DocViewer { tier_editor: Some(editor), .. }) = app.welcome_doc_viewer.as_mut() else {
+    let Some(crate::views::modal::ActiveModal::DocViewer {
+        tier_editor: Some(editor),
+        ..
+    }) = app.welcome_doc_viewer.as_mut()
+    else {
         panic!("expected Models screen");
     };
     editor.execution_mode = distill_tool_types::ExecutionModeChoice::Ultrafast;
 
-    let effects = dispatch(Action::SetTierEditor {
-        main: "tier-test-main auto".into(),
-        worker: String::new(),
-        utility: String::new(),
-        execution_mode: distill_tool_types::ExecutionModeChoice::Ultrafast,
-    }, &mut app);
+    let effects = dispatch(
+        Action::SetTierEditor {
+            main: "tier-test-main auto".into(),
+            worker: String::new(),
+            utility: String::new(),
+            execution_mode: distill_tool_types::ExecutionModeChoice::Ultrafast,
+        },
+        &mut app,
+    );
 
-    assert!(effects.is_empty(), "invalid session mode must not partially save other fields");
-    let Some(crate::views::modal::ActiveModal::DocViewer { tier_editor: Some(editor), .. }) = app.welcome_doc_viewer.as_ref() else {
+    assert!(
+        effects.is_empty(),
+        "invalid session mode must not partially save other fields"
+    );
+    let Some(crate::views::modal::ActiveModal::DocViewer {
+        tier_editor: Some(editor),
+        ..
+    }) = app.welcome_doc_viewer.as_ref()
+    else {
         panic!("Models screen must remain open");
     };
-    assert_eq!(editor.execution_mode, distill_tool_types::ExecutionModeChoice::Ultrafast);
-    assert_eq!(editor.status.as_ref(), Some(&("Start a session before changing its execution mode.".to_owned(), true)));
-    assert_eq!(app.models.execution_mode, distill_tool_types::ExecutionMode::Normal);
+    assert_eq!(
+        editor.execution_mode,
+        distill_tool_types::ExecutionModeChoice::Ultrafast
+    );
+    assert_eq!(
+        editor.status.as_ref(),
+        Some(&(
+            "Start a session before changing its execution mode.".to_owned(),
+            true
+        ))
+    );
+    assert_eq!(
+        app.models.execution_mode,
+        distill_tool_types::ExecutionMode::Normal
+    );
 }
 
 #[test]

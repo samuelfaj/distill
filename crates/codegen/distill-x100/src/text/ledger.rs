@@ -286,8 +286,17 @@ fn changes_json(report: &SentenceReport) -> DiffJson<'_> {
 }
 
 fn quote(text: &str) -> String {
-    if text.chars().count() > 120 {
-        format!("\"{}…\"", text.chars().take(117).collect::<String>())
+    if text.encode_utf16().count() > 120 {
+        let mut units = 0usize;
+        let mut end = text.len();
+        for (index, c) in text.char_indices() {
+            if units + c.len_utf16() > 117 {
+                end = index;
+                break;
+            }
+            units += c.len_utf16();
+        }
+        format!("\"{}…\"", &text[..end])
     } else {
         format!("\"{text}\"")
     }
@@ -606,6 +615,12 @@ mod tests {
         let report = compare_sentences(before, after, Some("padded.demo"), Some(&findings));
         let json = serde_json::to_string_pretty(&claims_json(&report)).expect("json");
         assert_eq!(json, include_str!("fixtures/claims_plain.json").trim_end());
+    }
+
+    #[test]
+    fn quote_counts_utf16_units() {
+        let text = "😀".repeat(61);
+        assert_eq!(quote(&text), format!("\"{}…\"", "😀".repeat(58)));
     }
 
     #[test]

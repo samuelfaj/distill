@@ -928,7 +928,9 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Result<Va
                         )
                     });
                 } else {
-                    let judged = fs::read_to_string(&files[1]).unwrap_or_default();
+                    let judged = fs::read(&files[1])
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_default();
                     if judge_file_problem(&judged) {
                         errors.push(format!(
                             "loop {name} judge.md does not show how it judged. It must start with a \"Judged by:\" line (looking, running, numbers or words) and end with the Drifting and Better lines. A judge that only read the builder's notes does not count."

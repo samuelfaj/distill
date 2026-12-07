@@ -573,7 +573,7 @@ fn resolve_url(base: &str, reference: &str) -> String {
     }
     if let Some(rest) = reference.strip_prefix("//") {
         let prefix = base.find(':').map(|at| &base[..at]).unwrap_or("http");
-        return format!("{prefix}:{rest}");
+        return format!("{prefix}://{rest}");
     }
     if let Some(rest) = reference.strip_prefix('#') {
         let base = base_with_path(base.split('#').next().unwrap_or(base));
@@ -1742,6 +1742,14 @@ mod tests {
         );
         assert_eq!(resolve_url("http://h/a/b", "."), "http://h/a/");
         assert_eq!(resolve_url("http://h/a/b", ".."), "http://h/");
+        assert_eq!(
+            resolve_url("http://h/a/b", "//cdn.test/x"),
+            "http://cdn.test/x"
+        );
+        assert_eq!(
+            resolve_url("https://h/a", "//cdn.test/x"),
+            "https://cdn.test/x"
+        );
         assert_eq!(
             resolve_url("http://localhost:5173", "play"),
             "http://localhost:5173/play"

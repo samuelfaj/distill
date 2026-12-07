@@ -14,6 +14,7 @@ use crate::runlog::decisions::{self, COLUMNS};
 use crate::{Fail, jsonfile, paths, seal, tsv};
 
 pub mod prompt;
+pub mod triggers;
 
 /// `<root>/.100x/<parts...>`.
 pub fn state_file(root: &Path, parts: &[&str]) -> PathBuf {

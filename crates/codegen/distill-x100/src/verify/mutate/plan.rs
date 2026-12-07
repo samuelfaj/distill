@@ -1,0 +1,494 @@
+// Modified for Distill by Samuel Fajreldines, 2026.
+//! The options and the edits a run plants (upstream `readOptions`, `readEdits`,
+//! `coveredFiles`, `chooseTargets` in `lib/mutate.mjs`).
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::tokenizer::Site;
+use crate::Fail;
+use crate::args::Parsed;
+use crate::tsv::Row;
+use crate::verify::{self, TEST_FILE};
+
+pub const DEFAULTS_MAX: usize = 300;
+pub const DEFAULTS_SEED: u32 = 1;
+pub const DEFAULTS_JOBS: usize = 1;
+pub const TIMEOUT_LEAST: u32 = 1;
+pub const TIMEOUT_MOST: u32 = 600;
+pub const BIGGEST_FILE: u64 = 400 * 1024;
+
+static JS_FILE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\.(?:mjs|cjs|js|jsx|ts|tsx)$").unwrap());
+static SYNTAX_CHECKED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\.(?:mjs|cjs|js)$").unwrap());
+static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)-(\d+)$").unwrap());
+
+pub fn is_js_file(file: &str) -> bool {
+    JS_FILE.is_match(file)
+}
+
+pub fn is_syntax_checked(file: &str) -> bool {
+    SYNTAX_CHECKED.is_match(file)
+}
+
+/// The numbers a command line gives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Options {
+    pub lines: Option<(usize, usize)>,
+    pub min: Option<f64>,
+    pub max: usize,
+    pub seed: u32,
+    pub jobs: usize,
+    pub timeout_sec: Option<u32>,
+}
+
+fn number(text: &str) -> f64 {
+    let text = text.trim();
+    if text.is_empty() {
+        return 0.0;
+    }
+    let (sign, body) = match text.strip_prefix('-') {
+        Some(body) => (-1.0, body),
+        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let body = body.trim_start();
+    let lower = body.to_ascii_lowercase();
+    if lower == "infinity" {
+        return sign * f64::INFINITY;
+    }
+    if body.len() > 2 {
+        let digits = &body[2..];
+        let radix = match &body[..2] {
+            "0x" | "0X" => 16,
+            "0b" | "0B" => 2,
+            "0o" | "0O" => 8,
+            _ => 0,
+        };
+        if radix != 0 {
+            if let Ok(value) = i128::from_str_radix(&digits.replace('_', ""), radix) {
+                return sign * value as f64;
+            }
+            return f64::NAN;
+        }
+    }
+    body.parse::<f64>().unwrap_or(f64::NAN) * sign
+}
+
+fn whole(
+    name: &str,
+    text: Option<&str>,
+    fallback: usize,
+    least: i64,
+    most: Option<i64>,
+) -> Result<usize, Fail> {
+    let Some(text) = text else {
+        return Ok(fallback);
+    };
+    let value = number(text);
+    let in_range = value.is_finite()
+        && value.fract() == 0.0
+        && value >= least as f64
+        && most.is_none_or(|most| value <= most as f64);
+    if !in_range {
+        let range = match most {
+            Some(most) => format!("from {least} to {most}"),
+            None => format!("from {least}"),
+        };
+        return Err(Fail::new(format!(
+            "--{name} must be a whole number {range}. Got \"{text}\"."
+        )));
+    }
+    Ok(value as usize)
+}
+
+/// `--lines`, `--min` and the plan flags, refused in a sentence.
+pub fn read_options(values: &Parsed) -> Result<Options, Fail> {
+    let mut lines = None;
+    if let Some(text) = values.value("lines") {
+        let found = LINES.captures(text);
+        let parsed = found.as_ref().and_then(|found| {
+            let from = found.get(1)?.as_str().parse::<usize>().ok()?;
+            let to = found.get(2)?.as_str().parse::<usize>().ok()?;
+            (from >= 1 && from <= to).then_some((from, to))
+        });
+        match parsed {
+            Some(range) => lines = Some(range),
+            None => {
+                return Err(Fail::new(format!(
+                    "--lines takes two line numbers, like --lines 40-66, the first not after the second. Got \"{text}\"."
+                )));
+            }
+        }
+    }
+    let min = match values.value("min") {
+        None => None,
+        Some(text) => {
+            let value = number(text);
+            if !(0.0..=100.0).contains(&value) {
+                return Err(Fail::new(format!(
+                    "--min is a percent from 0 to 100. Got \"{text}\"."
+                )));
+            }
+            Some(value)
+        }
+    };
+    let timeout_sec = match values.value("timeout") {
+        None => None,
+        Some(text) => Some(whole(
+            "timeout",
+            Some(text),
+            0,
+            TIMEOUT_LEAST as i64,
+            Some(TIMEOUT_MOST as i64),
+        )? as u32),
+    };
+    Ok(Options {
+        lines,
+        min,
+        max: whole("max", values.value("max"), DEFAULTS_MAX, 1, None)?,
+        seed: whole(
+            "seed",
+            values.value("seed"),
+            DEFAULTS_SEED as usize,
+            0,
+            None,
+        )? as u32,
+        jobs: whole("jobs", values.value("jobs"), DEFAULTS_JOBS, 1, None)?,
+        timeout_sec,
+    })
+}
+
+const SHAPE: &str = "[{\"file\": \"src/pay.py\", \"find\": \"amount < 1\", \"replace\": \"amount < 0\", \"why\": \"the limit moved\"}]";
+
+/// The edits a person wrote for a language the tool does not read.
+#[derive(Debug, Default)]
+pub struct Edits {
+    pub errors: Vec<String>,
+    pub sites: Vec<Site>,
+}
+
+fn as_text(value: Option<&serde_json::Value>) -> String {
+    match value {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(serde_json::Value::Number(number)) => number.to_string(),
+        Some(serde_json::Value::Bool(flag)) => flag.to_string(),
+        _ => String::new(),
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one loop over the edits keeps each error in the order the file lists them"
+)]
+pub fn read_edits(root: &Path, cwd: &Path, row: &Row, edits_file: &str) -> Edits {
+    let path = cwd.join(edits_file);
+    let why = match fs::metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "there is no such file",
+        Ok(meta) if meta.is_dir() => "it is a folder",
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            "this account may not read it"
+        }
+        _ => {
+            let text = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Edits {
+                        errors: vec![format!(
+                            "cannot read {edits_file}: this account may not read it. The file holds a list of edits, such as {SHAPE}"
+                        )],
+                        sites: Vec::new(),
+                    };
+                }
+                Err(_) => {
+                    return Edits {
+                        errors: vec![format!(
+                            "cannot read {edits_file}: it cannot be read. The file holds a list of edits, such as {SHAPE}"
+                        )],
+                        sites: Vec::new(),
+                    };
+                }
+            };
+            let list: serde_json::Value = match serde_json::from_str(&text) {
+                Ok(value) => value,
+                Err(_) => {
+                    return Edits {
+                        errors: vec![format!(
+                            "cannot read {edits_file}: it is not JSON. The file holds a list of edits, such as {SHAPE}"
+                        )],
+                        sites: Vec::new(),
+                    };
+                }
+            };
+            let Some(list) = list.as_array() else {
+                return Edits {
+                    errors: vec![format!(
+                        "{edits_file} must hold a list of edits, such as {SHAPE}"
+                    )],
+                    sites: Vec::new(),
+                };
+            };
+            if list.is_empty() {
+                return Edits {
+                    errors: vec![format!(
+                        "{edits_file} must hold a list of edits, such as {SHAPE}"
+                    )],
+                    sites: Vec::new(),
+                };
+            }
+            let id = row.get("id").map_or("", String::as_str);
+            let covered = covered_files(root, row);
+            let mut errors = Vec::new();
+            let mut sites = Vec::new();
+            for (number, edit) in list.iter().enumerate() {
+                let at = format!("edit {} of {edits_file}", number + 1);
+                let file = as_text(edit.get("file"))
+                    .trim_start_matches("./")
+                    .to_owned();
+                if !covered.contains(&file) {
+                    errors.push(format!(
+                        "{at}: {} is not covered by {id}, so a defect there is not this check's to catch",
+                        if file.is_empty() { "(no file)" } else { &file }
+                    ));
+                    continue;
+                }
+                let find = edit.get("find").and_then(serde_json::Value::as_str);
+                let replace = edit.get("replace").and_then(serde_json::Value::as_str);
+                let (Some(find), Some(replace)) = (find, replace) else {
+                    errors.push(format!(
+                        "{at}: find and replace must be text, and find cannot be empty"
+                    ));
+                    continue;
+                };
+                if find.is_empty() {
+                    errors.push(format!(
+                        "{at}: find and replace must be text, and find cannot be empty"
+                    ));
+                    continue;
+                }
+                let source = fs::read_to_string(root.join(&file)).unwrap_or_default();
+                let Some(first) = source.find(find) else {
+                    errors.push(format!("{at}: the text to find is not in {file}"));
+                    continue;
+                };
+                if source[first + find.len()..].contains(find) {
+                    errors.push(format!(
+                        "{at}: the text to find is in {file} more than once. Make it longer so that it names one place"
+                    ));
+                    continue;
+                }
+                let line = source[..first].matches('\n').count() + 1;
+                sites.push(Site {
+                    file,
+                    op: "edit",
+                    start: first,
+                    end: first + find.len(),
+                    from: find.to_owned(),
+                    to: replace.to_owned(),
+                    line,
+                    col: 1,
+                    why: edit
+                        .get("why")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                });
+            }
+            return Edits { errors, sites };
+        }
+    };
+    Edits {
+        errors: vec![format!(
+            "cannot read {edits_file}: {why}. The file holds a list of edits, such as {SHAPE}"
+        )],
+        sites: Vec::new(),
+    }
+}
+
+/// The files a row covers, deduplicated and sorted by name.
+pub fn covered_files(root: &Path, row: &Row) -> Vec<String> {
+    let mut files = Vec::new();
+    for entry in verify::split_covers(row.get("covers").map_or("", String::as_str)) {
+        verify::walk(root, &entry, &mut files);
+    }
+    let unique: BTreeSet<String> = files.into_iter().collect();
+    unique.into_iter().collect()
+}
+
+/// The result of choosing which files to edit.
+#[derive(Debug, Default)]
+pub struct Targets {
+    pub errors: Vec<String>,
+    pub reason: Option<&'static str>,
+    pub files: Vec<String>,
+}
+
+/// The covered code to plant defects in, or a sentence saying why none.
+pub fn choose_targets(root: &Path, row: &Row, asked: &[String]) -> Targets {
+    let id = row.get("id").map_or("", String::as_str);
+    let covered = covered_files(root, row);
+    if !asked.is_empty() {
+        let names: Vec<String> = asked
+            .iter()
+            .map(|file| file.trim_start_matches("./").to_owned())
+            .collect();
+        let outside: Vec<&String> = names
+            .iter()
+            .filter(|file| !covered.contains(file))
+            .collect();
+        if !outside.is_empty() {
+            let names: Vec<&str> = outside.into_iter().map(String::as_str).collect();
+            return Targets {
+                errors: vec![format!(
+                    "{} {} not covered by {id}, so a defect there is not this check's to catch. 100x verify status shows what it covers",
+                    names.join(", "),
+                    if names.len() == 1 { "is" } else { "are" }
+                )],
+                reason: None,
+                files: Vec::new(),
+            };
+        }
+        return Targets {
+            errors: Vec::new(),
+            reason: None,
+            files: names,
+        };
+    }
+    let files: Vec<String> = covered
+        .into_iter()
+        .filter(|file| {
+            is_js_file(file) && !TEST_FILE.is_match(file) && !file.starts_with("verify/")
+        })
+        .collect();
+    if files.is_empty() {
+        return Targets {
+            errors: vec![format!(
+                "{id} covers no JavaScript or TypeScript code outside tests and verify/, which are the files this command edits on its own. Name a covered file with --file, or write the edits yourself and pass them with --edits <file>"
+            )],
+            reason: Some("no-code"),
+            files: Vec::new(),
+        };
+    }
+    Targets {
+        errors: Vec::new(),
+        reason: None,
+        files,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args;
+
+    fn parsed(words: &[&str]) -> Parsed {
+        let args: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        args::parse(
+            &args,
+            &[
+                ("lines", true),
+                ("max", true),
+                ("seed", true),
+                ("jobs", true),
+                ("timeout", true),
+                ("min", true),
+            ],
+            true,
+        )
+        .expect("parses")
+    }
+
+    #[test]
+    fn read_options_takes_the_least_and_refuses_below_it_with_the_option_name() {
+        let plan = read_options(&parsed(&[])).expect("empty");
+        assert_eq!(
+            plan,
+            Options {
+                lines: None,
+                min: None,
+                max: 300,
+                seed: 1,
+                jobs: 1,
+                timeout_sec: None
+            }
+        );
+        assert_eq!(
+            read_options(&parsed(&[
+                "--max",
+                "1",
+                "--seed",
+                "0",
+                "--jobs",
+                "1",
+                "--timeout",
+                "1"
+            ]))
+            .expect("least")
+            .timeout_sec,
+            Some(1)
+        );
+        let refused = |words: &[&str]| read_options(&parsed(words)).unwrap_err().message;
+        assert_eq!(
+            refused(&["--max", "0"]),
+            "--max must be a whole number from 1. Got \"0\"."
+        );
+        assert_eq!(
+            refused(&["--seed", "-1"]),
+            "--seed must be a whole number from 0. Got \"-1\"."
+        );
+        assert_eq!(
+            refused(&["--jobs", "0"]),
+            "--jobs must be a whole number from 1. Got \"0\"."
+        );
+        assert_eq!(
+            refused(&["--timeout", "0"]),
+            "--timeout must be a whole number from 1 to 600. Got \"0\"."
+        );
+        assert_eq!(
+            refused(&["--timeout", "2.5"]),
+            "--timeout must be a whole number from 1 to 600. Got \"2.5\"."
+        );
+        assert_eq!(
+            refused(&["--timeout", "601"]),
+            "--timeout must be a whole number from 1 to 600. Got \"601\"."
+        );
+        assert_eq!(
+            refused(&["--jobs", "many"]),
+            "--jobs must be a whole number from 1. Got \"many\"."
+        );
+        assert_eq!(
+            read_options(&parsed(&["--min", "0"])).expect("min").min,
+            Some(0.0)
+        );
+        assert_eq!(
+            read_options(&parsed(&["--min", "100"])).expect("min").min,
+            Some(100.0)
+        );
+        assert_eq!(
+            refused(&["--min", "-1"]),
+            "--min is a percent from 0 to 100. Got \"-1\"."
+        );
+        assert_eq!(
+            refused(&["--min", "101"]),
+            "--min is a percent from 0 to 100. Got \"101\"."
+        );
+        assert_eq!(
+            read_options(&parsed(&["--lines", "3-3"]))
+                .expect("lines")
+                .lines,
+            Some((3, 3))
+        );
+        for bad in ["4-3", "0-3", "3", "a-b", "3-"] {
+            assert_eq!(
+                refused(&["--lines", bad]),
+                format!(
+                    "--lines takes two line numbers, like --lines 40-66, the first not after the second. Got \"{bad}\"."
+                )
+            );
+        }
+    }
+}

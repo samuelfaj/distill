@@ -65,7 +65,7 @@ static CODE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|swift|rb|c|cc|cpp|h|hpp|cs|php|lua|gd|scala|ex|exs|clj|dart|zig)$")
         .unwrap()
 });
-static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)(?:^|/)(?:tests?|__tests__|spec|specs|e2e|fixtures)/|\.(?:test|spec)\.[a-z]+$|(?:^|/)[^/]*\.config\.[a-z]+$",
     )
@@ -257,7 +257,7 @@ pub fn split_covers(text: &str) -> Vec<String> {
 
 /// Walks `entry` below `root`, pushing each file's relative path. A link is not
 /// followed; it only counts as present when its target exists.
-fn walk(root: &Path, entry: &str, out: &mut Vec<String>) -> bool {
+pub(crate) fn walk(root: &Path, entry: &str, out: &mut Vec<String>) -> bool {
     let full = root.join(entry);
     let Ok(stat) = fs::symlink_metadata(&full) else {
         return false;
@@ -340,13 +340,13 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn red_run(command: &str, defect: &str, exit: i32, body: &str) -> String {
+pub fn red_run(command: &str, defect: &str, exit: Option<i32>, body: &str) -> String {
     let text = body.replace("\r\n", "\n");
     format!(
         "{RED_MAGIC}\n# command: {}\n# defect: {}\n# exit: {}\n# digest: {}\n{text}",
         one_line(command),
         one_line(defect),
-        one_line(&exit.to_string()),
+        one_line(&exit.map(|code| code.to_string()).unwrap_or_default()),
         body_digest(&text),
     )
 }
@@ -1668,7 +1668,7 @@ mod tests {
         let text = red_run(
             "node  check.mjs",
             "lib/a.mjs:3\ncompare: < becomes <=",
-            1,
+            Some(1),
             body,
         );
         assert!(text.starts_with(RED_MAGIC));
@@ -1703,12 +1703,12 @@ mod tests {
                 .unwrap_err()
                 .starts_with("no failing run in verify/red/a.txt.")
         );
-        let text = red_run("node check.mjs", "x", 1, "FAIL  a. no\n");
+        let text = red_run("node check.mjs", "x", Some(1), "FAIL  a. no\n");
         write(&red.join("a.txt"), &text);
         assert_eq!(ask(None), Ok(RedBy::Tool));
         write(
             &red.join("a.txt"),
-            &red_run("node check.mjs", "x", 1, "pass  a. nothing failed\n"),
+            &red_run("node check.mjs", "x", Some(1), "pass  a. nothing failed\n"),
         );
         assert_eq!(
             ask(None).unwrap_err(),

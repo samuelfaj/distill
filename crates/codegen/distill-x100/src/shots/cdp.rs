@@ -438,14 +438,8 @@ impl Page<'_> {
         self.apply_metrics(width, height)?;
         self.call(
             "Emulation.setTouchEmulationEnabled",
-            json!({"enabled": touch, "maxTouchPoints": if touch { 1 } else { 0 }}),
+            json!({"enabled": touch, "maxTouchPoints": 1}),
         )?;
-        if touch {
-            self.call(
-                "Emulation.setEmitTouchEventsForMouse",
-                json!({"enabled": true, "configuration": "mobile"}),
-            )?;
-        }
         Ok(())
     }
 
@@ -564,6 +558,19 @@ impl Page<'_> {
                 );
             }
         }
+        self.capture(params)
+    }
+
+    /// Captures a PNG of a rectangle at the top of the page, in CSS pixels.
+    pub fn screenshot_clip(&mut self, width: f64, height: f64) -> Result<Vec<u8>, Fail> {
+        self.capture(json!({
+            "format": "png",
+            "captureBeyondViewport": true,
+            "clip": {"x": 0.0, "y": 0.0, "width": width, "height": height, "scale": 1.0},
+        }))
+    }
+
+    fn capture(&mut self, params: Value) -> Result<Vec<u8>, Fail> {
         let response = self.call("Page.captureScreenshot", params)?;
         let data = response
             .get("data")

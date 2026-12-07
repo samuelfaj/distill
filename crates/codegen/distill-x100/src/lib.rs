@@ -18,6 +18,7 @@ pub mod embedded;
 pub mod finish;
 pub mod gallery;
 pub mod git;
+pub mod harness;
 pub mod jsonfile;
 pub mod night;
 pub mod paths;

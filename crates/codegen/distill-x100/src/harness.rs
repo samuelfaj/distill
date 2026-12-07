@@ -1,0 +1,412 @@
+// Modified for Distill by Samuel Fajreldines, 2026.
+//! What the Distill harness enforces in 100x mode, read from the same files
+//! the `100x` command writes. Nothing here runs a ledger row's command or
+//! calls a model: the harness only reads, and the model runs the checks.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::verify::{self, RowState};
+
+/// Whether property checks are on for `root` (`verify.enabled`, true unless
+/// the owner turned it off). A settings file that does not parse counts as on.
+pub fn verify_enabled(root: &Path, global: &Path) -> bool {
+    crate::config::load(root, global)
+        .ok()
+        .and_then(|loaded| crate::config::get_path(&loaded.effective, "verify.enabled").cloned())
+        .is_none_or(|value| value != Value::Bool(false))
+}
+
+fn changed_code_files(root: &Path, changed: &[String]) -> Vec<String> {
+    let mut files: Vec<String> = changed
+        .iter()
+        .map(|file| file.replace('\\', "/"))
+        .filter(|file| verify::is_code_file(file) && root.join(file).is_file())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+fn what_to_do(state: RowState, id: &str) -> String {
+    match state {
+        RowState::Stale => format!(
+            "the code it covers changed. Read the change, update the check from the code, run `100x verify run {id}`, \
+             seed one defect and watch it fail, then `100x verify sync {id} --note \"<what you read>\"`"
+        ),
+        RowState::Broken => format!(
+            "its last run failed. Replay the counterexample against the code, fix the code or the model, \
+             then `100x verify run {id}`"
+        ),
+        RowState::Unproven => {
+            format!("it has never failed on a planted defect. Run `100x verify mutate {id}`")
+        }
+        RowState::Unchecked => format!("it has never run. Run `100x verify run {id}`"),
+        RowState::Holds | RowState::Waived => String::new(),
+    }
+}
+
+/// The proof gaps of a turn that changed `changed` (paths relative to
+/// `root`): a changed code file no rule covers, and a rule covering a changed
+/// file that does not hold. Empty when property checks are off.
+pub fn proof_gaps(root: &Path, global: &Path, changed: &[String]) -> Vec<String> {
+    let files = changed_code_files(root, changed);
+    if files.is_empty() || !verify_enabled(root, global) {
+        return Vec::new();
+    }
+    let rows = verify::read_ledger(root);
+    let mut gaps = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for file in &files {
+        let covering = verify::covering(&rows, file);
+        if covering.is_empty() {
+            gaps.push(format!(
+                "NO RULE {file}: state its properties and record them (`100x ref properties`), \
+                 or record that it has nothing to state with `100x verify waive {file} --why \"<reason>\"`."
+            ));
+            continue;
+        }
+        for row in covering {
+            let id = row.get("id").map_or("", String::as_str);
+            if !seen.insert(id.to_owned()) {
+                continue;
+            }
+            let state = verify::row_state(root, row);
+            if !matches!(state, RowState::Holds | RowState::Waived) {
+                gaps.push(format!(
+                    "rule `{id}` covering {file} is {}: {}.",
+                    state.as_str(),
+                    what_to_do(state, id)
+                ));
+            }
+        }
+    }
+    gaps
+}
+
+/// One line for the final message: how the changed code is covered, by level.
+pub fn proof_summary(root: &Path, global: &Path, changed: &[String]) -> Option<String> {
+    let files = changed_code_files(root, changed);
+    if files.is_empty() {
+        return None;
+    }
+    if !verify_enabled(root, global) {
+        return Some(
+            "Proof: property checks are off for this project, so nothing was verified.".to_owned(),
+        );
+    }
+    let rows = verify::read_ledger(root);
+    let mut levels: BTreeMap<String, usize> = BTreeMap::new();
+    let mut held = std::collections::BTreeSet::new();
+    let (mut waived, mut open, mut uncovered) = (0, 0, 0);
+    for file in &files {
+        let covering = verify::covering(&rows, file);
+        if covering.is_empty() {
+            uncovered += 1;
+        }
+        for row in covering {
+            let id = row.get("id").cloned().unwrap_or_default();
+            if !held.insert(id) {
+                continue;
+            }
+            match verify::row_state(root, row) {
+                RowState::Holds => {
+                    *levels
+                        .entry(row.get("level").cloned().unwrap_or_default())
+                        .or_default() += 1
+                }
+                RowState::Waived => waived += 1,
+                _ => open += 1,
+            }
+        }
+    }
+    let holding: usize = levels.values().sum();
+    let by_level = levels
+        .iter()
+        .map(|(level, count)| format!("{count} {level}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut parts = vec![if holding == 0 {
+        "no rule holds".to_owned()
+    } else {
+        format!(
+            "{holding} {} hold ({by_level})",
+            if holding == 1 { "rule" } else { "rules" }
+        )
+    }];
+    if waived > 0 {
+        parts.push(format!("{waived} waived"));
+    }
+    if open > 0 {
+        parts.push(format!("{open} not holding"));
+    }
+    if uncovered > 0 {
+        parts.push(format!(
+            "{uncovered} changed code {} with no rule",
+            if uncovered == 1 { "file" } else { "files" }
+        ));
+    }
+    Some(format!("Proof: {}.", parts.join(", ")))
+}
+
+/// The notice a write gets: `NO RULE` for a code file no rule covers, or the
+/// rules a write to a covered file puts out of date. `None` for other files.
+pub fn write_notice(root: &Path, global: &Path, relative: &str) -> Option<String> {
+    let relative = relative.replace('\\', "/");
+    if !verify::is_code_file(&relative) || !verify_enabled(root, global) {
+        return None;
+    }
+    let rows = verify::read_ledger(root);
+    let covering = verify::covering(&rows, &relative);
+    if covering.is_empty() {
+        return Some(format!(
+            "100x: NO RULE {relative}. No rule covers this code. Before this turn ends, state its properties and \
+             record them (`100x ref properties`), or record that it has nothing to state with \
+             `100x verify waive {relative} --why \"<reason>\"`."
+        ));
+    }
+    let ids: Vec<&str> = covering
+        .iter()
+        .filter(|row| row.get("kind").map(String::as_str) != Some("waived"))
+        .filter_map(|row| row.get("id").map(String::as_str))
+        .collect();
+    (!ids.is_empty()).then(|| {
+        format!(
+            "100x: this changes code covered by {}. They are stale until you run them and sync them \
+             (`100x verify run <id>`, then `100x verify sync <id> --note \"<what you read>\"`).",
+            ids.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>().join(", ")
+        )
+    })
+}
+
+/// An open 100x run: a project folder with `.100x/` and no `finished.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenRun {
+    pub root: PathBuf,
+    pub stage: Option<String>,
+    pub next: Option<String>,
+}
+
+fn state_line(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix(key)
+                .map(|rest| rest.trim().to_owned())
+        })
+        .filter(|value| !value.is_empty())
+}
+
+/// The open run at or above `cwd`, if any.
+pub fn open_run(cwd: &Path, global: &Path) -> Option<OpenRun> {
+    let root = crate::paths::find_project_root(cwd, global)?;
+    if root.join(".100x/finished.json").exists() {
+        return None;
+    }
+    let state = fs::read_to_string(root.join(".100x/STATE.md")).unwrap_or_default();
+    Some(OpenRun {
+        stage: state_line(&state, "Stage:"),
+        next: state_line(&state, "Next:"),
+        root,
+    })
+}
+
+/// Continuations of one user turn the run driver allows before it hands the
+/// turn back to the owner.
+pub const MAX_CONTINUATIONS: u32 = 40;
+
+/// The reminder that keeps an open run going.
+pub fn continuation_reminder(run: &OpenRun, round: u32) -> String {
+    let mut text = format!(
+        "The 100x run in {} is still open (continuation {round} of {MAX_CONTINUATIONS}).",
+        run.root.display()
+    );
+    if let Some(stage) = &run.stage {
+        text.push_str(&format!(" Stage: {stage}."));
+    }
+    match &run.next {
+        Some(next) => text.push_str(&format!(" Next, from .100x/STATE.md: {next}")),
+        None => text.push_str(
+            " .100x/STATE.md names no next step: read it and `100x status`, then continue.",
+        ),
+    }
+    text.push_str(
+        " Keep working through the pipeline. The run ends only when `100x finish` succeeds; send its output as \
+         the final message. If you need the owner's answer, ask one short question and end the turn.",
+    );
+    text
+}
+
+/// Whether a final message hands the turn to the owner with a question.
+pub fn asks_the_owner(final_message: &str) -> bool {
+    final_message.trim_end().ends_with('?')
+}
+
+/// Records a subagent that ran for a project in `.100x/helpers.jsonl`, in the
+/// upstream format, so `100x review-verify` and the solo check read what ran.
+pub fn record_helper(root: &Path, entry: &HelperRecord<'_>) -> std::io::Result<()> {
+    let dir = root.join(".100x");
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let line = json!({
+        "at": crate::tsv::timestamp(chrono::Utc::now()),
+        "agentId": entry.agent_id,
+        "model": entry.model,
+        "requested": entry.requested,
+        "task": entry.task.chars().take(200).collect::<String>(),
+        "status": entry.status,
+        "seconds": entry.seconds,
+        "source": "distill",
+    });
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("helpers.jsonl"))?;
+    writeln!(file, "{line}")
+}
+
+/// One finished subagent, as the harness saw it.
+pub struct HelperRecord<'a> {
+    pub agent_id: &'a str,
+    /// The model that ran.
+    pub model: &'a str,
+    /// The model the spawn asked for, when it named one.
+    pub requested: Option<&'a str>,
+    pub task: &'a str,
+    pub status: &'a str,
+    pub seconds: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(temp.path().join("src")).expect("src");
+        fs::write(
+            temp.path().join("src/a.mjs"),
+            "export const add = (a, b) => a + b;\n",
+        )
+        .expect("a");
+        fs::write(temp.path().join("README.md"), "# x\n").expect("readme");
+        temp
+    }
+
+    #[test]
+    fn a_changed_code_file_with_no_rule_is_a_gap_and_docs_are_not() {
+        let temp = project();
+        let global = temp.path().join("global");
+        let changed = vec!["src/a.mjs".to_owned(), "README.md".to_owned()];
+        let gaps = proof_gaps(temp.path(), &global, &changed);
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].starts_with("NO RULE src/a.mjs"));
+        assert!(proof_gaps(temp.path(), &global, &["README.md".to_owned()]).is_empty());
+        assert!(
+            write_notice(temp.path(), &global, "src/a.mjs")
+                .is_some_and(|text| text.contains("NO RULE"))
+        );
+        assert!(write_notice(temp.path(), &global, "README.md").is_none());
+    }
+
+    #[test]
+    fn a_waiver_closes_the_gap_and_an_unproven_rule_opens_one() {
+        let temp = project();
+        let global = temp.path().join("global");
+        let now = chrono::Utc::now();
+        verify::waive(
+            temp.path(),
+            &["src/a.mjs".to_owned()],
+            "glue with nothing to state",
+            now,
+        )
+        .expect("waive");
+        let changed = vec!["src/a.mjs".to_owned()];
+        assert!(proof_gaps(temp.path(), &global, &changed).is_empty());
+        assert_eq!(
+            proof_summary(temp.path(), &global, &changed).as_deref(),
+            Some("Proof: no rule holds, 1 waived.")
+        );
+        fs::write(temp.path().join("src/b.mjs"), "export const b = 1;\n").expect("b");
+        verify::add_row(
+            temp.path(),
+            verify::NewRow {
+                id: "b-is-one",
+                kind: Some("invariant"),
+                property: Some("b is always exactly one"),
+                covers: Some("src/b.mjs"),
+                command: Some("true"),
+                level: Some("sampled"),
+            },
+            now,
+        )
+        .expect("add");
+        let gaps = proof_gaps(temp.path(), &global, &["src/b.mjs".to_owned()]);
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(
+            gaps[0].contains("rule `b-is-one`") && gaps[0].contains("unchecked"),
+            "{gaps:?}"
+        );
+    }
+
+    #[test]
+    fn verification_off_has_no_gaps() {
+        let temp = project();
+        let global = temp.path().join("global");
+        fs::create_dir_all(temp.path().join(".100x")).expect("dir");
+        fs::write(
+            temp.path().join(".100x/config.json"),
+            "{\"verify\":{\"enabled\":false}}",
+        )
+        .expect("config");
+        assert!(proof_gaps(temp.path(), &global, &["src/a.mjs".to_owned()]).is_empty());
+    }
+
+    #[test]
+    fn an_open_run_names_its_next_step_until_it_is_finished() {
+        let temp = project();
+        let global = temp.path().join("global");
+        assert!(open_run(temp.path(), &global).is_none());
+        fs::create_dir_all(temp.path().join(".100x")).expect("dir");
+        fs::write(
+            temp.path().join(".100x/STATE.md"),
+            "Stage: 2 build\nNext: the moment screen\n",
+        )
+        .expect("state");
+        let run = open_run(&temp.path().join("src"), &global).expect("open");
+        assert_eq!(run.next.as_deref(), Some("the moment screen"));
+        assert!(
+            continuation_reminder(&run, 1).contains("Next, from .100x/STATE.md: the moment screen")
+        );
+        fs::write(temp.path().join(".100x/finished.json"), "{}").expect("finished");
+        assert!(open_run(temp.path(), &global).is_none());
+        assert!(asks_the_owner("Which palette do you want?\n"));
+        assert!(!asks_the_owner("Done."));
+    }
+
+    #[test]
+    fn helpers_are_recorded_only_in_a_project() {
+        let temp = project();
+        let entry = HelperRecord {
+            agent_id: "a1",
+            model: "chatgpt/gpt-6.1-sol",
+            requested: Some("chatgpt/gpt-6.1-sol"),
+            task: "judge round 1",
+            status: "finished",
+            seconds: 3,
+        };
+        record_helper(temp.path(), &entry).expect("no project is fine");
+        assert!(!temp.path().join(".100x/helpers.jsonl").exists());
+        fs::create_dir_all(temp.path().join(".100x")).expect("dir");
+        record_helper(temp.path(), &entry).expect("record");
+        let text = fs::read_to_string(temp.path().join(".100x/helpers.jsonl")).expect("read");
+        let value: Value = serde_json::from_str(text.trim()).expect("json");
+        assert_eq!(value["model"], "chatgpt/gpt-6.1-sol");
+        assert_eq!(value["source"], "distill");
+    }
+}

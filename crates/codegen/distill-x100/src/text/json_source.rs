@@ -151,6 +151,74 @@ fn mark_metadata(strings: &mut [JsonString]) {
     }
 }
 
+/// Decodes a complete JSON string literal. A lone surrogate escape becomes
+/// U+FFFD because a Rust string cannot hold it; `JSON.parse` keeps the lone
+/// code unit instead.
+fn decode_json_string(literal: &str) -> Option<String> {
+    let inner = literal.strip_prefix('"')?.strip_suffix('"')?;
+    let chars: Vec<char> = inner.chars().collect();
+    let mut out = String::with_capacity(inner.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        if c != '\\' {
+            if (c as u32) < 0x20 {
+                return None;
+            }
+            out.push(c);
+            continue;
+        }
+        let escape = *chars.get(i)?;
+        i += 1;
+        match escape {
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            '/' => out.push('/'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'u' => {
+                let high = hex4(&chars, i)?;
+                i += 4;
+                if (0xdc00..=0xdfff).contains(&high) {
+                    out.push('\u{fffd}');
+                } else if (0xd800..=0xdbff).contains(&high) {
+                    let pair = if chars.get(i) == Some(&'\\') && chars.get(i + 1) == Some(&'u') {
+                        hex4(&chars, i + 2).filter(|low| (0xdc00..=0xdfff).contains(low))
+                    } else {
+                        None
+                    };
+                    match pair.and_then(|low| {
+                        let code = 0x10000 + (((high - 0xd800) << 10) | (low - 0xdc00));
+                        char::from_u32(code)
+                    }) {
+                        Some(c) => {
+                            i += 6;
+                            out.push(c);
+                        }
+                        None => out.push('\u{fffd}'),
+                    }
+                } else {
+                    out.push(char::from_u32(high)?);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn hex4(chars: &[char], at: usize) -> Option<u32> {
+    let mut value = 0u32;
+    for offset in 0..4 {
+        value = value * 16 + chars.get(at + offset)?.to_digit(16)?;
+    }
+    Some(value)
+}
+
 struct Parser<'a> {
     source: &'a str,
     pos: usize,
@@ -162,9 +230,11 @@ impl<'a> Parser<'a> {
     }
 
     fn fail<T>(&self, message: &str, at: usize) -> Result<T, String> {
-        let before = &self.source[..at.min(self.source.len())];
+        let at = at.min(self.source.len());
+        let before = &self.source[..at];
         let line = before.split('\n').count();
-        let column = at - before.rfind('\n').map_or(0, |at| at + 1) + 1;
+        let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+        let column = self.source[line_start..at].encode_utf16().count() + 1;
         Err(format!("{message} at line {line}, column {column}"))
     }
 
@@ -204,9 +274,9 @@ impl<'a> Parser<'a> {
                 }
             } else if byte == b'"' {
                 self.pos += 1;
-                return match serde_json::from_str::<String>(&self.source[start..self.pos]) {
-                    Ok(value) => Ok((value, start, self.pos)),
-                    Err(_) => self.fail(
+                return match decode_json_string(&self.source[start..self.pos]) {
+                    Some(value) => Ok((value, start, self.pos)),
+                    None => self.fail(
                         "Invalid string (check the escapes, and replace raw line breaks and tabs)",
                         start,
                     ),
@@ -441,5 +511,25 @@ mod tests {
     fn broken_json_reports_a_line() {
         let error = parse_json_strings("{\"x\": \"a\"} junk").unwrap_err();
         assert!(error.contains("line 1"), "{error}");
+    }
+
+    #[test]
+    fn the_error_column_counts_utf16_units() {
+        let error = parse_json_strings("\"😀\" junk").unwrap_err();
+        assert!(error.contains("column 6"), "{error}");
+    }
+
+    #[test]
+    fn a_lone_surrogate_escape_becomes_a_replacement_character() {
+        let strings = parse_json_strings("{\"x\": \"\\ud800\"}").unwrap();
+        assert_eq!(strings[0].value, "\u{fffd}");
+        let orphan_low = parse_json_strings("{\"x\": \"\\udc00\"}").unwrap();
+        assert_eq!(orphan_low[0].value, "\u{fffd}");
+    }
+
+    #[test]
+    fn a_surrogate_pair_becomes_one_character() {
+        let strings = parse_json_strings("{\"x\": \"\\ud83d\\ude00\"}").unwrap();
+        assert_eq!(strings[0].value, "😀");
     }
 }

@@ -140,7 +140,7 @@ fn skip_doctype(source: &str, open: usize) -> Result<usize, XmlError> {
             };
             i = close;
         }
-        i += 1;
+        i += c.len_utf8();
     }
     Err(XmlError::new("The DOCTYPE is never closed", open))
 }
@@ -508,14 +508,13 @@ impl Scanner<'_> {
                         open,
                     ));
                 }
-                if top.owns
-                    && let Some(id) = top.texts
-                {
-                    self.android.extend(android_problems(&self.arena[id]));
-                }
-                let entry = android_entry(&top, self.stack.last(), open);
-                if let Some(entry) = entry {
-                    self.entries.push(entry);
+                if top.owns {
+                    if let Some(id) = top.texts {
+                        self.android.extend(android_problems(&self.arena[id]));
+                    }
+                    if let Some(entry) = android_entry(&top, self.stack.last(), open) {
+                        self.entries.push(entry);
+                    }
                 }
                 if self.stack.is_empty() {
                     self.root_closed = true;
@@ -691,7 +690,7 @@ fn valid_reference(rest: &str) -> bool {
     if first == '#' {
         let mut body = rest[1..].chars().peekable();
         let mut hex = false;
-        if let Some(&'x') | Some(&'X') = body.peek() {
+        if let Some(&'x') = body.peek() {
             hex = true;
             body.next();
         }
@@ -895,5 +894,29 @@ mod tests {
         let (message, line) = inspection.error.unwrap();
         assert!(message.contains("never closed"), "{message}");
         assert_eq!(line, 1);
+    }
+
+    #[test]
+    fn a_doctype_with_a_multibyte_character_does_not_panic() {
+        let inspection = inspect_xml("<!DOCTYPE é><r/>");
+        assert!(inspection.error.is_none());
+    }
+
+    #[test]
+    fn a_closing_tag_inside_a_string_is_not_its_own_entry() {
+        let entries =
+            android_entries("<resources><string name=\"a\">Hi <b>there</b></string></resources>")
+                .unwrap();
+        let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        assert_eq!(keys, vec!["a"]);
+    }
+
+    #[test]
+    fn an_uppercase_x_reference_is_a_bare_ampersand() {
+        let inspection = inspect_xml("<resources><string name=\"a\">&#X41;</string></resources>");
+        let (message, _) = inspection.error.unwrap();
+        assert!(message.contains("bare \"&\""), "{message}");
+        let lowercase = inspect_xml("<resources><string name=\"a\">&#x41;</string></resources>");
+        assert!(lowercase.error.is_none());
     }
 }

@@ -286,8 +286,9 @@ fn guess_profile(file: Option<&str>, text: &str) -> &'static str {
     if lines.len() >= 3 && words as f64 / (lines.len() as f64) < 7.0 && longest < PROSE_LINE_WORDS {
         return "ui";
     }
-    let greeting = GREETING
-        .get_or_init(|| Regex::new(r"(?i)^\s*(?:hi|hello|hey|dear|thanks|thank you)(?-u:\b)").unwrap());
+    let greeting = GREETING.get_or_init(|| {
+        Regex::new(r"(?i)^\s*(?:hi|hello|hey|dear|thanks|thank you)(?-u:\b)").unwrap()
+    });
     if greeting.is_match(text) && words < 400 {
         return "message";
     }

@@ -292,7 +292,8 @@ impl<'a> Parser<'a> {
     fn read_literal(&mut self) -> Result<(), String> {
         static LITERAL: OnceLock<Regex> = OnceLock::new();
         let re = LITERAL.get_or_init(|| {
-            Regex::new(r"^(?:-?(?-u:\d)+(?:\.(?-u:\d)+)?(?:[eE][+-]?(?-u:\d)+)?|true|false|null)").unwrap()
+            Regex::new(r"^(?:-?(?-u:\d)+(?:\.(?-u:\d)+)?(?:[eE][+-]?(?-u:\d)+)?|true|false|null)")
+                .unwrap()
         });
         let window: String = self.source[self.pos..].chars().take(40).collect();
         let Some(found) = re.find(&window) else {

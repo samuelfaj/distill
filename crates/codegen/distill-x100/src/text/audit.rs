@@ -869,8 +869,10 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
     findings.extend(terminology_findings(&prepared));
 
     if !prose {
-        let we = WE.get_or_init(|| Regex::new(r"(?i)(?-u:\b)(?:we|our|us|we're|we've)(?-u:\b)").unwrap());
-        let you = YOU.get_or_init(|| Regex::new(r"(?i)(?-u:\b)(?:you|your|you're|you've)(?-u:\b)").unwrap());
+        let we = WE
+            .get_or_init(|| Regex::new(r"(?i)(?-u:\b)(?:we|our|us|we're|we've)(?-u:\b)").unwrap());
+        let you = YOU
+            .get_or_init(|| Regex::new(r"(?i)(?-u:\b)(?:you|your|you're|you've)(?-u:\b)").unwrap());
         let we_count = prepared
             .iter()
             .filter(|entry| we.is_match(&entry.text))
@@ -885,7 +887,8 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
         });
         if we_count >= 3 && you_count >= 3 {
             static MIXED: OnceLock<Regex> = OnceLock::new();
-            let mixed_re = MIXED.get_or_init(|| Regex::new(r"(?i)(?-u:\b)we(?-u:\b)|(?-u:\b)our(?-u:\b)").unwrap());
+            let mixed_re = MIXED
+                .get_or_init(|| Regex::new(r"(?i)(?-u:\b)we(?-u:\b)|(?-u:\b)our(?-u:\b)").unwrap());
             let mixed: Vec<usize> = all
                 .iter()
                 .copied()

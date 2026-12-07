@@ -148,7 +148,10 @@ fn normalize_number(token: &str) -> String {
 
 fn version_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    regex(&RE, r"(?-u:\b)v?(?-u:\d)+(?:\.(?-u:\d)+){2,}[A-Za-z0-9_.-]*(?-u:\b)")
+    regex(
+        &RE,
+        r"(?-u:\b)v?(?-u:\d)+(?:\.(?-u:\d)+){2,}[A-Za-z0-9_.-]*(?-u:\b)",
+    )
 }
 
 fn number_word_regex() -> &'static Regex {
@@ -604,7 +607,9 @@ fn alternatives() -> &'static Alternatives {
                 percent_named_end,
                 percent_numbered_end,
                 dollar_named_end,
-                |text, start| simple_regex_end(text, start, regex(&RPG_VAR, r"\\[VNPvnp]\[(?-u:\d)+\]")),
+                |text, start| {
+                    simple_regex_end(text, start, regex(&RPG_VAR, r"\\[VNPvnp]\[(?-u:\d)+\]"))
+                },
                 |text, start| {
                     let rest = text[start..].strip_prefix("\\")?;
                     let c = rest.chars().next()?;
@@ -853,7 +858,10 @@ pub fn identifiers_of(text: &str, strings: bool) -> Vec<String> {
     let mut found: Vec<String> = seen
         .into_iter()
         .filter(|token| {
-            !Regex::new(r"^(?-u:\d)+(?:\.(?-u:\d)+)?$").unwrap().is_match(token) && !abbreviation(token)
+            !Regex::new(r"^(?-u:\d)+(?:\.(?-u:\d)+)?$")
+                .unwrap()
+                .is_match(token)
+                && !abbreviation(token)
         })
         .collect();
     found.sort();
@@ -1149,7 +1157,10 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
         negated: negation_targets(&text),
         hedge_words: hedges,
         conditions,
-        modal_hedges: count_re(&text, regex(&MODALS, r"(?i)(?-u:\b)(?:may|might|could)(?-u:\b)")),
+        modal_hedges: count_re(
+            &text,
+            regex(&MODALS, r"(?i)(?-u:\b)(?:may|might|could)(?-u:\b)"),
+        ),
         possibility: count_re(
             &text,
             regex(&POSSIBILITY, r"(?i)(?-u:\b)(?:may|might|could|can)(?-u:\b)"),

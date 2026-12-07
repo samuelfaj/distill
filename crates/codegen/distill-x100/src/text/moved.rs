@@ -178,7 +178,10 @@ fn facts_of(text: &str, lower: &HashSet<String>) -> Vec<String> {
     static EMAIL: OnceLock<Regex> = OnceLock::new();
     static BRACES: OnceLock<Regex> = OnceLock::new();
     let url_re = regex(&URL, r#"https?://[^\s)\]>"'|]+"#);
-    let email_re = regex(&EMAIL, r"[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+");
+    let email_re = regex(
+        &EMAIL,
+        r"[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+",
+    );
     let urls: Vec<String> = url_re
         .find_iter(text)
         .map(|m| {

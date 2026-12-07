@@ -22,7 +22,10 @@ const CLASSES: [(&str, &str); 5] = [
         "required",
         r"(?-u:\b)must(?-u:\b)|(?-u:\b)shall(?-u:\b)|(?-u:\b)(?:have|has|had)\s+to(?-u:\b)|(?-u:\b)needs?\s+to(?-u:\b)|(?-u:\b)required\s+to(?-u:\b)",
     ),
-    ("recommended", r"(?-u:\b)should(?-u:\b)|(?-u:\b)ought\s+to(?-u:\b)|(?-u:\b)had\s+better(?-u:\b)"),
+    (
+        "recommended",
+        r"(?-u:\b)should(?-u:\b)|(?-u:\b)ought\s+to(?-u:\b)|(?-u:\b)had\s+better(?-u:\b)",
+    ),
     (
         "permitted",
         r"(?-u:\b)may(?-u:\b)|(?-u:\b)can(?-u:\b)|(?-u:\b)(?:allowed|permitted)\s+to(?-u:\b)",

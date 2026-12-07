@@ -67,7 +67,9 @@ impl Stems {
 
 fn word_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?-u:\d)+(?:[.,](?-u:\d)+)+|[\p{L}\p{N}]+(?:['’][\p{L}]+)?").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"(?-u:\d)+(?:[.,](?-u:\d)+)+|[\p{L}\p{N}]+(?:['’][\p{L}]+)?").unwrap()
+    })
 }
 
 fn code_mark() -> &'static Regex {

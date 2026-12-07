@@ -569,7 +569,9 @@ pub(crate) fn in_our_words(text: &str) -> String {
             format!("{}100x text {}{}", &caps[1], &caps[2], &caps[3])
         })
         .into_owned();
-    let help = HELP.get_or_init(|| Regex::new(r"(^|[^A-Za-z0-9_./-])unslop( --help)([^A-Za-z0-9_-]|$)").unwrap());
+    let help = HELP.get_or_init(|| {
+        Regex::new(r"(^|[^A-Za-z0-9_./-])unslop( --help)([^A-Za-z0-9_-]|$)").unwrap()
+    });
     let text = help
         .replace_all(&text, |caps: &regex::Captures<'_>| {
             format!("{}100x text{}{}", &caps[1], &caps[2], &caps[3])

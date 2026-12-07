@@ -373,8 +373,10 @@ const IMPERATIVE_VERBS: &str = "add apply ask attach avoid back be bring build c
 
 fn has_citation(text: &str) -> bool {
     static CITATION: OnceLock<Regex> = OnceLock::new();
-    let re = CITATION
-        .get_or_init(|| Regex::new(r"\[(?-u:\d)+\]|\((?-u:\w)+(?: et al\.)?,? (?-u:\d){4}\)|(?-u:\b)URL(?-u:\b)").unwrap());
+    let re = CITATION.get_or_init(|| {
+        Regex::new(r"\[(?-u:\d)+\]|\((?-u:\w)+(?: et al\.)?,? (?-u:\d){4}\)|(?-u:\b)URL(?-u:\b)")
+            .unwrap()
+    });
     re.is_match(text)
 }
 
@@ -473,10 +475,15 @@ fn build_data() -> Data {
         not_x_its_y: ci(
             r"(?-u:\b)(?:it|this|that|they|these|those)(?:['’]s|['’]re| is| are| was| were)?\s+(?:not|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:a |an |the |about |just |only )?[^.!?;,—–]{1,60}[,;:—–]\s*(?:it['’]s|it is|this is|that['’]s|they['’]re|they are)(?-u:\b)",
         ),
-        no_no_just: ci(r"(?-u:\b)no [a-z]+(?: [a-z]+)?, no [a-z]+(?: [a-z]+)?,? (?:just|only|simply)(?-u:\b)"),
+        no_no_just: ci(
+            r"(?-u:\b)no [a-z]+(?: [a-z]+)?, no [a-z]+(?: [a-z]+)?,? (?:just|only|simply)(?-u:\b)",
+        ),
         rather_than: weighted_ci(&[
             (r"^rather than(?-u:\b)", 0.75),
-            (r"(?-u:\b)(?-u:\w)+ rather than (?:a|an|simply|just|merely)(?-u:\b)", 0.5),
+            (
+                r"(?-u:\b)(?-u:\w)+ rather than (?:a|an|simply|just|merely)(?-u:\b)",
+                0.5,
+            ),
         ]),
         prev_negates: ci(
             r"^(?:this|that|it|these|those|they)\s+(?:doesn['’]t mean|does not mean|(?:isn['’]t|is not|wasn['’]t|was not|aren['’]t|are not|weren['’]t|were not) (?:just|only|merely|simply|about|a|an|the))(?-u:\b)",
@@ -513,7 +520,9 @@ fn build_data() -> Data {
             ci(
                 r"(?-u:\b)in (?:an|the) (?:ever[- ](?:evolving|changing|shifting)|increasingly (?-u:\w)+) (?:world|landscape|era|age|environment)(?-u:\b)",
             ),
-            ci(r"(?-u:\b)in (?:a|an|the) (?:world|era|age|time|landscape) (?:where|of rapid)(?-u:\b)"),
+            ci(
+                r"(?-u:\b)in (?:a|an|the) (?:world|era|age|time|landscape) (?:where|of rapid)(?-u:\b)",
+            ),
             ci(r"(?-u:\b)the (?:truth|reality) is(?-u:\b)"),
             ci(r"(?-u:\b)here['’]s the (?:thing|catch|kicker|truth|deal)(?-u:\b)"),
             ci(r"(?-u:\b)the (?:beauty|magic) of(?-u:\b)"),
@@ -539,7 +548,10 @@ fn build_data() -> Data {
                 r"(?-u:\b)it(?:['’]s| is) (?:(?:important|crucial|essential|vital) to (?:note|mention|remember|recognize|understand)|worth (?:noting|mentioning|remembering|pointing out|emphasi[sz]ing)) that(?-u:\b)",
                 1.5,
             ),
-            (r"(?-u:\b)let['’]s (?:explore|take a (?:closer )?look)(?-u:\b)", 0.5),
+            (
+                r"(?-u:\b)let['’]s (?:explore|take a (?:closer )?look)(?-u:\b)",
+                0.5,
+            ),
             (
                 r"(?-u:\b)in this (?:article|post|guide|tutorial|blog|section|chapter|document|readme),? (?:we(?:['’]ll| will)|i(?:['’]ll| will)|you(?:['’]ll| will)) (?:explore|discuss|dive|delve|unpack|examine|look)(?-u:\b)",
                 0.5,
@@ -554,13 +566,17 @@ fn build_data() -> Data {
             ci(r"(?-u:\b)make no mistake(?-u:\b)"),
             ci(r"(?-u:\b)let me be (?:clear|direct|honest|blunt|frank)(?-u:\b)"),
             ci(r"(?-u:\b)i['’]m not saying(?-u:\b)"),
-            ci(r"(?-u:\b)it['’]s (?:tempting|easy) to (?:think|assume|believe|say|dismiss|treat|see)(?-u:\b)"),
+            ci(
+                r"(?-u:\b)it['’]s (?:tempting|easy) to (?:think|assume|believe|say|dismiss|treat|see)(?-u:\b)",
+            ),
             ci(r"(?-u:\b)you might (?:think|assume|expect|wonder|ask)(?-u:\b)"),
             ci(r"(?-u:\b)some (?:might|may|will) (?:argue|say|think|object)(?-u:\b)"),
             ci(r"(?-u:\b)contrary to (?:popular|common) (?:belief|opinion|wisdom)(?-u:\b)"),
             ci(r"(?-u:\b)it['’]s a common (?:misconception|myth)(?-u:\b)"),
         ],
-        triad: ci(r"(?-u:\b)([a-z][a-z-]{2,40}), ([a-z][a-z-]{2,40}),? (?:and|or) ([a-z][a-z-]{2,40})(?-u:\b)"),
+        triad: ci(
+            r"(?-u:\b)([a-z][a-z-]{2,40}), ([a-z][a-z-]{2,40}),? (?:and|or) ([a-z][a-z-]{2,40})(?-u:\b)",
+        ),
         adjective_end: cs(r"(?:ive|ble|ful|ous|ic|ish|less|ary|ory|ent|ant)$"),
         abstract_end: cs(r"(?:ity|ness|ment|tion|sion|ance|ence|ship|ism)$"),
         em_dash: cs("—"),
@@ -571,7 +587,9 @@ fn build_data() -> Data {
             ci(
                 r"(?-u:\b)(?:could|might|may|can|would)\s+(?:potentially|possibly|perhaps|arguably|conceivably)(?-u:\b)",
             ),
-            ci(r"(?-u:\b)(?:potentially|possibly|arguably|perhaps)\s+(?:could|might|may|can)(?-u:\b)"),
+            ci(
+                r"(?-u:\b)(?:potentially|possibly|arguably|perhaps)\s+(?:could|might|may|can)(?-u:\b)",
+            ),
             ci(r"(?-u:\b)(?:generally|typically|usually|often|normally)\s+tends?\s+to(?-u:\b)"),
             ci(r"(?-u:\b)tends?\s+to\s+(?:generally|typically|usually|often|normally)(?-u:\b)"),
             ci(
@@ -633,7 +651,9 @@ fn build_data() -> Data {
             ),
             ci(r"(?-u:\b)my (?:knowledge|training) (?:cutoff|cut-off|data)(?-u:\b)"),
             ci(r"(?-u:\b)up to my last (?:training|knowledge)(?-u:\b)"),
-            ci(r"(?-u:\b)i (?:don['’]t|do not) have (?:access to|specific information|real-time)(?-u:\b)"),
+            ci(
+                r"(?-u:\b)i (?:don['’]t|do not) have (?:access to|specific information|real-time)(?-u:\b)",
+            ),
             ci(
                 r"(?-u:\b)(?:specific )?(?:details|information|data) (?:about [^.!?]{1,60} )?(?:are|is|remain|remains) (?:limited|scarce|unclear|unavailable|sparse)(?-u:\b)",
             ),
@@ -671,7 +691,9 @@ fn build_data() -> Data {
             ci(
                 r"(?-u:\b)the (?:table|list|following|section|chart|figure|diagram) (?:below|above) (?:shows?|compares?|lists?|outlines?|summari[sz]es?|provides?|illustrates?)(?-u:\b)",
             ),
-            ci(r"(?-u:\b)as (?:mentioned|discussed|noted|stated) (?:earlier|above|previously|before)(?-u:\b)"),
+            ci(
+                r"(?-u:\b)as (?:mentioned|discussed|noted|stated) (?:earlier|above|previously|before)(?-u:\b)",
+            ),
             ci(
                 r"(?-u:\b)the following (?:section|sections|table|list|steps|paragraphs?) (?:outline|outlines|provides?|describes?|shows?|covers?|explains?)(?-u:\b)",
             ),
@@ -711,8 +733,14 @@ fn build_data() -> Data {
             ),
             (r"(?-u:\b)pav(?:es|ed|ing) the way (?:for|to)(?-u:\b)", 1.5),
             (r"(?-u:\b)shaping the future of(?-u:\b)", 2.0),
-            (r"(?-u:\b)the future (?:looks|is) (?:bright|promising)(?-u:\b)", 2.0),
-            (r"(?-u:\b)continues? to (?:inspire|captivate|resonate)(?-u:\b)", 1.5),
+            (
+                r"(?-u:\b)the future (?:looks|is) (?:bright|promising)(?-u:\b)",
+                2.0,
+            ),
+            (
+                r"(?-u:\b)continues? to (?:inspire|captivate|resonate)(?-u:\b)",
+                1.5,
+            ),
             (r"(?-u:\b)setting the stage for(?-u:\b)", 1.5),
             (r"(?-u:\b)a (?:watershed|defining) moment(?-u:\b)", 2.0),
             (r"(?-u:\b)has become increasingly(?-u:\b)", 1.0),
@@ -720,9 +748,15 @@ fn build_data() -> Data {
                 r"(?-u:\b)growing (?:recognition|awareness|importance|demand) (?:of|for|that)(?-u:\b)",
                 1.0,
             ),
-            (r"(?-u:\b)(?:broader|wider) (?:implications|significance)(?-u:\b)", 1.0),
+            (
+                r"(?-u:\b)(?:broader|wider) (?:implications|significance)(?-u:\b)",
+                1.0,
+            ),
             (r"(?-u:\b)in the realm of(?-u:\b)", 1.0),
-            (r"(?-u:\b)contribut(?:e|es|ing) meaningfully to(?-u:\b)", 1.5),
+            (
+                r"(?-u:\b)contribut(?:e|es|ing) meaningfully to(?-u:\b)",
+                1.5,
+            ),
             (r"(?-u:\b)the advancement of(?-u:\b)", 0.75),
         ]),
         association: vec![
@@ -787,9 +821,13 @@ fn build_data() -> Data {
             ci(
                 r"(?-u:\b)is (?:widely|generally|commonly) (?:regarded|considered|recognized|recognised|seen|viewed|acknowledged) as(?-u:\b)",
             ),
-            ci(r"(?-u:\b)according to (?:some|many|experts|industry|observers|critics|analysts)(?-u:\b)"),
+            ci(
+                r"(?-u:\b)according to (?:some|many|experts|industry|observers|critics|analysts)(?-u:\b)",
+            ),
             ci(r"(?-u:\b)has been (?:described|called|hailed|praised|lauded) as(?-u:\b)"),
-            ci(r"(?-u:\b)is (?:often|frequently) (?:described|called|hailed|seen|viewed) as(?-u:\b)"),
+            ci(
+                r"(?-u:\b)is (?:often|frequently) (?:described|called|hailed|seen|viewed) as(?-u:\b)",
+            ),
         ],
         copula: weighted_ci(&[
             (r"(?-u:\b)(?:serves|stands) as (?:a|an|the)(?-u:\b)", 1.5),
@@ -815,12 +853,18 @@ fn build_data() -> Data {
                 1.5,
             ),
             (r"(?-u:\b)on your (?:(?-u:\w)+ )?journey(?-u:\b)", 1.5),
-            (r"(?-u:\b)unlock the (?:power|potential|magic|secrets?) of(?-u:\b)", 1.5),
+            (
+                r"(?-u:\b)unlock the (?:power|potential|magic|secrets?) of(?-u:\b)",
+                1.5,
+            ),
             (
                 r"(?-u:\b)a world of (?:possibilit(?:y|ies)|opportunit(?:y|ies)|wonders?|adventures?)(?-u:\b)",
                 1.5,
             ),
-            (r"(?-u:\b)take your (?-u:\w)+ to the next level(?-u:\b)", 1.5),
+            (
+                r"(?-u:\b)take your (?-u:\w)+ to the next level(?-u:\b)",
+                1.5,
+            ),
             (r"(?-u:\b)please wait while we(?-u:\b)", 1.0),
             (r"(?-u:\b)awaits?(?-u:\b)", 1.0),
             (r"(?-u:\b)immersive(?-u:\b)", 1.0),
@@ -842,7 +886,10 @@ fn build_data() -> Data {
             r"(?-u:\b)(?:Elara(?: Voss)?|Kael(?:en)?|Seraphina|Elowen|Eldoria|Eldermere|Whispering (?:Woods|Forest))(?-u:\b)",
         ),
         fiction_cliches: weighted_ci(&[
-            (r"(?-u:\b)whispering (?:woods|forest|trees|winds?|shadows)(?-u:\b)", 1.0),
+            (
+                r"(?-u:\b)whispering (?:woods|forest|trees|winds?|shadows)(?-u:\b)",
+                1.0,
+            ),
             (
                 r"(?-u:\b)dance of (?:light|shadows?|light and (?:shadows?|dark(?:ness)?))(?-u:\b)",
                 1.0,
@@ -859,7 +906,10 @@ fn build_data() -> Data {
             ),
             (r"(?-u:\b)ancient (?:magic|secrets|evil|power)(?-u:\b)", 1.0),
             (r"(?-u:\b)forgotten secrets(?-u:\b)", 1.0),
-            (r"(?-u:\b)countless (?:ages|generations|years|centuries)(?-u:\b)", 1.0),
+            (
+                r"(?-u:\b)countless (?:ages|generations|years|centuries)(?-u:\b)",
+                1.0,
+            ),
             (
                 r"(?-u:\b)(?:this|that) (?:was|is) (?:only|just) the beginning(?-u:\b)",
                 1.0,
@@ -869,11 +919,21 @@ fn build_data() -> Data {
         semicolon: vec![cs(";")],
         wordy: vocab::WORDY_PHRASES
             .iter()
-            .map(|(source, swap)| (ci(&format!(r"(?-u:\b){source}(?-u:\b)")), (*swap).to_owned()))
+            .map(|(source, swap)| {
+                (
+                    ci(&format!(r"(?-u:\b){source}(?-u:\b)")),
+                    (*swap).to_owned(),
+                )
+            })
             .collect(),
         plain: vocab::PLAIN_WORDS
             .iter()
-            .map(|(source, swap)| (ci(&format!(r"(?-u:\b){source}(?-u:\b)")), (*swap).to_owned()))
+            .map(|(source, swap)| {
+                (
+                    ci(&format!(r"(?-u:\b){source}(?-u:\b)")),
+                    (*swap).to_owned(),
+                )
+            })
             .collect(),
         idioms: vocab::IDIOMS
             .iter()
@@ -890,7 +950,10 @@ fn build_data() -> Data {
             ci(r"^(?:oops|whoops|uh[- ]oh)(?-u:\b)"),
             ci(r"(?-u:\b)please try again later(?-u:\b)"),
         ],
-        click_here: vec![ci(r"(?-u:\b)click here(?-u:\b)"), ci(r"(?-u:\b)read more here(?-u:\b)")],
+        click_here: vec![
+            ci(r"(?-u:\b)click here(?-u:\b)"),
+            ci(r"(?-u:\b)read more here(?-u:\b)"),
+        ],
         courtesy: weighted_ci(&[
             (
                 r"(?-u:\b)thank(?:s| you) (?:so|very) much for (?:reaching out|contacting (?:us|me)|getting in touch|your (?:email|message|inquiry|enquiry|interest|feedback|report))(?-u:\b)",
@@ -966,7 +1029,10 @@ fn build_data() -> Data {
                 r"(?-u:\b)i (?:am|['’]m) writing to (?:inquire|enquire|follow up|let you know|inform you|reach out)(?-u:\b)",
                 0.75,
             ),
-            (r"(?-u:\b)i wanted to (?:reach out|touch base|circle back)(?-u:\b)", 1.0),
+            (
+                r"(?-u:\b)i wanted to (?:reach out|touch base|circle back)(?-u:\b)",
+                1.0,
+            ),
             (
                 r"(?-u:\b)i wanted to (?:provide|share|give) (?:you |everyone |the team )?(?:with )?(?:an? )?(?:quick |brief |short )?(?:update|overview|summary)(?-u:\b)",
                 1.25,
@@ -1029,7 +1095,10 @@ fn build_data() -> Data {
                 r"(?-u:\b)(?:my|the) (?:skills|experience|background|qualifications|expertise)(?: and (?:skills|experience|background|qualifications|expertise))? (?:align|aligns|match|matches) (?:perfectly|well|closely|seamlessly) with(?-u:\b)",
                 1.5,
             ),
-            (r"(?-u:\b)i am (?:confident|certain|sure) that (?:i|my)(?-u:\b)", 1.0),
+            (
+                r"(?-u:\b)i am (?:confident|certain|sure) that (?:i|my)(?-u:\b)",
+                1.0,
+            ),
             (
                 r"(?-u:\b)my (?:enthusiastic|keen|strong|sincere|genuine|deep) (?:interest|enthusiasm|excitement)(?-u:\b)",
                 2.0,

@@ -250,10 +250,12 @@ fn parse_key(text: &str) -> Result<Value, Fail> {
         }
         let kind = string(item.get("kind"));
         if kind != "real" && !matches!(kind.as_str(), "planted" | "identical") {
+            let shown = match item.get("kind") {
+                Some(value) => serde_json::to_string(value).unwrap_or_default(),
+                None => "undefined".to_owned(),
+            };
             return Err(bad(format!(
-                "{id} has kind {}, which is not real, planted or identical",
-                serde_json::to_string(&item.get("kind").cloned().unwrap_or(Value::Null))
-                    .unwrap_or_default()
+                "{id} has kind {shown}, which is not real, planted or identical"
             )));
         }
         if !item.get("brief").is_some_and(Value::is_string) {
@@ -1764,6 +1766,13 @@ mod tests {
                 .message
                 .contains("two different names")
         );
+    }
+
+    #[test]
+    fn a_pair_without_a_kind_prints_undefined() {
+        let error = parse_key(r#"{"version":1,"arms":["a","b"],"items":[{"id":"pair-01"}]}"#)
+            .expect_err("missing kind");
+        assert!(error.message.contains("pair-01 has kind undefined"));
     }
 
     #[test]

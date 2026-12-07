@@ -67,6 +67,7 @@ impl SessionActor {
                     cwd.join(path)
                 }
             })
+            .filter(|path| path.is_file())
             .filter_map(|path| distill_x100::harness::relative_to(&root, &path))
             .filter_map(|relative| distill_x100::harness::write_notice(&root, &global, &relative))
             .collect();
@@ -390,6 +391,52 @@ mod tests {
             !calls.contains(project.path().to_str().unwrap()),
             "a result that wrote no files still ran git: {calls}"
         );
+    }
+
+    /// A move leaves the old path gone; a notice for it would send the model
+    /// to waive or cover a file that no longer exists.
+    #[cfg(unix)]
+    #[serial_test::serial]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_moved_file_gets_a_notice_for_its_new_path_only() {
+        use distill_tools::types::output::{
+            ApplyPatchFileResult, ApplyPatchOutput, ToolOutput,
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = distill_test_support::EnvGuard::set("X100_HOME", home.path());
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join("src")).unwrap();
+        std::fs::write(project.path().join("src/b.rs"), "fn b() {}\n").unwrap();
+        let output = ToolOutput::ApplyPatch(ApplyPatchOutput::Success {
+            files: vec![ApplyPatchFileResult {
+                path: project.path().join("src/a.rs"),
+                action: "moved".to_owned(),
+                old_text: Some("fn a() {}\n".to_owned()),
+                new_text: "fn b() {}\n".to_owned(),
+                move_to: Some(project.path().join("src/b.rs")),
+            }],
+            tool_output_for_prompt: "Moved src/a.rs -> src/b.rs".to_owned(),
+        });
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut actor = super::support::plain_actor().await;
+                actor
+                    .execution_mode
+                    .store(distill_tool_types::ExecutionMode::X100);
+                actor.tool_context.cwd =
+                    distill_paths::AbsPathBuf::new(project.path().to_path_buf()).unwrap();
+                assert!(actor.x100_proof_enforced());
+                let notice = actor
+                    .x100_write_notice(&output)
+                    .expect("the new path still gets a notice");
+                assert!(notice.contains("src/b.rs"), "{notice}");
+                assert!(
+                    !notice.contains("src/a.rs"),
+                    "the old path of a move is gone: {notice}"
+                );
+            })
+            .await;
     }
 
     /// The patch's files are relative to the git top level, which can sit

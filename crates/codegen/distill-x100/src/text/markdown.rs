@@ -357,7 +357,7 @@ fn parse_icu(inner: &str) -> Option<Icu> {
 
 fn parse_branches(source: &str) -> Vec<(String, String)> {
     static SELECTOR: OnceLock<Regex> = OnceLock::new();
-    let selector = re(&SELECTOR, r"\s*([^\s{}]+)\s*");
+    let selector = re(&SELECTOR, r"^\s*([^\s{}]+)\s*");
     let mut branches = Vec::new();
     let mut at = 0usize;
     while at < source.len() {
@@ -1234,5 +1234,14 @@ mod tests {
             .map(|line| (*line).to_owned())
             .collect();
         assert_eq!(table_row_flags(&lines), [false, false, false]);
+    }
+
+    #[test]
+    fn icu_branches_must_start_at_the_selector_position() {
+        let groups = super::groups_of("{n, plural, one {x} {y}}");
+        let icu = groups[0].icu.as_ref().unwrap();
+        assert_eq!(icu.branches, [("one".to_owned(), "x".to_owned())]);
+        let groups = super::groups_of("{n, plural, {x} one {y}}");
+        assert!(groups[0].icu.as_ref().unwrap().branches.is_empty());
     }
 }

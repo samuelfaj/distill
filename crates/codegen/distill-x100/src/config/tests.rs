@@ -339,6 +339,10 @@ fn a_json_typo_is_worded_the_way_node_words_it() {
             "Expected ',' or '}' after property value in JSON at position 6 (line 1 column 7)",
         ),
         (
+            "{\"name\":\"café\" \"x\":1}",
+            "Expected ',' or '}' after property value in JSON at position 15 (line 1 column 16)",
+        ),
+        (
             "{",
             "Expected property name or '}' in JSON at position 1 (line 1 column 2)",
         ),

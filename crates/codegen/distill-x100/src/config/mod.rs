@@ -483,7 +483,7 @@ pub(crate) fn json_error_reason(error: &serde_json::Error, text: &str) -> String
     let reason = message.split(" at line ").next().unwrap_or(&message);
     let line = error.line().max(1);
     let line_start = char_index(text, line, 1);
-    let column = error.column();
+    let column = char_column(text, line, error.column());
     let eof = reason.starts_with("EOF");
     let position = char_index(text, line, column) + usize::from(eof);
     let at = format!(
@@ -571,6 +571,27 @@ pub(crate) fn json_error_reason(error: &serde_json::Error, text: &str) -> String
         }
         _ => message,
     }
+}
+
+// serde_json counts columns in bytes; Node counts characters.
+fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
+    let mut start = 0;
+    for _ in 1..line {
+        match text[start..].find('\n') {
+            Some(offset) => start += offset + 1,
+            None => return 1,
+        }
+    }
+    let mut remaining = byte_column.saturating_sub(1);
+    let mut chars = 0;
+    for c in text[start..].chars() {
+        if remaining < c.len_utf8() {
+            break;
+        }
+        remaining -= c.len_utf8();
+        chars += 1;
+    }
+    chars + 1
 }
 
 fn char_index(text: &str, line: usize, column: usize) -> usize {

@@ -958,24 +958,18 @@ pub fn capture(folder: &Path, out_dir: &Path) -> Result<Captured, Fail> {
         let mut page = browser.new_page()?;
         page.set_viewport(width, height, density, name == "phone", name == "phone")?;
         page.goto(&url, 30_000)?;
+        crate::shots::checks::settle_animations(&mut page);
+        for text in crate::shots::checks::collect_strings(&mut page) {
+            if !rendered.contains(&text) {
+                rendered.push(text);
+            }
+        }
         let png = page.screenshot(false)?;
         let file = out_dir.join(format!(
             "custom-{width}x{height}-{density:.0}x__initial.png"
         ));
         fs::write(&file, png)?;
         screens.push(file);
-        if rendered.is_empty() {
-            let text = page
-                .evaluate("document.body ? document.body.innerText : ''")
-                .unwrap_or(Value::String(String::new()));
-            if let Some(text) = text.as_str() {
-                rendered = text
-                    .split('\n')
-                    .filter(|line| !line.trim().is_empty())
-                    .map(|line| line.trim().to_owned())
-                    .collect();
-            }
-        }
     }
     Ok(Captured { screens, rendered })
 }
@@ -1446,6 +1440,38 @@ mod tests {
             true,
         );
         assert!(!allowed.iter().any(|entry| entry.word == "mockup"));
+    }
+
+    #[test]
+    fn the_rendered_text_comes_from_every_viewport() {
+        if crate::shots::find_browser().is_none() {
+            println!("no browser found; skipping the rendered text test");
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let folder = temp.path().join("page");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(
+            folder.join("index.html"),
+            include_str!("fixtures/viewports.html"),
+        )
+        .expect("page");
+        let captured = capture(&folder, &temp.path().join("screens")).expect("capture");
+        for text in ["Common copy", "Phone only", "Wide only"] {
+            assert!(
+                captured.rendered.iter().any(|shown| shown == text),
+                "{text} missing from {:?}",
+                captured.rendered
+            );
+        }
+        assert_eq!(
+            captured
+                .rendered
+                .iter()
+                .filter(|text| text.as_str() == "Common copy")
+                .count(),
+            1
+        );
     }
 
     #[test]

@@ -219,7 +219,7 @@ pub fn resolve_target(target: &str, cwd: &Path) -> Result<String, Fail> {
     if scheme.is_match(target) {
         return Ok(target.to_owned());
     }
-    let local = Regex::new(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(/|$)").expect("pattern");
+    let local = Regex::new(r"^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$)").expect("pattern");
     if local.is_match(target) {
         return Ok(format!("http://{target}"));
     }
@@ -1658,6 +1658,11 @@ mod tests {
                 .ends_with("site/index.html")
         );
         assert!(resolve_target("nope.html", temp.path()).is_err());
+        let error = resolve_target("localhost:٣٠٠٠", temp.path()).expect_err("non-ASCII port");
+        assert_eq!(
+            error.message,
+            "localhost:٣٠٠٠ is not a URL and no such file exists."
+        );
     }
 
     #[test]

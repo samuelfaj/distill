@@ -1136,11 +1136,13 @@ impl SessionActor {
                     .collect()
             })
             .unwrap_or_default();
+        // No answer from the coordinator is not "nothing outstanding": treat
+        // unknown as busy, so the 100x run driver never continues past it.
         let outstanding_live = self
             .outstanding_reply_for_prompt(prompt_id)
             .await
             .map(|r| r.live_ids.len())
-            .unwrap_or(0);
+            .unwrap_or(1);
         let incomplete_terminal_tasks = bridge
             .list_background_tasks()
             .await

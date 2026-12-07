@@ -812,6 +812,7 @@ impl LocalTerminalActor {
                     cwd: cwd.to_path_buf(),
                     snapshot: String::new(),
                     shell,
+                    keeps_path: shell_state::policy_keeps_path(self.shell_env_policy.as_ref()),
                 });
             }
         }
@@ -3255,6 +3256,25 @@ fn apply_child_env(
     login_env: Option<&HashMap<String, String>>,
     request_env: &HashMap<String, String>,
 ) {
+    apply_child_env_with_shim(
+        cmd,
+        policy,
+        login_env,
+        request_env,
+        distill_x100::harness::shim_dir().as_deref(),
+    );
+}
+
+/// Prepend `shim` last, so a login `PATH` or a policy `PATH` cannot bury it,
+/// and only when the policy lets `PATH` through.
+#[cfg(unix)]
+fn apply_child_env_with_shim(
+    cmd: &mut tokio::process::Command,
+    policy: Option<&crate::util::ShellEnvironmentPolicy>,
+    login_env: Option<&HashMap<String, String>>,
+    request_env: &HashMap<String, String>,
+    shim: Option<&std::path::Path>,
+) {
     let active_policy = policy.filter(|p| !p.is_noop());
     crate::util::shell_env_policy::install_policy_base_env(cmd, active_policy);
     layer_login_env_vars(cmd, login_env, active_policy);
@@ -3262,6 +3282,16 @@ fn apply_child_env(
     layer_request_env(cmd, request_env, active_policy);
     cmd.envs(crate::util::pager_env());
     layer_login_path(cmd, login_env, active_policy);
+    if let Some(dir) = shim
+        && shell_state::policy_keeps_path(active_policy)
+    {
+        let base = if active_policy.is_some() {
+            distill_tty_utils::PathBase::ExplicitOnly
+        } else {
+            distill_tty_utils::PathBase::Process
+        };
+        distill_tty_utils::prepend_child_path(cmd.as_std_mut(), dir, base);
+    }
     crate::util::apply_grok_agent_marker(cmd);
 }
 
@@ -3345,6 +3375,12 @@ fn spawn_shell_command(
             distill_tty_utils::PathBase::Process
         };
         distill_tty_utils::prepend_bundled_git_path(cmd.as_std_mut(), path_base);
+        // The 100x shim goes before everything, after the login/system PATH is in place.
+        if shell_state::policy_keeps_path(active_policy)
+            && let Some(dir) = distill_x100::harness::shim_dir()
+        {
+            distill_tty_utils::prepend_child_path(cmd.as_std_mut(), &dir, path_base);
+        }
 
         // Flags set inline: tokio's creation_flags is a SET, not OR, so the detach
         // helpers don't compose. CREATE_BREAKAWAY_FROM_JOB fails with os error 5 when
@@ -3554,7 +3590,7 @@ mod tests {
         ]);
 
         let mut cmd = tokio::process::Command::new("true");
-        apply_child_env(&mut cmd, Some(&policy), Some(&login), &request);
+        apply_child_env_with_shim(&mut cmd, Some(&policy), Some(&login), &request, None);
         let env: HashMap<String, String> = cmd
             .as_std()
             .get_envs()
@@ -3569,6 +3605,47 @@ mod tests {
         assert_eq!(
             env.get(crate::util::GROK_AGENT_ENV).map(String::as_str),
             Some(crate::util::GROK_AGENT_ENV_VALUE)
+        );
+    }
+
+    /// The 100x shim must be first after the login `PATH` is layered, and a
+    /// policy that drops `PATH` must keep it out.
+    #[cfg(unix)]
+    #[test]
+    fn apply_child_env_puts_the_100x_shim_first_and_only_when_path_survives() {
+        use crate::util::{EnvironmentVariablePattern, ShellEnvironmentPolicy};
+
+        let shim = std::path::Path::new("/opt/100x/bin");
+        let login = HashMap::from([("PATH".to_string(), "/login/bin".to_string())]);
+        let env_path = |cmd: &tokio::process::Command| {
+            cmd.as_std()
+                .get_envs()
+                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+
+        let mut cmd = tokio::process::Command::new("true");
+        apply_child_env_with_shim(&mut cmd, None, Some(&login), &HashMap::new(), Some(shim));
+        let path = env_path(&cmd).expect("PATH set");
+        assert_eq!(
+            std::env::split_paths(&path).next().as_deref(),
+            Some(shim),
+            "{path}"
+        );
+        assert!(std::env::split_paths(&path).any(|p| p == std::path::Path::new("/login/bin")));
+
+        let policy = ShellEnvironmentPolicy {
+            exclude: vec![EnvironmentVariablePattern::new_case_insensitive("PATH")],
+            ..Default::default()
+        };
+        let mut cmd = tokio::process::Command::new("true");
+        apply_child_env_with_shim(&mut cmd, Some(&policy), Some(&login), &HashMap::new(), Some(shim));
+        let path = env_path(&cmd);
+        assert!(
+            path.as_deref()
+                .is_none_or(|path| !path.contains("/opt/100x/bin")),
+            "policy dropped PATH; the shim must not come back: {path:?}"
         );
     }
 

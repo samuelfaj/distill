@@ -77,23 +77,20 @@ impl SessionActor {
         )
     }
 
-    /// The proof gaps of a turn's changed files (relative to the repository
-    /// root `root`), as one block for the rework reminder; `None` when the
-    /// changed code holds or nothing changed that a rule can cover.
+    /// The proof gaps of a turn's changed files (absolute, from the git top
+    /// level), as one block for the rework reminder; `None` when the changed
+    /// code holds or nothing changed that a rule can cover.
     pub(super) fn x100_proof_gaps(
         &self,
         root: &std::path::Path,
-        changed: &[String],
+        changed: &[std::path::PathBuf],
     ) -> Option<String> {
         if !self.x100_proof_enforced() {
             return None;
         }
         let global = distill_x100::paths::global_dir();
         let ledger = distill_x100::harness::ledger_root(root, &global);
-        let changed: Vec<String> = changed
-            .iter()
-            .filter_map(|file| distill_x100::harness::relative_to(&ledger, &root.join(file)))
-            .collect();
+        let changed = relative_changed_files(&ledger, changed);
         let gaps = distill_x100::harness::proof_gaps(&ledger, &global, &changed);
         (!gaps.is_empty()).then(|| {
             gaps.iter()
@@ -107,17 +104,14 @@ impl SessionActor {
     pub(super) fn x100_proof_line(
         &self,
         root: &std::path::Path,
-        changed: &[String],
+        changed: &[std::path::PathBuf],
     ) -> Option<String> {
         if !self.x100_proof_enforced() {
             return None;
         }
         let global = distill_x100::paths::global_dir();
         let ledger = distill_x100::harness::ledger_root(root, &global);
-        let changed: Vec<String> = changed
-            .iter()
-            .filter_map(|file| distill_x100::harness::relative_to(&ledger, &root.join(file)))
-            .collect();
+        let changed = relative_changed_files(&ledger, changed);
         distill_x100::harness::proof_summary(&ledger, &global, &changed)
     }
 
@@ -206,8 +200,9 @@ impl SessionActor {
     pub(super) async fn x100_status_lines(
         &self,
         root: &std::path::Path,
-        changed: &[String],
+        changed: &[std::path::PathBuf],
         reviewed: bool,
+        reviewers: &[String],
     ) -> Vec<String> {
         let proof = self.x100_proof_line(root, changed);
         if !reviewed {
@@ -219,15 +214,53 @@ impl SessionActor {
             .await
             .map(|config| config.model)
             .unwrap_or_default();
-        let judge = match self.x100_judge_model(&session_model) {
-            Some(judge) => format!("Judge: {judge}."),
-            None => format!(
-                "Judge: {session_model}, the model of this chat, so this is a self-review. \
-                 Set [subagents.models] x100-judge to another model for an independent judge."
-            ),
-        };
-        proof.into_iter().chain([judge]).collect()
+        proof
+            .into_iter()
+            .chain([self.judge_line(&session_model, reviewers)])
+            .collect()
     }
+
+    /// Who really judged the turn. Canonical catalog ids settle a configured
+    /// key and a provider slug naming the same model.
+    fn judge_line(&self, session_model: &str, reviewers: &[String]) -> String {
+        judge_line_with_models(session_model, reviewers, &self.models_manager.models())
+    }
+}
+
+/// Changed files as the ledger names them: absolute paths from the git top
+/// level, made relative to the ledger root; files outside it are dropped.
+fn relative_changed_files(ledger: &std::path::Path, changed: &[std::path::PathBuf]) -> Vec<String> {
+    changed
+        .iter()
+        .filter_map(|file| distill_x100::harness::relative_to(ledger, file))
+        .collect()
+}
+
+fn judge_line_with_models(
+    session_model: &str,
+    reviewers: &[String],
+    available: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
+) -> String {
+    let canonical = |model: &str| {
+        crate::agent::config::find_model_by_id(available, model)
+            .map(|entry| entry.info.model.clone())
+            .unwrap_or_else(|| model.to_owned())
+    };
+    let session = canonical(session_model);
+    let mut models: Vec<String> = Vec::new();
+    for reviewer in reviewers {
+        let model = canonical(reviewer);
+        if !models.contains(&model) {
+            models.push(model);
+        }
+    }
+    if models.iter().all(|model| *model == session) {
+        return format!(
+            "Judge: {session_model}, the model of this chat, so this is a self-review. \
+             Set [subagents.models] x100-judge to another model for an independent judge."
+        );
+    }
+    format!("Judge: {}.", models.join(", "))
 }
 
 #[cfg(test)]
@@ -252,5 +285,48 @@ mod tests {
     fn a_result_that_wrote_nothing_has_no_paths() {
         use distill_tools::types::output::{TextOutput, ToolOutput};
         assert!(written_paths(&ToolOutput::Text(TextOutput::from("ok".to_owned()))).is_empty());
+    }
+
+    /// The patch's files are relative to the git top level, which can sit
+    /// above the session cwd; the ledger wants them relative to its root.
+    #[test]
+    fn changed_files_are_relative_to_the_ledger_root_not_the_session_cwd() {
+        let temp = tempfile::tempdir().unwrap();
+        let ledger = temp.path();
+        std::fs::create_dir_all(ledger.join("pkg/src")).unwrap();
+        std::fs::write(ledger.join("pkg/src/a.rs"), "fn a() {}\n").unwrap();
+        let outside = std::env::temp_dir().join("outside-the-ledger-100x.rs");
+        std::fs::write(&outside, "x").unwrap();
+        let changed = vec![ledger.join("pkg/src/a.rs"), outside];
+        assert_eq!(
+            relative_changed_files(ledger, &changed),
+            vec!["pkg/src/a.rs".to_owned()],
+            "a file outside the ledger root is dropped"
+        );
+    }
+
+    /// The Judge line names the model the reviewer really ran on, and a
+    /// catalog key and its slug naming one model compare equal.
+    #[test]
+    fn the_judge_line_names_the_reviewer_model_by_canonical_id() {
+        let entry = |model: &str| crate::agent::config::ModelEntry {
+            info: crate::agent::config::ModelInfo {
+                model: model.to_owned(),
+                ..Default::default()
+            },
+            mtls_cert_dir: None,
+            api_key: None,
+            env_key: None,
+            auth_provider: None,
+            api_base_url: None,
+        };
+        let models = indexmap::IndexMap::from([
+            ("judge-key".to_owned(), entry("judge/slug")),
+            ("session-key".to_owned(), entry("session/slug")),
+        ]);
+        let line = judge_line_with_models("session-key", &["judge-key".to_owned()], &models);
+        assert_eq!(line, "Judge: judge/slug.");
+        let line = judge_line_with_models("session-key", &["session/slug".to_owned()], &models);
+        assert!(line.contains("self-review"), "{line}");
     }
 }

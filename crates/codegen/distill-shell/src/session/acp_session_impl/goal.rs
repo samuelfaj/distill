@@ -3091,7 +3091,7 @@ impl SessionActor {
             return None;
         }
         let x100 = self.execution_mode.load() == distill_tool_types::ExecutionMode::X100;
-        let mut changed_files: Vec<String> = Vec::new();
+        let mut changed_files: Vec<std::path::PathBuf> = Vec::new();
         let snapshot = self
             .jev_ledger
             .borrow()
@@ -3113,7 +3113,14 @@ impl SessionActor {
                     .finish_unreviewed(&format!("turn patch unavailable: {error}")),
                 Ok(patch) if !has_non_prose(&patch.changes.changed_files) => return None,
                 Ok(patch) if x100 => {
-                    changed_files = patch.changes.changed_files.clone();
+                    // The patch's paths are relative to the git top level it
+                    // was taken from, which may be above the session cwd.
+                    changed_files = patch
+                        .changes
+                        .changed_files
+                        .iter()
+                        .map(|file| patch.toplevel.join(file))
+                        .collect();
                     let started = self.jev_ledger.borrow().ultracode_review.started_at();
                     let owns_turn = self.x100_run_owns_turn(started);
                     match self.x100_proof_gaps(&root, &changed_files) {
@@ -3157,8 +3164,13 @@ impl SessionActor {
             }
             NextStep::Finish { status, gaps } => {
                 let extra = if x100 {
-                    let reviewed = self.jev_ledger.borrow().ultracode_review.reviews() > 0;
-                    self.x100_status_lines(&root, &changed_files, reviewed).await
+                    let (reviewed, reviewers) = {
+                        let ledger = self.jev_ledger.borrow();
+                        let state = &ledger.ultracode_review;
+                        (state.judged_reviews() > 0, state.reviewer_models().to_vec())
+                    };
+                    self.x100_status_lines(&root, &changed_files, reviewed, &reviewers)
+                        .await
                 } else {
                     Vec::new()
                 };
@@ -3314,6 +3326,23 @@ impl SessionActor {
             self.resolve_skeptic_panel(&assignment, skeptic_count, &event_tx, &inherit_tool_names)
                 .await
         };
+        if !escalation {
+            // The Judge line names the model each spawned reviewer really ran
+            // on; a fell-open override runs on the session model.
+            let reviewer_models = skeptic_overrides
+                .iter()
+                .map(|override_| {
+                    override_
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| model_id.clone())
+                })
+                .collect();
+            self.jev_ledger
+                .borrow_mut()
+                .ultracode_review
+                .record_reviewers(reviewer_models);
+        }
         let spawner: std::sync::Arc<dyn crate::session::goal_classifier::GoalClassifierSpawner> =
             std::sync::Arc::new(ChannelSpawner {
                 event_tx,
@@ -3419,7 +3448,12 @@ impl SessionActor {
         );
         self.send_update(
             acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(acp::ContentBlock::Text(
-                acp::TextContent::new(final_text_with(status, gaps, extra)),
+                acp::TextContent::new(final_text_with(
+                    status,
+                    gaps,
+                    extra,
+                    self.execution_mode.load() != distill_tool_types::ExecutionMode::X100,
+                )),
             ))),
             None,
         )

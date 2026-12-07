@@ -271,9 +271,33 @@ pub fn continuation_reminder(run: &OpenRun, round: u32) -> String {
     text
 }
 
-/// Whether a final message hands the turn to the owner with a question.
+/// Whether a final message hands the turn to the owner with a question: the
+/// last non-empty paragraph, outside code fences, contains a `?`.
 pub fn asks_the_owner(final_message: &str) -> bool {
-    final_message.trim_end().ends_with('?')
+    let mut paragraph: Vec<&str> = Vec::new();
+    let mut last: Vec<&str> = Vec::new();
+    let mut in_fence = false;
+    for line in final_message.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if line.trim().is_empty() {
+            if !paragraph.is_empty() {
+                last = std::mem::take(&mut paragraph);
+            }
+        } else {
+            paragraph.push(line);
+        }
+    }
+    if !paragraph.is_empty() {
+        last = paragraph;
+    }
+    last.join("\n").contains('?')
 }
 
 /// Records a subagent that ran for a project in `.100x/helpers.jsonl`, in the
@@ -541,7 +565,11 @@ mod tests {
         fs::write(temp.path().join(".100x/finished.json"), "{}").expect("finished");
         assert!(open_run(temp.path(), &global).is_none());
         assert!(asks_the_owner("Which palette do you want?\n"));
+        assert!(asks_the_owner("Which one? Tell me."));
         assert!(!asks_the_owner("Done."));
+        assert!(!asks_the_owner("Which palette?\n\nDone."));
+        assert!(!asks_the_owner("Run this:\n```\nwhich? none\n```\nDone."));
+        assert!(asks_the_owner("```\ncode\n```\nWhich palette?"));
     }
 
     #[test]

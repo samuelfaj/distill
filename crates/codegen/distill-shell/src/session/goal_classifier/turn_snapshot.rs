@@ -47,6 +47,9 @@ pub(crate) struct TurnPatch {
     pub changes: CapturedChanges,
     /// The diff is against HEAD, so it may hold changes made before the turn.
     pub may_include_earlier: bool,
+    /// The git top level the patch was taken from; `changes.changed_files`
+    /// are relative to it, not to the session cwd.
+    pub toplevel: std::path::PathBuf,
 }
 
 enum GitError {
@@ -235,6 +238,7 @@ pub(crate) async fn capture_turn_patch(
                 changed_files,
             },
             may_include_earlier,
+            toplevel: top,
         })
     };
     tokio::time::timeout(TURN_PATCH_TIMEOUT, capture)

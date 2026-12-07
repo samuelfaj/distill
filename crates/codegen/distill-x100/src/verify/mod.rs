@@ -14,6 +14,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -829,22 +830,43 @@ fn take_output(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
 
 /// Keeps the head: `spawnSync` reports an overflow but keeps what it collected
 /// from the start, and an early `FAIL` line is where the reason is.
-fn take_head(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
+fn take_head(shared: &Mutex<Vec<u8>>, chunk: &[u8], cap: usize) -> bool {
     if let Ok(mut bytes) = shared.lock() {
-        let room = ROW_OUTPUT_CAP.saturating_sub(bytes.len());
+        let room = cap.saturating_sub(bytes.len());
         bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        chunk.len() > room
+    } else {
+        false
     }
 }
 
-fn read_pipe(mut stream: impl Read, shared: Arc<Mutex<Vec<u8>>>, capture: Capture) {
+fn read_pipe(
+    mut stream: impl Read,
+    shared: Arc<Mutex<Vec<u8>>>,
+    capture: Capture,
+    cap: usize,
+    overflow: Option<Arc<AtomicBool>>,
+) {
     let mut buffer = [0_u8; 8192];
     loop {
         match stream.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(count) => match capture {
-                Capture::Streamed => take_output(&shared, &buffer[..count]),
-                Capture::Split => take_head(&shared, &buffer[..count]),
-            },
+            Ok(0) => break,
+            Ok(count) => {
+                let over = match capture {
+                    Capture::Streamed => {
+                        take_output(&shared, &buffer[..count]);
+                        false
+                    }
+                    Capture::Split => take_head(&shared, &buffer[..count], cap),
+                };
+                if over {
+                    if let Some(flag) = &overflow {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    break;
+                }
+            }
+            Err(_) => break,
         }
     }
 }
@@ -897,6 +919,20 @@ pub(crate) fn run_command_with(
     timeout: Duration,
     capture: Capture,
 ) -> Result<Ran, Fail> {
+    run_command_with_cap(cwd, command, timeout, capture, ROW_OUTPUT_CAP)
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child and its process group are waited on, or killed on timeout or when its output overflows, before the function returns"
+)]
+fn run_command_with_cap(
+    cwd: &Path,
+    command: &str,
+    timeout: Duration,
+    capture: Capture,
+    cap: usize,
+) -> Result<Ran, Fail> {
     let started = Instant::now();
     let mut process = if cfg!(windows) {
         // `cmd` reads its own command line, so quotes inside the command have
@@ -929,18 +965,21 @@ pub(crate) fn run_command_with(
     let pid = child.id();
     let guard = crate::signals::on_interrupt(move || kill_group(pid));
     let shared = Arc::new(Mutex::new(Vec::new()));
+    let overflow = (capture == Capture::Split).then(|| Arc::new(AtomicBool::new(false)));
     let errors = (capture == Capture::Split).then(|| Arc::new(Mutex::new(Vec::new())));
     let out_buffer = Arc::clone(&shared);
     let err_buffer = errors
         .as_ref()
         .map_or_else(|| Arc::clone(&shared), Arc::clone);
+    let out_overflow = overflow.clone();
     let out_reader = child.stdout.take().map(|stream| {
         let shared = Arc::clone(&out_buffer);
-        std::thread::spawn(move || read_pipe(stream, shared, capture))
+        std::thread::spawn(move || read_pipe(stream, shared, capture, cap, out_overflow))
     });
+    let err_overflow = overflow.clone();
     let err_reader = child.stderr.take().map(|stream| {
         let shared = Arc::clone(&err_buffer);
-        std::thread::spawn(move || read_pipe(stream, shared, capture))
+        std::thread::spawn(move || read_pipe(stream, shared, capture, cap, err_overflow))
     });
     let pipes_done = || {
         out_reader
@@ -951,7 +990,18 @@ pub(crate) fn run_command_with(
                 .is_none_or(|reader| reader.is_finished())
     };
     let mut timed_out = false;
+    let mut overflowed = false;
     let status = loop {
+        if overflow
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        {
+            kill_group(pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            overflowed = true;
+            break None;
+        }
         let exited = child.try_wait()?;
         if exited.is_some() && pipes_done() {
             break exited;
@@ -968,7 +1018,7 @@ pub(crate) fn run_command_with(
     // A descendant that left the group keeps the pipe open, so after a timeout
     // the readers are left to finish on their own and the run returns what it
     // has read; `spawnSync` closes its pipes at the deadline too.
-    if !timed_out {
+    if !timed_out && !overflowed {
         for reader in [out_reader, err_reader].into_iter().flatten() {
             let _ = reader.join();
         }
@@ -2407,6 +2457,23 @@ mod tests {
         assert_eq!(ran.status, Some(0));
         assert_eq!(ran.output, "");
         assert!(ran.seconds < 3.0, "cat ran for {} s", ran.seconds);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_past_the_cap_kills_the_child_and_leaves_no_exit_status() {
+        let ran = run_command_with_cap(
+            &std::env::temp_dir(),
+            "i=0; while [ $i -lt 4000 ]; do printf 'aaaaaaaaaa'; i=$((i+1)); done",
+            Duration::from_secs(30),
+            Capture::Split,
+            1024,
+        )
+        .expect("runs");
+        assert!(ran.output.len() <= 1024, "kept {} bytes", ran.output.len());
+        assert_eq!(ran.status, None, "an overflowed run has no exit status");
+        assert!(!ran.timed_out, "an overflow is not a timeout");
+        assert!(ran.seconds < 5.0, "the run took {} s", ran.seconds);
     }
 
     #[cfg(unix)]

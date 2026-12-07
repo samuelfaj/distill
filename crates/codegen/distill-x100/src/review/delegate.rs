@@ -5,21 +5,17 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::{Fail, config};
+use crate::config::helper;
 
 fn text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => {
-            let clean: String = text
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect::<String>()
-                .to_lowercase();
-            (!clean.is_empty()).then_some(clean)
-        }
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
-        Value::Bool(value) => Some(value.to_string().to_lowercase()),
-        Value::Number(value) => Some(value.to_string()),
-    }
+    let raw = match value {
+        Value::String(text) => text.clone(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(value) => value.to_string(),
+        Value::Null | Value::Array(_) | Value::Object(_) => return None,
+    };
+    let clean = helper::clean(&raw);
+    (!clean.is_empty()).then_some(clean)
 }
 
 fn fold(id: &str) -> String {
@@ -169,11 +165,11 @@ fn flag_values(command: &str, flag: &str) -> Vec<String> {
 fn hard_codes_max(command: &str) -> bool {
     flag_values(command, "context")
         .iter()
-        .any(|value| max_window(&[value.to_lowercase()]).is_some_and(|(_, readable)| readable))
+        .any(|value| max_window(&[helper::clean(value)]).is_some_and(|(_, readable)| readable))
 }
 
 fn same_id(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
+    text(&Value::String(a.to_owned())) == text(&Value::String(b.to_owned()))
 }
 
 /// Refuses a target that asks for MAX mode, a setting twice or a value that is not text.
@@ -450,6 +446,28 @@ mod tests {
             .message
             .contains("MAX mode")
         );
+    }
+
+    #[test]
+    fn compatibility_forms_and_invisible_characters_do_not_hide_a_max_window_or_a_locked_model() {
+        let provider = json!("cursor");
+        let provider = Some(&provider);
+        for command in ["judge --context 1ｍ", "judge --context 1\u{200B}m"] {
+            assert!(
+                check_command(command, provider, "review", None)
+                    .expect_err(command)
+                    .message
+                    .contains("MAX mode"),
+                "{command}"
+            );
+        }
+        check_command(
+            "judge --model \"Ｍuse-Wonder-1.0\"",
+            provider,
+            "review",
+            Some("muse-wonder-1.0 reasoning_effort=max"),
+        )
+        .expect("the compatibility form is the locked model");
     }
 
     #[test]

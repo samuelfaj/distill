@@ -47,7 +47,7 @@ fn nfkc(value: &str) -> String {
     out
 }
 
-fn clean(value: &str) -> String {
+pub(crate) fn clean(value: &str) -> String {
     let folded = nfkc(value).to_lowercase();
     let mut out = String::with_capacity(folded.len());
     for c in folded.chars() {

@@ -481,11 +481,18 @@ fn normalize_numbers(value: Value) -> Value {
 pub(crate) fn json_error_reason(error: &serde_json::Error, text: &str) -> String {
     let message = error.to_string();
     let reason = message.split(" at line ").next().unwrap_or(&message);
-    let line = error.line().max(1);
-    let line_start = char_index(text, line, 1);
-    let column = error.column();
+    let mut line = error.line().max(1);
+    let raw_column = error.column();
     let eof = reason.starts_with("EOF");
-    let position = char_index(text, line, column) + usize::from(eof);
+    let position = if raw_column == 0 && line > 1 {
+        // serde_json points just past a bad control character, at the start of the next line.
+        line -= 1;
+        char_index(text, line + 1, 1).saturating_sub(1)
+    } else {
+        let column = char_column(text, line, raw_column);
+        char_index(text, line, column) + usize::from(eof)
+    };
+    let line_start = char_index(text, line, 1);
     let at = format!(
         "at position {position} (line {line} column {})",
         position.saturating_sub(line_start) + 1
@@ -500,8 +507,14 @@ pub(crate) fn json_error_reason(error: &serde_json::Error, text: &str) -> String
     let token = || match text.chars().nth(position) {
         Some(c) => {
             let chars = text.chars().collect::<Vec<_>>();
-            let start = position.saturating_sub(10);
-            let end = (position + 10).min(chars.len());
+            let (start, end) = if chars.len() <= 20 {
+                (0, chars.len())
+            } else {
+                (
+                    position.saturating_sub(10),
+                    (position + 10).min(chars.len()),
+                )
+            };
             let snippet = chars[start..end].iter().collect::<String>();
             format!(
                 "Unexpected token '{c}', {}\"{snippet}\"{} is not valid JSON",
@@ -565,6 +578,27 @@ pub(crate) fn json_error_reason(error: &serde_json::Error, text: &str) -> String
         }
         _ => message,
     }
+}
+
+// serde_json counts columns in bytes; Node counts characters.
+fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
+    let mut start = 0;
+    for _ in 1..line {
+        match text[start..].find('\n') {
+            Some(offset) => start += offset + 1,
+            None => return 1,
+        }
+    }
+    let mut remaining = byte_column.saturating_sub(1);
+    let mut chars = 0;
+    for c in text[start..].chars() {
+        if remaining < c.len_utf8() {
+            break;
+        }
+        remaining -= c.len_utf8();
+        chars += 1;
+    }
+    chars + 1
 }
 
 fn char_index(text: &str, line: usize, column: usize) -> usize {

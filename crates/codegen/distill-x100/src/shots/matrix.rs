@@ -10,6 +10,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::args::Parsed;
 use crate::paths;
 use crate::{CmdResult, Ctx, Fail, args};
 
@@ -305,7 +306,8 @@ pub fn parse_steps(value: Option<&str>, cwd: &Path) -> Result<Vec<Value>, Fail> 
                 "Steps file {value} does not exist. Pass a JSON file or an inline JSON array."
             )));
         }
-        fs::read_to_string(file)?
+        // Node's readFileSync decodes invalid UTF-8 with U+FFFD instead of failing.
+        String::from_utf8_lossy(&fs::read(file)?).into_owned()
     };
     let steps: Value = serde_json::from_str(&text)
         .map_err(|error| Fail::new(format!("Steps are not valid JSON. {error}")))?;
@@ -329,6 +331,10 @@ fn truncate(text: &str, max: usize) -> String {
     for character in text.chars() {
         let width = character.len_utf16();
         if units + width > max {
+            if units < max {
+                // Upstream's slice keeps half of a surrogate pair, which becomes U+FFFD here.
+                kept.push('\u{FFFD}');
+            }
             break;
         }
         kept.push(character);
@@ -1325,6 +1331,58 @@ fn not_opened(result: &Value) -> bool {
     })
 }
 
+/// The viewports, steps and init script the command line asks for. An empty
+/// option value is absent, as an empty string is in the Node options.
+struct Selection {
+    matrix_name: String,
+    viewports: Vec<Viewport>,
+    steps: Vec<Value>,
+    init_script: Option<String>,
+    init_script_file: Option<String>,
+}
+
+fn read_selection(parsed: &Parsed, cwd: &Path, root: Option<&Path>) -> Result<Selection, Fail> {
+    let viewports_arg = parsed
+        .value("viewports")
+        .filter(|value: &&str| !value.is_empty());
+    let matrix_name = if viewports_arg.is_some() {
+        "custom".to_owned()
+    } else {
+        parsed.value("matrix").unwrap_or("standard").to_owned()
+    };
+    let viewports = match viewports_arg {
+        Some(list) => {
+            let viewports = parse_viewports(list)?;
+            if viewports.is_empty() {
+                return Err(Fail::new(
+                    "No viewports. Pass at least one WIDTHxHEIGHT pair to --viewports, for example 390x844@3.",
+                ));
+            }
+            viewports
+        }
+        None => viewports_for(&matrix_name)?,
+    };
+    let steps = parse_steps(parsed.value("steps"), cwd)?;
+    let init_arg = parsed
+        .value("init-script")
+        .filter(|value: &&str| !value.is_empty());
+    let init_script = match init_arg {
+        Some(file) => Some(String::from_utf8_lossy(&fs::read(cwd.join(file))?).into_owned()),
+        None => None,
+    };
+    let init_script_file = init_arg.map(|file| {
+        let base = root.unwrap_or(cwd);
+        paths::relative_lexical(base, &cwd.join(file))
+    });
+    Ok(Selection {
+        matrix_name,
+        viewports,
+        steps,
+        init_script,
+        init_script_file,
+    })
+}
+
 /// The `100x shots` command body.
 pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let parsed = args::parse(argv, OPTIONS, true)?;
@@ -1332,11 +1390,6 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         return Err(Fail::new(
             "Usage: 100x shots <url|file|folder> [options]. Run `100x help shots`.",
         ));
-    };
-    let matrix_name = if parsed.value("viewports").is_some() {
-        "custom".to_owned()
-    } else {
-        parsed.value("matrix").unwrap_or("standard").to_owned()
     };
     let root = paths::find_project_root(&ctx.cwd, &ctx.global);
     let base = match &root {
@@ -1349,38 +1402,20 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     };
     // Upstream resolves the target before it reads the viewports and steps.
     let target_url = resolve_target(target, &ctx.cwd)?;
-    let viewports = match parsed.value("viewports") {
-        Some(list) => {
-            let viewports = parse_viewports(list)?;
-            if viewports.is_empty() {
-                return Err(Fail::new(
-                    "No viewports. Pass at least one WIDTHxHEIGHT pair to --viewports, for example 390x844@3.",
-                ));
-            }
-            viewports
-        }
-        None => viewports_for(&matrix_name)?,
-    };
-    let steps = parse_steps(parsed.value("steps"), &ctx.cwd)?;
-    let init_script = match parsed.value("init-script") {
-        Some(file) => Some(fs::read_to_string(ctx.cwd.join(file))?),
-        None => None,
-    };
-    let init_script_file = parsed.value("init-script").map(|file| {
-        let base = root.clone().unwrap_or_else(|| ctx.cwd.clone());
-        paths::relative_lexical(&base, &ctx.cwd.join(file))
-    });
+    let selection = read_selection(&parsed, &ctx.cwd, root.as_deref())?;
+    let matrix_name = selection.matrix_name;
+    let resize_test = parsed.flag("resize-test") || matrix_name == "all-rotate";
     let wait_for = parsed.value("wait").map(str::to_owned);
     let options = Options {
         out_dir: out_dir.clone(),
         target: target_url,
-        matrix_name: matrix_name.clone(),
-        viewports,
-        steps,
-        init_script,
-        init_script_file,
+        matrix_name,
+        viewports: selection.viewports,
+        steps: selection.steps,
+        init_script: selection.init_script,
+        init_script_file: selection.init_script_file,
         wait_for,
-        resize_test: parsed.flag("resize-test") || matrix_name == "all-rotate",
+        resize_test,
         full_page: parsed.flag("full-page"),
         checks: !parsed.flag("no-checks"),
         sound: parsed.flag("sound"),
@@ -1849,6 +1884,70 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_viewports_or_init_script_option_is_absent() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let parsed = args::parse(
+            &[
+                "https://example.test",
+                "--viewports",
+                "",
+                "--init-script",
+                "",
+            ]
+            .map(String::from),
+            OPTIONS,
+            true,
+        )
+        .expect("parse");
+        let options = read_selection(&parsed, temp.path(), None).expect("options");
+        assert_eq!(options.matrix_name, "standard");
+        assert_eq!(
+            options.viewports,
+            viewports_for("standard").expect("standard")
+        );
+        assert_eq!(options.init_script, None);
+        assert_eq!(options.init_script_file, None);
+
+        let parsed = args::parse(
+            &[
+                "https://example.test",
+                "--viewports",
+                "",
+                "--matrix",
+                "phone",
+            ]
+            .map(String::from),
+            OPTIONS,
+            true,
+        )
+        .expect("parse");
+        let options = read_selection(&parsed, temp.path(), None).expect("options");
+        assert_eq!(options.matrix_name, "phone");
+        assert_eq!(options.viewports, viewports_for("phone").expect("phone"));
+    }
+
+    #[test]
+    fn an_init_script_and_a_steps_file_are_read_with_replacement_characters() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(temp.path().join("steps.json"), b"[{\"shot\":\"\xff\"}]").expect("write");
+        let steps = parse_steps(Some("steps.json"), temp.path()).expect("steps");
+        assert_eq!(steps[0]["shot"], json!("\u{FFFD}"));
+
+        fs::write(temp.path().join("init.js"), b"const s = '\xff';").expect("write");
+        let parsed = args::parse(
+            &["https://example.test", "--init-script", "init.js"].map(String::from),
+            OPTIONS,
+            true,
+        )
+        .expect("parse");
+        let options = read_selection(&parsed, temp.path(), None).expect("options");
+        assert_eq!(
+            options.init_script.as_deref(),
+            Some("const s = '\u{FFFD}';")
+        );
+    }
+
+    #[test]
     fn a_relative_steps_file_is_read_from_the_command_cwd() {
         let temp = tempfile::tempdir().expect("tempdir");
         fs::write(temp.path().join("steps.json"), r#"[{"shot":"playing"}]"#).expect("write");
@@ -1875,7 +1974,7 @@ mod tests {
         });
         assert_eq!(
             finding.detail,
-            format!("console.error. {}", "a".repeat(239))
+            format!("console.error. {}\u{FFFD}", "a".repeat(239))
         );
         let short = problem_finding(super::super::PageProblem {
             kind: "pageerror",

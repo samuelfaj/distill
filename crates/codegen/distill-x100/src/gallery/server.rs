@@ -916,10 +916,23 @@ fn origin_ok(origin: &str) -> bool {
 }
 
 fn query_all(target: &str) -> bool {
-    target
-        .split_once('?')
-        .map(|(_, query)| query.split('&').any(|pair| pair == "all=1"))
-        .unwrap_or(false)
+    let Some((_, query)) = target.split_once('?') else {
+        return false;
+    };
+    query
+        .split('&')
+        .find_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (query_decode(key) == "all").then(|| query_decode(value))
+        })
+        .is_some_and(|value| value == "1")
+}
+
+/// `URLSearchParams` decoding: `+` is a space and `%XX` is one byte.
+fn query_decode(text: &str) -> String {
+    let spaced = text.replace('+', " ");
+    let decoded = percent_decode(spaced.as_bytes()).unwrap_or_else(|| spaced.into_bytes());
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// Upstream refreshes reports on its one thread; this server answers requests on
@@ -1959,6 +1972,11 @@ mod tests {
         assert!(query_all("/t/x/?since=2d&all=1"));
         assert!(!query_all("/t/x/?all=true"));
         assert!(!query_all("/t/x/"));
+        assert!(query_all("/t/x/?all=%31"));
+        assert!(query_all("/t/x/?%61ll=1"));
+        assert!(query_all("/t/x/?all=1&all=0"));
+        assert!(!query_all("/t/x/?all=0&all=1"));
+        assert!(!query_all("/t/x/?all=+1"));
     }
 
     #[test]

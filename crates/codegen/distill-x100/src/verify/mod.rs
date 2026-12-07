@@ -77,8 +77,8 @@ pub(crate) static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
 static FAIL_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])FAIL\s+\S").unwrap());
 static BOUNDED_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])BOUNDED\b").unwrap());
-static WAIVED_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[^a-z0-9]+").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])BOUNDED(?-u:\b)").unwrap());
+static WAIVED_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-zA-Z0-9]+").unwrap());
 static TRAILING_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d+$").unwrap());
 
 /// The state of one ledger row.
@@ -1994,6 +1994,19 @@ mod tests {
     }
 
     #[test]
+    fn a_waived_id_keeps_only_ascii_letters_and_digits() {
+        assert_eq!(
+            WAIVED_ID.replace_all("\u{212A}mjs", "-").to_lowercase(),
+            "-mjs"
+        );
+    }
+
+    #[test]
+    fn a_bounded_marker_before_a_non_ascii_letter_counts() {
+        assert!(BOUNDED_LINE.is_match("\u{2028}BOUNDED\u{e9}"));
+    }
+
+    #[test]
     fn a_regular_file_where_the_verify_folder_belongs_reads_as_no_rows() {
         let temp = tempfile::tempdir().expect("temp");
         write(&temp.path().join("verify"), "not a folder");
@@ -2135,6 +2148,7 @@ mod tests {
         assert_eq!(found.hash, short(&format!("{:x}", expected.finalize())));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_loop_is_not_walked_and_touching_a_file_does_not_change_the_hash() {
         let temp = tempfile::tempdir().expect("tempdir");

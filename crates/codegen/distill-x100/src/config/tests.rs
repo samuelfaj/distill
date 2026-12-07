@@ -339,8 +339,36 @@ fn a_json_typo_is_worded_the_way_node_words_it() {
             "Expected ',' or '}' after property value in JSON at position 6 (line 1 column 7)",
         ),
         (
+            "{\"name\":\"café\" \"x\":1}",
+            "Expected ',' or '}' after property value in JSON at position 15 (line 1 column 16)",
+        ),
+        (
+            "{\"a\":\"b\n\"}",
+            "Bad control character in string literal in JSON at position 7 (line 1 column 8)",
+        ),
+        (
             "{",
             "Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+        ),
+    ] {
+        sandbox.write(&sandbox.global_file(), shape);
+        let (code, _, err) = sandbox.run(&["config", "print"]);
+        assert_ne!(code, 0, "{shape}");
+        assert!(err.contains(reason), "{shape}: {err}");
+    }
+}
+
+#[test]
+fn a_short_syntax_error_quotes_the_whole_text() {
+    let sandbox = Box::new();
+    for (shape, reason) in [
+        (
+            "{\"abcdefghijklmn\":x}",
+            "Unexpected token 'x', \"{\"abcdefghijklmn\":x}\" is not valid JSON",
+        ),
+        (
+            "{\"abcdefghijklmno\":x}",
+            "Unexpected token 'x', ...\"hijklmno\":x}\" is not valid JSON",
         ),
     ] {
         sandbox.write(&sandbox.global_file(), shape);

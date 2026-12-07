@@ -157,6 +157,9 @@ pub fn read_options(values: &Parsed) -> Result<Options, Fail> {
             Some(value)
         }
     };
+    let max = whole("max", values.value("max"), DEFAULTS_MAX as f64, 1, None)?;
+    let seed = whole("seed", values.value("seed"), DEFAULTS_SEED, 0, None)?;
+    let jobs = whole("jobs", values.value("jobs"), DEFAULTS_JOBS as f64, 1, None)? as usize;
     let timeout_sec = match values.value("timeout") {
         None => None,
         Some(text) => Some(whole(
@@ -170,9 +173,9 @@ pub fn read_options(values: &Parsed) -> Result<Options, Fail> {
     Ok(Options {
         lines,
         min,
-        max: whole("max", values.value("max"), DEFAULTS_MAX as f64, 1, None)?,
-        seed: whole("seed", values.value("seed"), DEFAULTS_SEED, 0, None)?,
-        jobs: whole("jobs", values.value("jobs"), DEFAULTS_JOBS as f64, 1, None)? as usize,
+        max,
+        seed,
+        jobs,
         timeout_sec,
     })
 }
@@ -619,6 +622,15 @@ mod tests {
         let plan = read_options(&parsed(&["--seed", "5000000000"])).expect("seed");
         assert_eq!(plan.seed, 5_000_000_000.0);
         assert_eq!(seed_bits(plan.seed), 705_032_704);
+    }
+
+    #[test]
+    fn option_errors_are_reported_in_the_order_max_seed_jobs_timeout() {
+        let refused = |words: &[&str]| read_options(&parsed(words)).unwrap_err().message;
+        assert!(refused(&["--timeout", "0", "--max", "0"]).starts_with("--max "));
+        assert!(refused(&["--timeout", "0", "--seed=-1"]).starts_with("--seed "));
+        assert!(refused(&["--timeout", "0", "--jobs", "0"]).starts_with("--jobs "));
+        assert!(refused(&["--max", "0", "--seed=-1"]).starts_with("--max "));
     }
 
     #[test]

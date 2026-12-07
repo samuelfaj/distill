@@ -17,9 +17,11 @@ pub const CHANGES: &[(u32, &str)] = &[(
     "refusal styles (refuses), values:<step>, pinned:<step>, a way out that is a sentence, a limit on the states a missing guard opens, and a progress line for a long run",
 )];
 
-static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^// ---- ENGINE\.").unwrap());
-static VERSION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^const ENGINE_VERSION = (\d+);").unwrap());
+static MARK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])// ---- ENGINE\.").unwrap());
+static VERSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])const ENGINE_VERSION = (\d+);").unwrap()
+});
 static SCRIPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.(?:mjs|cjs|js)$").unwrap());
 
 const BIGGEST: u64 = 2 * 1024 * 1024;
@@ -268,6 +270,16 @@ mod tests {
             engine_version("// ---- ENGINE. below\r\nconst ENGINE_VERSION = 4;\r\n"),
             Some(4),
             "a copy saved with Windows line ends is read"
+        );
+        assert_eq!(
+            engine_version("// ---- ENGINE. below\rconst ENGINE_VERSION = 4;\r"),
+            Some(4),
+            "a lone carriage return separates lines"
+        );
+        assert_eq!(
+            engine_version("// ---- ENGINE. below\u{2028}const ENGINE_VERSION = 4;\u{2028}"),
+            Some(4),
+            "a Unicode line separator separates lines"
         );
     }
 

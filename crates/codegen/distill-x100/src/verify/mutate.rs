@@ -46,7 +46,7 @@ pub fn run(ctx: &mut Ctx<'_>, root: &Path, argv: &[String]) -> CmdResult {
     if parsed.flag("all") {
         return all::run(ctx, root, &rows, &parsed, &rest);
     }
-    let Some(id) = parsed.positionals.first() else {
+    let Some(id) = parsed.positionals.first().filter(|id| !id.is_empty()) else {
         return Err(Fail::new(
             "Usage: 100x verify mutate <id> [--file <path>] [--lines <from>-<to>] [--max <n>] [--seed <n>] [--jobs <n>] [--timeout <seconds>] [--edits <file>] [--min <percent>] [--replace-red] [--json]. Or 100x verify mutate --all for every property. 100x verify --help says what each option does.",
         ));

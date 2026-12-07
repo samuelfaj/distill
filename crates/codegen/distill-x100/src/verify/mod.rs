@@ -1668,7 +1668,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
 
     match sub {
         Some("add") => {
-            let Some(id) = rest.first() else {
+            let Some(id) = rest.first().filter(|id| !id.is_empty()) else {
                 return Err(Fail::new(
                     "Usage: 100x verify add <id> --kind <kind> --property \"<sentence>\" --covers <paths> --command \"<cmd>\" --level <level>",
                 ));
@@ -2874,5 +2874,18 @@ mod tests {
         );
         assert!(err.contains("no such property: undefined"), "{err}");
         assert_eq!(read_ledger(root).len(), 1);
+    }
+
+    #[test]
+    fn an_empty_id_reads_as_an_absent_one_for_add_and_mutate() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        let (code, _, err) = crate::cli::tests::run_in(root, &global, &["verify", "add", ""]);
+        assert_eq!(code, 1);
+        assert!(err.starts_with("Usage: 100x verify add <id>"), "{err}");
+        let (code, _, err) = crate::cli::tests::run_in(root, &global, &["verify", "mutate", ""]);
+        assert_eq!(code, 1);
+        assert!(err.starts_with("Usage: 100x verify mutate <id>"), "{err}");
     }
 }

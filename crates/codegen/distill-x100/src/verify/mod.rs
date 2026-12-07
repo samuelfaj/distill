@@ -2135,6 +2135,7 @@ mod tests {
         assert_eq!(found.hash, short(&format!("{:x}", expected.finalize())));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_loop_is_not_walked_and_touching_a_file_does_not_change_the_hash() {
         let temp = tempfile::tempdir().expect("tempdir");

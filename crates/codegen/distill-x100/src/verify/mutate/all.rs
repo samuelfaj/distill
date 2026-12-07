@@ -586,7 +586,7 @@ mod tests {
             command: "node x.mjs".to_owned(),
             files: vec!["lib/a.mjs".to_owned()],
             seed: 1.0,
-            max: Some(300),
+            max: Some(300.0),
             possible: ran,
             planted: ran,
             killed,

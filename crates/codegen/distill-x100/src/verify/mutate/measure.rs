@@ -103,9 +103,9 @@ pub struct Measured {
     pub id: String,
     pub command: String,
     pub files: Vec<String>,
-    pub lines: Option<(usize, usize)>,
+    pub lines: Option<(f64, f64)>,
     pub seed: f64,
-    pub max: Option<usize>,
+    pub max: Option<f64>,
     pub edits: bool,
     pub possible: usize,
     pub planted: usize,
@@ -148,14 +148,14 @@ impl Measured {
                 None => Value::Null,
                 Some((from, to)) => {
                     let mut lines = Map::new();
-                    lines.insert("from".into(), Value::from(from));
-                    lines.insert("to".into(), Value::from(to));
+                    lines.insert("from".into(), number_value(from));
+                    lines.insert("to".into(), number_value(to));
                     Value::Object(lines)
                 }
             },
         );
         map.insert("seed".into(), number_value(self.seed));
-        map.insert("max".into(), self.max.map_or(Value::Null, Value::from));
+        map.insert("max".into(), self.max.map_or(Value::Null, number_value));
         map.insert("edits".into(), Value::from(self.edits));
         map.insert("possible".into(), Value::from(self.possible));
         map.insert("planted".into(), Value::from(self.planted));
@@ -202,8 +202,8 @@ impl Measured {
 #[derive(Debug, Clone, Default)]
 pub struct MeasureOptions {
     pub files: Vec<String>,
-    pub lines: Option<(usize, usize)>,
-    pub max: usize,
+    pub lines: Option<(f64, f64)>,
+    pub max: f64,
     pub seed: f64,
     pub jobs: usize,
     pub timeout_sec: Option<u32>,
@@ -609,7 +609,10 @@ pub fn measure(
         }
         targets = chosen.files;
         all = Vec::new();
-        let (from, to) = options.lines.unwrap_or((1, usize::MAX));
+        // Upstream compares lines with the read numbers; a bound above
+        // `usize::MAX` saturates and passes the same lines.
+        let (from, to) = options.lines.unwrap_or((1.0, f64::INFINITY));
+        let (from, to) = (from as usize, to as usize);
         for file in &targets {
             let full = crate::verify::inside(root, file);
             if fs::metadata(&full).map_or(true, |meta| meta.len() > BIGGEST_FILE) {
@@ -628,7 +631,9 @@ pub fn measure(
                     targets.join(", "),
                     options
                         .lines
-                        .map(|(from, to)| format!(" between lines {from} and {to}"))
+                        .map(|(from, to)| {
+                            format!(" between lines {} and {}", js_number(from), js_number(to))
+                        })
                         .unwrap_or_default()
                 )],
                 Some("no-code"),
@@ -1031,7 +1036,7 @@ pub fn summary(result: &Measured) -> Vec<String> {
             result.possible,
             js_number(result.seed),
             match result.max {
-                Some(max) => max.to_string(),
+                Some(max) => js_number(max),
                 None => "null".to_owned(),
             }
         )
@@ -1105,7 +1110,7 @@ pub fn report(
             result.files.join(", "),
             result
                 .lines
-                .map(|(from, to)| format!(" (lines {from} to {to})"))
+                .map(|(from, to)| { format!(" (lines {} to {})", js_number(from), js_number(to)) })
                 .unwrap_or_default()
         ),
     ];
@@ -1393,7 +1398,7 @@ mod tests {
             command: "node check.mjs".to_owned(),
             files: vec!["lib/pay.mjs".to_owned()],
             seed: 1.0,
-            max: Some(300),
+            max: Some(300.0),
             possible: results.len(),
             planted: results.len(),
             killed,
@@ -1740,12 +1745,30 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_max_and_lines_are_printed_as_javascript_numbers() {
+        let mut measured = result(vec![defect("killed", 3, "compare: < becomes <=")]);
+        measured.possible = 2;
+        measured.planted = 1;
+        measured.max = Some(1e30);
+        measured.lines = Some((1.0, 1e20));
+        let counts = summary(&measured).join("\n");
+        assert!(counts.contains("at most 1e+30"), "{counts}");
+        let text = report(&measured, None, None, true, true);
+        assert!(
+            text.contains("(lines 1 to 100000000000000000000)"),
+            "{text}"
+        );
+        let json = measured.json().to_string();
+        assert!(json.contains("\"max\":1e+30"), "{json}");
+    }
+
+    #[test]
     fn a_seed_larger_than_thirty_two_bits_is_printed_as_given() {
         let mut measured = result(vec![defect("killed", 3, "compare: < becomes <=")]);
         measured.seed = 5_000_000_000.0;
         measured.possible = 2;
         measured.planted = 1;
-        measured.max = Some(1);
+        measured.max = Some(1.0);
         let text = summary(&measured).join("\n");
         assert!(text.contains("seed 5000000000"), "{text}");
     }
@@ -1774,7 +1797,7 @@ mod tests {
             root,
             &row,
             MeasureOptions {
-                max: 1,
+                max: 1.0,
                 ..MeasureOptions::default()
             },
         )

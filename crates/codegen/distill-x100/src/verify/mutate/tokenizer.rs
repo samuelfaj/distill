@@ -994,8 +994,8 @@ fn mulberry32(seed: u32) -> impl FnMut() -> f64 {
 }
 
 /// A fixed sample: the same seed picks the same defects, in the order they appear.
-pub fn sample(sites: Vec<Site>, max: usize, seed: u32) -> Vec<Site> {
-    if sites.len() <= max {
+pub fn sample(sites: Vec<Site>, max: f64, seed: u32) -> Vec<Site> {
+    if sites.len() as f64 <= max {
         return sites;
     }
     let mut random = mulberry32(seed);
@@ -1004,7 +1004,8 @@ pub fn sample(sites: Vec<Site>, max: usize, seed: u32) -> Vec<Site> {
         let j = (random() * (i + 1) as f64).floor() as usize;
         order.swap(i, j);
     }
-    let mut picked: Vec<usize> = order.into_iter().take(max).collect();
+    // Below the site count, so the number is a whole one that fits.
+    let mut picked: Vec<usize> = order.into_iter().take(max as usize).collect();
     picked.sort_unstable();
     picked
         .into_iter()
@@ -1566,8 +1567,8 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let picked = |sites: Vec<Site>, max, seed| -> Vec<usize> {
-            sample(sites, max, seed)
+        let picked = |sites: Vec<Site>, max: usize, seed| -> Vec<usize> {
+            sample(sites, max as f64, seed)
                 .into_iter()
                 .map(|site| site.line - 1)
                 .collect()

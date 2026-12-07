@@ -332,36 +332,42 @@ pub(crate) fn inside(root: &Path, entry: &str) -> PathBuf {
 /// Walks `entry` below `root`, pushing each file's relative path. A link is not
 /// followed; it only counts as present when its target exists.
 pub(crate) fn walk(root: &Path, entry: &str, out: &mut Vec<String>) -> bool {
+    walk_checked(root, entry, out).unwrap_or(false)
+}
+
+/// `walk`, but a folder it cannot read is an error naming that folder.
+pub(crate) fn walk_checked(
+    root: &Path,
+    entry: &str,
+    out: &mut Vec<String>,
+) -> Result<bool, Fail> {
     let full = inside(root, entry);
     let Ok(stat) = fs::symlink_metadata(&full) else {
-        return false;
+        return Ok(false);
     };
     if stat.file_type().is_symlink() {
-        return full.exists();
+        return Ok(full.exists());
     }
     if stat.is_file() {
         out.push(entry.to_owned());
-        return true;
+        return Ok(true);
     }
     if !stat.is_dir() {
-        return false;
+        return Ok(false);
     }
     let mut names: Vec<String> = fs::read_dir(&full)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+        .map_err(|error| Fail::new(format!("Could not read {}: {error}", full.display())))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
     names.sort();
     for name in names {
         if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
             continue;
         }
-        walk(root, &format!("{entry}/{name}"), out);
+        walk_checked(root, &format!("{entry}/{name}"), out)?;
     }
-    true
+    Ok(true)
 }
 
 #[derive(Debug, Default)]
@@ -379,7 +385,7 @@ fn covers_hash(root: &Path, covers: &[String]) -> Result<Covers, Fail> {
     let mut files = Vec::new();
     let mut missing = Vec::new();
     for entry in covers {
-        if !walk(root, entry, &mut files) {
+        if !walk_checked(root, entry, &mut files)? {
             missing.push(entry.clone());
         }
     }
@@ -2047,6 +2053,27 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_covered_folder_stops_the_hash_and_names_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let folder = temp.path().join("src/sub");
+        write(&folder.join("a.mjs"), "export const a = 1;\n");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let Err(error) = covers_hash(temp.path(), &["src".to_owned()]) else {
+            panic!("an unreadable covered folder must stop the hash");
+        };
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(
+            error.message.contains("Could not read"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("src/sub"), "{}", error.message);
     }
 
     #[test]

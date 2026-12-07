@@ -108,6 +108,11 @@ pub(crate) fn file_url(path: &Path) -> String {
     #[cfg(windows)]
     let text = text.replace('\\', "/");
     let mut out = String::from("file://");
+    // Node's `pathToFileURL` makes `file:///C:/...` of a Windows drive path.
+    #[cfg(windows)]
+    if !text.starts_with('/') {
+        out.push('/');
+    }
     for byte in text.bytes() {
         let keep = byte.is_ascii_alphanumeric()
             || matches!(

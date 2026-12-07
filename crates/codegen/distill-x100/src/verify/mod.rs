@@ -1288,7 +1288,9 @@ fn changed_code_full(root: &Path, base: Option<&str>) -> (Option<String>, Vec<St
     let used = if whole {
         None
     } else {
-        reference.map(str::to_owned)
+        reference
+            .filter(|reference| !reference.is_empty())
+            .map(str::to_owned)
     };
     (used, files.into_iter().collect())
 }
@@ -2887,5 +2889,16 @@ mod tests {
         let (code, _, err) = crate::cli::tests::run_in(root, &global, &["verify", "mutate", ""]);
         assert_eq!(code, 1);
         assert!(err.starts_with("Usage: 100x verify mutate <id>"), "{err}");
+    }
+
+    #[test]
+    fn an_empty_base_reads_as_no_base_in_the_gaps_message() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        let (code, out, _) =
+            crate::cli::tests::run_in(root, &global, &["verify", "gaps", "--base", ""]);
+        assert_eq!(code, 0);
+        assert_eq!(out.trim(), "No code files in the project.");
     }
 }

@@ -98,6 +98,71 @@ fn outcome(pair: Option<&Value>) -> String {
     }
 }
 
+fn fresh_work_dir() -> Result<PathBuf, Fail> {
+    let base = std::env::temp_dir();
+    for _ in 0..100 {
+        let path = base.join(format!(
+            "bakeoff-pictures-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(Fail::new("could not make a temporary pictures folder"))
+}
+
+/// Removes the work folder however `build_pictures` returns.
+struct WorkDir(PathBuf);
+
+impl WorkDir {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_screen(source: &Path, target: &Path) -> Result<(), Fail> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(source, target)?;
+    Ok(())
+}
+
+fn unfinished(missing_count: usize, voided_count: usize) -> String {
+    let missing = if missing_count > 0 {
+        format!(
+            "{} {} missing",
+            plural(missing_count, "verdict"),
+            are(missing_count)
+        )
+    } else {
+        String::new()
+    };
+    let voided = if voided_count > 0 {
+        format!("{voided_count} {} void", are(voided_count))
+    } else {
+        String::new()
+    };
+    let and = if missing_count > 0 && voided_count > 0 {
+        " and "
+    } else {
+        ""
+    };
+    format!(
+        "Judging is not finished: {missing}{and}{voided}. The gallery names the arms, so it would unblind the judges. Finish judging, run score, then run the gallery."
+    )
+}
+
 pub fn build_pictures(
     dir: &Path,
     global: &Path,
@@ -116,28 +181,7 @@ pub fn build_pictures(
     let missing_count = array(result.get("missing")).len();
     let voided_count = array(result.get("voided")).len();
     if missing_count > 0 || voided_count > 0 {
-        let missing = if missing_count > 0 {
-            format!(
-                "{} {} missing",
-                plural(missing_count, "verdict"),
-                are(missing_count)
-            )
-        } else {
-            String::new()
-        };
-        let voided = if voided_count > 0 {
-            format!("{voided_count} {}", are(voided_count))
-        } else {
-            String::new()
-        };
-        return Err(Fail::new(format!(
-            "Judging is not finished: {missing}{} {voided}. The gallery names the arms, so it would unblind the judges. Finish judging, run score, then run the gallery.",
-            if missing_count > 0 && voided_count > 0 {
-                " and"
-            } else {
-                ""
-            }
-        )));
+        return Err(Fail::new(unfinished(missing_count, voided_count)));
     }
     let key = read_json(&where_.key, "the key")?;
     let real: Vec<Value> = array(key.get("items"))
@@ -179,9 +223,7 @@ pub fn build_pictures(
     };
 
     fs::create_dir_all(out)?;
-    let work = std::env::temp_dir().join(format!("bakeoff-pictures-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&work);
-    fs::create_dir_all(&work)?;
+    let work = WorkDir(fresh_work_dir()?);
     let mut written: Vec<(String, String, usize)> = Vec::new();
     progress(&format!(
         "Making {}. The browser starts first, which takes a few seconds.",
@@ -201,7 +243,7 @@ pub fn build_pictures(
                 .find(|brief| string(brief.get("id")) == brief_id)
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!({ "title": "" }));
-            let file = work.join(format!("{brief_id}.html"));
+            let file = work.path().join(format!("{brief_id}.html"));
             let sides: Vec<(String, bool, String, String)> = arms
                 .iter()
                 .map(|arm| {
@@ -247,7 +289,6 @@ pub fn build_pictures(
             ));
         }
     }
-    let _ = fs::remove_dir_all(&work);
 
     let mut lines: Vec<String> = vec![bakeoff_report(&result, &config).trim_end().to_owned()];
     lines.push(String::new());
@@ -281,11 +322,8 @@ pub fn build_pictures(
                     .join(brief_id)
                     .join(format!("{arm}-{size}.png"));
                 let target = out.join(&copy);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
                 if let Some(source) = screen_of(dir, &item, arm, &format!("{size}.png")) {
-                    let _ = fs::copy(source, &target);
+                    copy_screen(&source, &target)?;
                 }
                 originals.push(format!(
                     "[{arm} {size}]({})",
@@ -317,4 +355,53 @@ pub fn build_pictures(
         screens: written.len() * arms.len() * 2,
         report,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TAIL: &str = ". The gallery names the arms, so it would unblind the judges. Finish judging, run score, then run the gallery.";
+
+    #[test]
+    fn the_unfinished_message_concatenates_like_upstream() {
+        assert_eq!(
+            unfinished(0, 1),
+            format!("Judging is not finished: 1 is void{TAIL}")
+        );
+        assert_eq!(
+            unfinished(1, 0),
+            format!("Judging is not finished: 1 verdict is missing{TAIL}")
+        );
+        assert_eq!(
+            unfinished(2, 1),
+            format!("Judging is not finished: 2 verdicts are missing and 1 is void{TAIL}")
+        );
+        assert_eq!(
+            unfinished(1, 2),
+            format!("Judging is not finished: 1 verdict is missing and 2 are void{TAIL}")
+        );
+    }
+
+    #[test]
+    fn the_work_folder_is_fresh_and_removed_on_drop() {
+        let first = WorkDir(fresh_work_dir().expect("work"));
+        let path = first.path().to_path_buf();
+        assert!(path.is_dir());
+        let second = WorkDir(fresh_work_dir().expect("work"));
+        assert_ne!(path, second.path());
+        drop(second);
+        drop(first);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_screen_copy_that_fails_is_reported() {
+        let dir = tempfile::tempdir().expect("dir");
+        let source = dir.path().join("phone.png");
+        fs::write(&source, b"png").expect("source");
+        let target = dir.path().join("target");
+        fs::create_dir(&target).expect("target");
+        assert!(copy_screen(&source, &target).is_err());
+    }
 }

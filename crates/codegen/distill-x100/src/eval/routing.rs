@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 use chrono::{SecondsFormat, Utc};
@@ -144,10 +145,11 @@ pub fn load_triggers(file: Option<&Path>, skills: &[Skill]) -> Result<Value, Fai
         if id.is_empty() || !ids.insert(id.to_owned()) {
             return Err(Fail::new(format!("{at}: the id is missing or repeated.")));
         }
-        let set = prompt.get("set").and_then(Value::as_str).unwrap_or("");
-        if !matches!(set, "tune" | "holdout") {
+        let set = prompt.get("set");
+        if !matches!(set.and_then(Value::as_str), Some("tune" | "holdout")) {
             return Err(Fail::new(format!(
-                "{at}: set is \"{set}\", it must be tune or holdout."
+                "{at}: set is \"{}\", it must be tune or holdout.",
+                js_text(set)
             )));
         }
         let text = prompt.get("text").and_then(Value::as_str).unwrap_or("");
@@ -162,10 +164,8 @@ pub fn load_triggers(file: Option<&Path>, skills: &[Skill]) -> Result<Value, Fai
                 )));
             }
         }
-        if let Some(near) = prompt.get("near")
-            && !near.is_null()
-        {
-            let near = shown(near);
+        if let Some(near) = prompt.get("near") {
+            let near = js_text(Some(near));
             if !real.contains(near.as_str()) {
                 return Err(Fail::new(format!(
                     "{at}: near \"{near}\" is not a skill in skills/."
@@ -178,6 +178,16 @@ pub fn load_triggers(file: Option<&Path>, skills: &[Skill]) -> Result<Value, Fai
 
 fn shown(value: &Value) -> String {
     value.as_str().unwrap_or("").to_owned()
+}
+
+/// A value as a JavaScript template string shows it, for messages upstream
+/// builds from undefined and null fields.
+fn js_text(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(value) => value.to_string(),
+    }
 }
 
 pub fn select_prompts(triggers: &Value, set: &str) -> Result<Vec<Value>, Fail> {
@@ -547,8 +557,13 @@ pub fn replay_run(bundle: &Value, where_: &str) -> Result<Value, Fail> {
 /// it is.
 pub fn record_holdout_look(global: &Path, result: &Value) -> Result<usize, Fail> {
     let file = global.join("evals/holdout-looks.tsv");
-    let before = fs::read_to_string(&file)
-        .map(|text| text.lines().filter(|line| !line.is_empty()).count())
+    let before = fs::read(&file)
+        .map(|bytes| {
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .filter(|line| !line.is_empty())
+                .count()
+        })
         .unwrap_or(0);
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)?;
@@ -560,9 +575,11 @@ pub fn record_holdout_look(global: &Path, result: &Value) -> Result<usize, Fail>
         result.get("prompts").and_then(Value::as_u64).unwrap_or(0),
         result.get("correct").and_then(Value::as_u64).unwrap_or(0)
     );
-    let mut existing = fs::read_to_string(&file).unwrap_or_default();
-    existing.push_str(&line);
-    fs::write(file, existing)?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)?;
+    file.write_all(line.as_bytes())?;
     Ok(before + 1)
 }
 
@@ -765,5 +782,73 @@ mod tests {
         assert_eq!(result["correct"], 1);
         assert_eq!(result["unlisted"].as_array().map(Vec::len), Some(1));
         assert_eq!(result["wrong"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn a_prompt_without_a_set_and_a_null_near_fail_as_upstream_does() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("triggers.json");
+        let skills = vec![Skill {
+            name: "100x".to_owned(),
+            description: "d".to_owned(),
+        }];
+        fs::write(
+            &file,
+            json!({
+                "distractors": [],
+                "prompts": [{"id": "p1", "text": "make it", "expect": null}]
+            })
+            .to_string(),
+        )
+        .expect("write");
+        let error = load_triggers(Some(&file), &skills).expect_err("no set");
+        assert!(
+            error
+                .message
+                .contains("p1: set is \"undefined\", it must be tune or holdout."),
+            "{}",
+            error.message
+        );
+
+        fs::write(
+            &file,
+            json!({
+                "distractors": [],
+                "prompts": [{"id": "p1", "set": "tune", "text": "make it", "expect": null, "near": null}]
+            })
+            .to_string(),
+        )
+        .expect("write");
+        let error = load_triggers(Some(&file), &skills).expect_err("null near");
+        assert!(
+            error
+                .message
+                .contains("p1: near \"null\" is not a skill in skills/."),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_holdout_look_is_appended_and_keeps_the_earlier_bytes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("evals/holdout-looks.tsv");
+        fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+        fs::write(&file, b"\xff\xfe\n").expect("write");
+
+        let look = record_holdout_look(
+            dir.path(),
+            &json!({"descriptions": "abc123", "prompts": 2, "correct": 1}),
+        )
+        .expect("record");
+
+        assert_eq!(look, 2);
+        let bytes = fs::read(&file).expect("read");
+        assert!(bytes.starts_with(b"\xff\xfe\n"), "earlier bytes were lost");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("\tabc123\t2\t1\n"),
+            "the new look is not appended: {text}"
+        );
     }
 }

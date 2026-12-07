@@ -87,30 +87,42 @@ impl Repo {
     fn from_dir(root: &Path) -> Self {
         let mut repo = Self::default();
         repo.dirs.insert(String::new());
-        let mut stack = vec![(root.to_path_buf(), String::new())];
-        while let Some((dir, rel)) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+        for folder in ["skills", "docs"] {
+            let top = root.join(folder);
+            if !top.is_dir() {
                 continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let path = if rel.is_empty() {
-                    name
-                } else {
-                    format!("{rel}/{name}")
-                };
-                let Ok(kind) = entry.file_type() else {
+            }
+            repo.add_dir(folder);
+            let mut stack = vec![(top, folder.to_owned())];
+            while let Some((dir, rel)) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
                     continue;
                 };
-                if kind.is_dir() {
-                    repo.add_dir(&path);
-                    stack.push((entry.path(), path));
-                } else {
-                    let text = std::fs::read(entry.path())
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                        .unwrap_or_default();
-                    repo.insert_file(&path, &text);
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let path = format!("{rel}/{name}");
+                    let Ok(kind) = entry.file_type() else {
+                        continue;
+                    };
+                    if kind.is_dir() {
+                        repo.add_dir(&path);
+                        stack.push((entry.path(), path));
+                    } else {
+                        let text = std::fs::read(entry.path())
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                            .unwrap_or_default();
+                        repo.insert_file(&path, &text);
+                    }
                 }
+            }
+        }
+        for file in ["package.json", "README.md", "NOTICE.md", "UPSTREAM.md"] {
+            let path = root.join(file);
+            if path.is_file() {
+                let text = std::fs::read(&path)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                repo.insert_file(file, &text);
             }
         }
         repo
@@ -1237,6 +1249,32 @@ mod tests {
         fs::write(path, text).expect("write");
     }
 
+    #[test]
+    fn a_root_scan_reads_only_the_paths_validation_uses() {
+        let box_ = tempfile::tempdir().expect("dir");
+        let root = box_.path().join("repo");
+        write(&root, "skills/100x-demo/SKILL.md", GOOD);
+        write(&root, "docs/design.md", "design");
+        write(&root, "README.md", "# readme");
+        write(&root, "package.json", "{}");
+        write(&root, "NOTICE.md", "notice");
+        write(&root, "UPSTREAM.md", "upstream");
+        write(&root, "target/debug/build.log", "big");
+        write(&root, "node_modules/pkg/index.js", "js");
+
+        let repo = Repo::from_dir(&root);
+
+        assert!(repo.exists("skills"));
+        assert!(repo.exists("skills/100x-demo/SKILL.md"));
+        assert_eq!(repo.text("docs/design.md"), Some("design"));
+        assert_eq!(repo.text("README.md"), Some("# readme"));
+        assert_eq!(repo.text("package.json"), Some("{}"));
+        assert_eq!(repo.text("NOTICE.md"), Some("notice"));
+        assert_eq!(repo.text("UPSTREAM.md"), Some("upstream"));
+        assert!(!repo.exists("target"));
+        assert!(!repo.exists("node_modules"));
+    }
+
     fn repository(
         box_: &tempfile::TempDir,
         skill: Option<&str>,
@@ -1276,14 +1314,14 @@ mod tests {
 
     fn spec_rules(text: &str, siblings: &[&str]) -> Vec<String> {
         let box_ = tempfile::tempdir().expect("tempdir");
-        let dir = box_.path().join("100x-demo");
+        let dir = box_.path().join("skills/100x-demo");
         fs::create_dir_all(&dir).expect("dir");
         fs::write(dir.join("SKILL.md"), text).expect("write");
         let repo = Repo::from_dir(box_.path());
         spec_findings(
             "100x-demo",
             text,
-            "100x-demo",
+            "skills/100x-demo",
             &siblings
                 .iter()
                 .map(|name| (*name).to_owned())

@@ -428,16 +428,16 @@ fn unclosed_message(unclosed: &project::Unclosed) -> String {
 }
 
 /// Which way a run is held to the prompt.
-pub fn prompt_style(root: &Path) -> &'static str {
-    let run = project::read_run(root).unwrap_or(Value::Null);
+pub fn prompt_style(root: &Path) -> Result<&'static str, Fail> {
+    let run = project::read_run(root)?;
     if run.get("mode").and_then(Value::as_str) == Some("mockup") {
-        return "mockup";
+        return Ok("mockup");
     }
-    if project::state_file(root, &[PROMPT_MARKER]).exists() {
+    Ok(if project::state_file(root, &[PROMPT_MARKER]).exists() {
         "prompt"
     } else {
         "older"
-    }
+    })
 }
 
 /// Property checks are on unless the owner turned them off with verify.enabled false.
@@ -449,9 +449,9 @@ pub fn verify_on(cwd: &Path, global: &Path) -> bool {
         .unwrap_or(true)
 }
 
-pub fn check_prompt(root: &Path, global: &Path) -> Value {
+pub fn check_prompt(root: &Path, global: &Path) -> Result<Value, Fail> {
     let text = fs::read_to_string(project::state_file(root, &["project.md"])).unwrap_or_default();
-    let style = prompt_style(root);
+    let style = prompt_style(root)?;
     let mut problems: Vec<Value> = Vec::new();
     let mut written: Vec<Value> = Vec::new();
     let mut none: Vec<Value> = Vec::new();
@@ -516,7 +516,7 @@ pub fn check_prompt(root: &Path, global: &Path) -> Value {
     out.insert("asks".to_owned(), json!(asks_count));
     out.insert("ok".to_owned(), Value::Bool(errors.is_empty()));
     out.insert("errors".to_owned(), Value::Array(errors));
-    Value::Object(out)
+    Ok(Value::Object(out))
 }
 
 /// The text of a section, or nothing when it is empty or says none on one line.
@@ -761,7 +761,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             "There is no .100x/project.md here. Write it first, from `100x init`.",
         ));
     }
-    let check = check_prompt(&root, &ctx.global);
+    let check = check_prompt(&root, &ctx.global)?;
     let style = check.get("style").and_then(Value::as_str).unwrap_or("");
     let ok = check.get("ok").and_then(Value::as_bool).unwrap_or(false);
     if sub == "check" {
@@ -952,7 +952,7 @@ The first tap lights the whole screen.
 
         fn check(&self, text: &str) -> Value {
             self.set_project(text);
-            check_prompt(&self.root, &self.global)
+            check_prompt(&self.root, &self.global).expect("prompt check")
         }
 
         fn marker(&self) -> PathBuf {
@@ -994,6 +994,18 @@ The first tap lights the whole screen.
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_broken_run_json_is_not_swallowed_by_prompt_check() {
+        let boxed = Box::new();
+        boxed.init();
+        std::fs::remove_file(boxed.marker()).expect("marker");
+        std::fs::write(boxed.root.join(".100x/project.md"), "# x\n").expect("project.md");
+        std::fs::write(boxed.root.join(".100x/run.json"), "{ not json").expect("run.json");
+        let (code, _out, err) = boxed.run(&["prompt", "check"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("Invalid JSON"), "{err}");
     }
 
     #[test]

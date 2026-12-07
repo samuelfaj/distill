@@ -1003,7 +1003,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Result<Va
                 .to_owned(),
         );
     }
-    let prompt = check_prompt(root, global);
+    let prompt = check_prompt(root, global)?;
     let unfinished: Vec<String> = prompt
         .get("problems")
         .and_then(Value::as_array)

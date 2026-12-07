@@ -513,10 +513,12 @@ fn parse_url(input: &str) -> Option<Url> {
         if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
             return None;
         }
+        // fileURLToPath reads only the path, so a trailing ?query or #hash is not part of it.
+        let path = path.split(['?', '#']).next().unwrap_or("");
         return Some(Url {
             scheme,
             hostname: String::new(),
-            path: percent_decode(&path),
+            path: percent_decode(path),
         });
     }
 
@@ -850,6 +852,32 @@ mod tests {
             None
         ));
         assert!(!target_is_ours(&root, "not a url", None));
+    }
+
+    #[test]
+    fn a_file_target_drops_its_query_and_hash() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).expect("project");
+        std::fs::write(root.join("index.html"), "").expect("html");
+        assert!(target_is_ours(
+            &root,
+            &format!("file://{}/index.html#/settings", root.display()),
+            None
+        ));
+        assert!(target_is_ours(
+            &root,
+            &format!("file://{}/index.html?x=1#y", root.display()),
+            None
+        ));
+    }
+
+    #[test]
+    fn an_address_without_a_slash_slash_still_has_a_kind() {
+        assert!(!target_matches_run(
+            "file:///tmp/index.html",
+            Some(&json!({ "url": "localhost:5173" }))
+        ));
     }
 
     #[test]

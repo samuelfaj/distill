@@ -9,6 +9,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use crate::Fail;
 
@@ -320,8 +321,12 @@ pub fn process_alive(pid: u32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child is waited on, or killed at the 20 second timeout, before the function returns"
+)]
 fn powershell(script: &str) -> Option<String> {
-    let output = Command::new("powershell.exe")
+    let mut child = Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -331,13 +336,29 @@ fn powershell(script: &str) -> Option<String> {
             script,
         ])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = child.wait_with_output().ok()?;
+                return status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned());
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 /// When a process started, as a string that stays the same for the life of that process.
@@ -379,13 +400,27 @@ pub fn process_command(pid: u32) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Open a file or an address in the program the system picks for it.
+/// Starts the system opener without waiting for it, and reaps it from another
+/// thread when it exits.
 #[allow(
     clippy::disallowed_methods,
-    reason = "the system opener returns as soon as the page is handed over"
+    reason = "the opener is detached; a thread waits for it so it is not left a zombie"
 )]
+fn detach(mut command: Command) {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut child) = command.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+/// Open a file or an address in the program the system picks for it.
 pub fn open_target(target: &str) {
-    let mut command = if cfg!(target_os = "macos") {
+    let command = if cfg!(target_os = "macos") {
         let mut command = Command::new("open");
         command.arg(target);
         command
@@ -398,11 +433,7 @@ pub fn open_target(target: &str) {
         command.arg(target);
         command
     };
-    let _ = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    detach(command);
 }
 
 #[cfg(test)]
@@ -448,5 +479,52 @@ mod tests {
     fn process_command_names_this_process() {
         let command = process_command(std::process::id()).expect("command");
         assert!(!command.trim().is_empty());
+    }
+
+    #[test]
+    fn process_alive_sees_a_running_process_and_not_a_reaped_one() {
+        assert!(process_alive(std::process::id()));
+        let mut child = spawn_shell("exit 0", ShellOptions::default()).expect("spawn");
+        let pid = child.id();
+        let _ = child.wait();
+        assert!(!process_alive(pid));
+    }
+
+    #[test]
+    fn a_shells_folder_goes_first_on_path_once() {
+        let mut env = vec![("PATH".to_owned(), "C:\\other".to_owned())];
+        with_tools_on_path(&mut env, Path::new("C:\\Git\\usr\\bin"));
+        assert_eq!(
+            env,
+            [(
+                "PATH".to_owned(),
+                "C:\\Git\\usr\\bin;C:\\other".to_owned()
+            )]
+        );
+        let mut env = vec![(
+            "Path".to_owned(),
+            "c:\\git\\usr\\bin;C:\\other".to_owned(),
+        )];
+        with_tools_on_path(&mut env, Path::new("C:\\Git\\usr\\bin"));
+        assert_eq!(env[0].1, "c:\\git\\usr\\bin;C:\\other");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detach_returns_before_the_opener_exits_and_reaps_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let marker = temp.path().join("opened");
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 1; : > \"$1\"", "_"])
+            .arg(&marker);
+        let start = Instant::now();
+        detach(command);
+        assert!(start.elapsed() < Duration::from_millis(500));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(marker.exists());
     }
 }

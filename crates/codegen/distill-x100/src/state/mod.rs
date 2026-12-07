@@ -11,6 +11,8 @@ use crate::project::prompt::{PROMPT_MARKER, PROMPT_MARKER_TEXT, project_template
 use crate::runlog::decisions;
 use crate::{CmdResult, Ctx, Fail, args, git, paths};
 
+pub mod status;
+
 pub const INIT_USAGE: &str = "
 100x init [dir] [--json] [--no-git] [--track] [--fresh]
 
@@ -683,11 +685,7 @@ pub fn run_init(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     Ok(0)
 }
 
-pub const STATUS_USAGE: &str = "";
-
-pub fn run_status(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
-    crate::cli::pending("status")
-}
+pub use status::{STATUS_USAGE, run as run_status};
 
 #[cfg(test)]
 mod tests {

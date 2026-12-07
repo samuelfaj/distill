@@ -40,13 +40,15 @@ pub fn relative_to(root: &Path, path: &Path) -> Option<String> {
         .map(|relative| relative.to_string_lossy().replace('\\', "/"))
 }
 
-/// Whether property checks are on for `root` (`verify.enabled`, true unless
-/// the owner turned it off). A settings file that does not parse counts as on.
+/// Whether property checks are on for `root`: `verify.enabled` (true unless
+/// the owner turned it off; a settings file that does not parse counts as on,
+/// as upstream `verifyOn`), and the run is not a mockup, which skips them.
 pub fn verify_enabled(root: &Path, global: &Path) -> bool {
-    crate::config::load(root, global)
+    let mockup = fs::read_to_string(root.join(".100x/run.json"))
         .ok()
-        .and_then(|loaded| crate::config::get_path(&loaded.effective, "verify.enabled").cloned())
-        .is_none_or(|value| value != Value::Bool(false))
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|run| run.get("mode").and_then(Value::as_str) == Some("mockup"));
+    !mockup && crate::project::prompt::verify_on(root, global)
 }
 
 fn changed_code_files(root: &Path, changed: &[String]) -> Vec<String> {
@@ -441,6 +443,17 @@ mod tests {
             ledger_root(&temp.path().join("src"), &temp.path().join("g")),
             temp.path().join("src")
         );
+    }
+
+    #[test]
+    fn a_mockup_run_skips_the_proof_gate() {
+        let temp = project();
+        fs::write(temp.path().join("src/a.mjs"), "export const a = 1;\n").expect("write");
+        let global = temp.path().join("global");
+        assert!(!proof_gaps(temp.path(), &global, &["src/a.mjs".to_owned()]).is_empty());
+        fs::create_dir_all(temp.path().join(".100x")).expect("dir");
+        fs::write(temp.path().join(".100x/run.json"), r#"{"mode":"mockup"}"#).expect("run");
+        assert!(proof_gaps(temp.path(), &global, &["src/a.mjs".to_owned()]).is_empty());
     }
 
     #[test]

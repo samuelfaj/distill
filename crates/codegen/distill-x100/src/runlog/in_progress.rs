@@ -6,13 +6,17 @@
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use crate::Fail;
+use crate::gallery::registry::read_registry as registry_rows;
 use crate::project::started_at;
 use crate::runlog::runfile::modern;
+use crate::state::status::{ago, project_status};
+use crate::words::{plural, say_what};
 
 /// No decision and no file touched for this long: the run most likely stopped.
 pub const IDLE_MINUTES: u64 = 90;
@@ -21,7 +25,8 @@ fn registry_file(global: &Path) -> std::path::PathBuf {
     global.join("runs.jsonl")
 }
 
-fn sha1(data: &[u8]) -> [u8; 20] {
+/// SHA-1 of `data`, for the run id the registry and the tracker share.
+pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     let mut state: [u32; 5] = [
         0x6745_2301,
         0xefcd_ab89,
@@ -173,9 +178,297 @@ pub fn track(root: &Path, global: &Path) -> Result<bool, Fail> {
     Ok(true)
 }
 
+const CLIP: usize = 160;
+
+fn clip(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() > CLIP {
+        let cut: String = chars[..CLIP - 1].iter().collect();
+        Some(format!("{}…", cut.trim_end()))
+    } else {
+        Some(text.to_owned())
+    }
+}
+
+fn parse_ms(text: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
+/// Each folder has one run in progress: its latest start. An older start in the same
+/// folder is a run that was abandoned for the next one.
+fn latest_starts(global: &Path) -> Vec<Value> {
+    let mut latest: Vec<(String, Value, i64)> = Vec::new();
+    for row in registry_rows(global) {
+        let (Some(path), Some(started_at)) = (
+            row.get("path").and_then(Value::as_str),
+            row.get("startedAt").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let Some(at) = parse_ms(started_at) else {
+            continue;
+        };
+        match latest.iter_mut().find(|(seen, _, _)| seen == path) {
+            Some((_, seen, seen_at)) if at > *seen_at => {
+                *seen = row;
+                *seen_at = at;
+            }
+            Some(_) => {}
+            None => latest.push((path.to_owned(), row, at)),
+        }
+    }
+    latest
+        .into_iter()
+        .map(|(_, row, _)| row)
+        .filter(|row| row.get("started") == Some(&Value::Bool(true)))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressWords {
+    pub state: String,
+    pub go: String,
+    pub asks: String,
+    pub judge: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressRun {
+    pub id: String,
+    pub root: PathBuf,
+    pub title: String,
+    pub what: Option<String>,
+    pub stage: Option<String>,
+    pub next: Option<String>,
+    pub asks: Value,
+    pub rounds: Option<Value>,
+    pub started_at: String,
+    pub updated_at: String,
+    pub idle: bool,
+    pub words: ProgressWords,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InProgress {
+    pub runs: Vec<ProgressRun>,
+    pub older: usize,
+    pub older_words: Option<String>,
+}
+
+fn number(value: &Value, key: &str) -> i64 {
+    value.get(key).and_then(Value::as_i64).unwrap_or(0)
+}
+
+/// How far the run has got, in the words the owner reads.
+fn progress_words(run: &ProgressRun, now_ms: i64) -> ProgressWords {
+    let touched = ago(&run.updated_at, now_ms);
+    let state = if run.idle {
+        format!("Idle, last touched {touched}. It may have stopped.")
+    } else {
+        format!("Working. Last touched {touched}.")
+    };
+    let go = format!(
+        "Call `100x-continue` in {}.{}",
+        run.root.display(),
+        if run.idle {
+            format!(
+                " To drop it from this report, `100x registry remove {}`.",
+                run.id
+            )
+        } else {
+            String::new()
+        }
+    );
+    let total = number(&run.asks, "total");
+    let open = number(&run.asks, "open");
+    let asks = if total > 0 {
+        format!("{} of {total} closed, {open} open.", total - open)
+    } else {
+        "No asks written yet.".to_owned()
+    };
+    let judge = run.rounds.as_ref().map(|rounds| {
+        let last_ready = rounds.get("lastReady");
+        let said = match last_ready {
+            Some(Value::Null) => "gave no answer",
+            Some(Value::Bool(true)) => "said ready to ship",
+            _ => "said NOT ready to ship",
+        };
+        format!(
+            "{} of {} rounds held. The last judge {said}.",
+            number(rounds, "held"),
+            number(rounds, "planned")
+        )
+    });
+    ProgressWords {
+        state,
+        go,
+        asks,
+        judge,
+    }
+}
+
+fn look(global: &Path, row: &Value, now_ms: i64) -> Option<ProgressRun> {
+    let root = PathBuf::from(row.get("path").and_then(Value::as_str)?);
+    let status = project_status(
+        &root,
+        global,
+        DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now),
+    );
+    if status.get("finished").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let run = crate::project::read_run(&root).unwrap_or(Value::Null);
+    let updated_at = status
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let idle = parse_ms(&updated_at).is_some_and(|at| now_ms - at > IDLE_MINUTES as i64 * 60_000);
+    let mut progress = ProgressRun {
+        id: row.get("id").and_then(Value::as_str)?.to_owned(),
+        root: root.clone(),
+        title: run
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                root.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default(),
+        what: run
+            .get("pitch")
+            .and_then(Value::as_str)
+            .filter(|pitch| !pitch.is_empty())
+            .map(say_what)
+            .filter(|what| !what.is_empty()),
+        stage: clip(
+            status
+                .get("stage")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ),
+        next: clip(
+            status
+                .get("next")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ),
+        asks: status.get("asks").cloned().unwrap_or(Value::Null),
+        rounds: status
+            .get("rounds")
+            .cloned()
+            .filter(|value| !value.is_null()),
+        started_at: row
+            .get("startedAt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        updated_at,
+        idle,
+        words: ProgressWords {
+            state: String::new(),
+            go: String::new(),
+            asks: String::new(),
+            judge: None,
+        },
+    };
+    progress.words = progress_words(&progress, now_ms);
+    Some(progress)
+}
+
+fn older_words(count: usize) -> String {
+    format!(
+        "{} never finished. `100x morning --all` lists {}.",
+        plural(count, "older run"),
+        if count == 1 { "it" } else { "them" }
+    )
+}
+
+/// The runs that have started and not finished, the most recently touched first.
+pub fn in_progress(global: &Path, since_hours: Option<f64>, all: bool, now_ms: i64) -> InProgress {
+    let cutoff = match since_hours.filter(|hours| *hours != 0.0) {
+        Some(hours) if !all => now_ms - (hours * 3_600_000.0) as i64,
+        _ => 0,
+    };
+    let mut runs: Vec<ProgressRun> = latest_starts(global)
+        .iter()
+        .filter(|row| {
+            row.get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|path| Path::new(path).join(".100x").exists())
+        })
+        .filter_map(|row| look(global, row, now_ms))
+        .collect();
+    runs.sort_by(|a, b| {
+        parse_ms(&b.updated_at)
+            .unwrap_or(0)
+            .cmp(&parse_ms(&a.updated_at).unwrap_or(0))
+    });
+    let shown: Vec<ProgressRun> = runs
+        .iter()
+        .filter(|run| parse_ms(&run.updated_at).unwrap_or(0) >= cutoff)
+        .cloned()
+        .collect();
+    let older = runs.len() - shown.len();
+    InProgress {
+        runs: shown,
+        older,
+        older_words: (older > 0).then(|| older_words(older)),
+    }
+}
+
+/// The lines under the ranking in the terminal. Nothing at all when nothing is
+/// unfinished, so a report with no loose ends is unchanged.
+pub fn in_progress_lines(unfinished: &InProgress) -> Vec<String> {
+    if unfinished.runs.is_empty() && unfinished.older == 0 {
+        return Vec::new();
+    }
+    let mut lines = vec![String::new()];
+    if !unfinished.runs.is_empty() {
+        lines.push(format!(
+            "In progress. {} not finished.",
+            plural(unfinished.runs.len(), "run")
+        ));
+    }
+    for (index, run) in unfinished.runs.iter().enumerate() {
+        lines.push(format!(
+            "{:02} {}.{}",
+            index + 1,
+            run.title,
+            run.what
+                .as_ref()
+                .map(|what| format!(" {what}"))
+                .unwrap_or_default()
+        ));
+        lines.push(format!("   state  {}", run.words.state));
+        if let Some(stage) = &run.stage {
+            lines.push(format!("   stage  {stage}"));
+        }
+        lines.push(format!("   asks   {}", run.words.asks));
+        if let Some(judge) = &run.words.judge {
+            lines.push(format!("   judge  {judge}"));
+        }
+        lines.push(format!("   go on  {}", run.words.go));
+    }
+    if unfinished.older > 0
+        && let Some(more) = &unfinished.older_words
+    {
+        lines.push(more.clone());
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
 
     #[test]
     fn sha1_matches_the_known_vectors() {
@@ -234,5 +527,118 @@ mod tests {
         let global = temp.path().join("global");
         track(&project, &global).expect("track");
         assert!(global.join("runs.jsonl").exists());
+    }
+
+    fn begun(temp: &tempfile::TempDir, name: &str) -> (PathBuf, PathBuf) {
+        let project = temp.path().join(name);
+        std::fs::create_dir_all(project.join(".100x")).expect("project");
+        std::fs::write(
+            project.join(".100x/decisions.tsv"),
+            "ts\tphase\tdecision\twhy\tevidence\tresult\n2026-01-01T00:00:00Z\tstart\tRun a began.\twhy\ta\tok\n",
+        )
+        .expect("log");
+        let global = temp.path().join("global");
+        track(&project, &global).expect("track");
+        (project, global)
+    }
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis() as i64
+    }
+
+    #[test]
+    fn a_run_that_has_begun_and_not_finished_is_listed_with_where_it_stands() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (project, global) = begun(&temp, "kana");
+        let unfinished = in_progress(&global, Some(18.0), false, now_ms());
+        assert_eq!(unfinished.runs.len(), 1);
+        let run = &unfinished.runs[0];
+        assert_eq!(run.title, "kana");
+        assert_eq!(run.what, None);
+        assert!(!run.idle);
+        assert!(run.words.state.starts_with("Working. Last touched "));
+        assert_eq!(run.words.asks, "No asks written yet.");
+        assert!(
+            run.words
+                .go
+                .starts_with(&format!("Call `100x-continue` in {}.", project.display()))
+        );
+        assert!(
+            in_progress_lines(&unfinished).contains(&"   asks   No asks written yet.".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_run_nobody_touched_for_hours_is_idle_and_says_how_to_drop_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (_project, global) = begun(&temp, "kana");
+        let id = registry_rows(&global)[0]["id"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        let unfinished = in_progress(&global, Some(18.0), false, now_ms() + 3 * 3_600_000);
+        assert!(unfinished.runs[0].idle);
+        assert_eq!(
+            unfinished.runs[0].words.state,
+            "Idle, last touched 3 hours ago. It may have stopped."
+        );
+        assert!(
+            unfinished.runs[0]
+                .words
+                .go
+                .contains(&format!("`100x registry remove {id}`."))
+        );
+    }
+
+    #[test]
+    fn a_run_left_alone_longer_than_the_window_is_counted_and_all_lists_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (_project, global) = begun(&temp, "kana");
+        let later = now_ms() + 3 * 24 * 3_600_000;
+        let window = in_progress(&global, Some(18.0), false, later);
+        assert!(window.runs.is_empty());
+        assert_eq!(window.older, 1);
+        assert_eq!(
+            window.older_words.as_deref(),
+            Some("1 older run never finished. `100x morning --all` lists it.")
+        );
+        let all = in_progress(&global, Some(18.0), true, later);
+        assert_eq!(all.runs.len(), 1);
+        assert_eq!(all.older, 0);
+    }
+
+    #[test]
+    fn a_folder_that_began_a_second_run_is_listed_once_for_the_run_in_progress() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (project, global) = begun(&temp, "kana");
+        let first = registry_rows(&global)[0].clone();
+        append_registry(
+            &global,
+            &json!({
+                "id": "earlier",
+                "started": true,
+                "path": project.to_string_lossy(),
+                "startedAt": "2025-11-20T08:00:00.000Z"
+            }),
+        )
+        .expect("earlier");
+        let unfinished = in_progress(&global, Some(18.0), true, now_ms());
+        assert_eq!(unfinished.runs.len(), 1);
+        assert_ne!(unfinished.runs[0].id, "earlier");
+        assert_eq!(unfinished.runs[0].id, first["id"].as_str().unwrap_or(""));
+        assert_eq!(unfinished.older, 0);
+    }
+
+    #[test]
+    fn a_project_whose_folder_is_gone_is_left_off_without_a_word() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (project, global) = begun(&temp, "kana");
+        std::fs::remove_dir_all(&project).expect("remove");
+        let unfinished = in_progress(&global, Some(18.0), false, now_ms());
+        assert!(unfinished.runs.is_empty());
+        assert_eq!(unfinished.older, 0);
     }
 }

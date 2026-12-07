@@ -22,6 +22,7 @@ pub mod harness;
 pub mod jsonfile;
 pub mod night;
 pub mod paths;
+pub mod proc;
 pub mod project;
 pub mod review;
 pub mod runlog;

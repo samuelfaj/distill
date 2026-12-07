@@ -1,0 +1,387 @@
+// Modified for Distill by Samuel Fajreldines, 2026.
+//! Starting, finding, signalling and opening a process (upstream `lib/proc.mjs`).
+//!
+//! Everything that differs between macOS, Linux and Windows lives here, so the commands
+//! read the same on all three.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
+
+use crate::Fail;
+
+/// Windows needs a shell to start a `.cmd` or `.bat` file, and npm and npx are `.cmd` there.
+pub fn is_windows() -> bool {
+    cfg!(windows)
+}
+
+fn cmd_quote(arg: &str) -> String {
+    format!("\"{}\"", arg.replace('"', "\"\""))
+}
+
+fn needs_cmd(command: &str) -> bool {
+    is_windows()
+        && (command.to_ascii_lowercase().ends_with(".cmd")
+            || command.to_ascii_lowercase().ends_with(".bat")
+            || matches!(command.to_ascii_lowercase().as_str(), "npm" | "npx"))
+}
+
+fn invocation(command: &str, args: &[&str]) -> (String, Vec<String>) {
+    if !needs_cmd(command) {
+        return (
+            command.to_owned(),
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
+        );
+    }
+    let head = if command
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        command.to_owned()
+    } else {
+        cmd_quote(command)
+    };
+    let line = format!(
+        "\"{}\"",
+        std::iter::once(head)
+            .chain(args.iter().map(|arg| cmd_quote(arg)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
+    (
+        comspec,
+        vec!["/d".to_owned(), "/s".to_owned(), "/c".to_owned(), line],
+    )
+}
+
+/// Runs a program and waits for it, the way `spawnSync` does.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the command is run to completion and its output is read"
+)]
+pub fn run_program(command: &str, args: &[&str], cwd: Option<&Path>) -> std::io::Result<Output> {
+    let (file, argv) = invocation(command, args);
+    let mut process = Command::new(file);
+    process.args(&argv);
+    if let Some(cwd) = cwd {
+        process.current_dir(cwd);
+    }
+    process.output()
+}
+
+/// A POSIX shell. The commands the owner sets for a judge or a prototype are written
+/// for sh, with `$VARIABLES`, and on Windows the one Git for Windows ships runs them
+/// the same way. `X100_SH` names another one.
+pub fn find_sh() -> Option<String> {
+    static FOUND: OnceLock<Option<String>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            if let Some(named) = std::env::var_os("X100_SH").filter(|value| !value.is_empty()) {
+                let path = PathBuf::from(named);
+                if path.exists() {
+                    return Some(path.to_string_lossy().into_owned());
+                }
+            }
+            if !is_windows() {
+                return Some("sh".to_owned());
+            }
+            let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+                .map(|path| std::env::split_paths(&path).collect())
+                .unwrap_or_default();
+            let mut roots: Vec<PathBuf> = dirs
+                .iter()
+                .filter(|dir| dir.join("git.exe").exists())
+                .filter_map(|dir| dir.parent().map(Path::to_path_buf))
+                .collect();
+            for base in [
+                std::env::var_os("ProgramFiles").map(PathBuf::from),
+                std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+                std::env::var_os("ProgramW6432").map(PathBuf::from),
+                std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .map(|dir| dir.join("Programs")),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                roots.push(base.join("Git"));
+            }
+            let mut candidates: Vec<PathBuf> = dirs.iter().map(|dir| dir.join("sh.exe")).collect();
+            for root in &roots {
+                candidates.push(root.join("usr/bin/sh.exe"));
+                candidates.push(root.join("bin/sh.exe"));
+            }
+            candidates
+                .into_iter()
+                .find(|candidate| candidate.exists())
+                .map(|candidate| candidate.to_string_lossy().into_owned())
+        })
+        .clone()
+}
+
+pub const NO_SH: &str = "This command is written for a POSIX shell, and none was found. Install Git for Windows (it includes sh), or set X100_SH to the path of an sh.exe.";
+
+/// The program and arguments that run one command line the way `sh -c` does.
+pub fn shell_invocation(script: &str, require_sh: bool) -> Result<(String, Vec<String>), Fail> {
+    if let Some(sh) = find_sh() {
+        return Ok((sh, vec!["-c".to_owned(), script.to_owned()]));
+    }
+    if require_sh {
+        return Err(Fail::new(NO_SH));
+    }
+    let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
+    Ok((
+        comspec,
+        vec![
+            "/d".to_owned(),
+            "/s".to_owned(),
+            "/c".to_owned(),
+            script.to_owned(),
+        ],
+    ))
+}
+
+/// How to start a shell command, before it is started.
+#[derive(Debug, Default)]
+pub struct ShellOptions {
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+    pub detached: bool,
+    pub stdin: Option<Stdio>,
+    pub stdout: Option<Stdio>,
+    pub stderr: Option<Stdio>,
+    pub require_sh: bool,
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a long-lived prototype server is started and later signalled by pid"
+)]
+pub fn spawn_shell(script: &str, options: ShellOptions) -> Result<Child, Fail> {
+    let (file, args) = shell_invocation(script, options.require_sh)?;
+    let mut command = Command::new(&file);
+    command.args(&args);
+    if let Some(cwd) = &options.cwd {
+        command.current_dir(cwd);
+    }
+    for (key, value) in &options.env {
+        command.env(key, value);
+    }
+    if let Some(stdin) = options.stdin {
+        command.stdin(stdin);
+    }
+    if let Some(stdout) = options.stdout {
+        command.stdout(stdout);
+    }
+    if let Some(stderr) = options.stderr {
+        command.stderr(stderr);
+    }
+    if options.detached {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+    }
+    command.spawn().map_err(Fail::from)
+}
+
+/// A log file a child writes to for as long as it runs. On Windows an append handle
+/// lets only native programs write, so the file is opened for writing and moved to its
+/// end; a log past a megabyte is started over instead of read through.
+pub fn open_log(file: &Path) -> std::io::Result<File> {
+    if !is_windows() {
+        return OpenOptions::new().create(true).append(true).open(file);
+    }
+    let size = fs::metadata(file).map(|meta| meta.len()).unwrap_or(0);
+    if size == 0 {
+        return OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(file);
+    }
+    if size > 1 << 20 {
+        return OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(file);
+    }
+    let mut handle = OpenOptions::new().read(true).write(true).open(file)?;
+    let mut chunk = vec![0u8; 65536];
+    while handle.read(&mut chunk)? > 0 {}
+    handle.seek(SeekFrom::End(0))?;
+    Ok(handle)
+}
+
+fn signal(pid: i64, name: &str) -> bool {
+    Command::new("kill")
+        .args([format!("-{name}"), format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Windows has no process groups to signal. taskkill /T ends a process and everything
+/// it started.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child and the process group it started are ended together"
+)]
+pub fn kill_tree(pid: u32) -> bool {
+    if is_windows() {
+        return Command::new("taskkill")
+            .args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+    }
+    signal(pid as i64, "TERM") || {
+        Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+fn powershell(script: &str) -> Option<String> {
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// When a process started, as a string that stays the same for the life of that process.
+pub fn process_start(pid: u32) -> Option<String> {
+    if is_windows() {
+        return powershell(&format!(
+            "(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')"
+        ))
+        .filter(|text| !text.is_empty());
+    }
+    let output = Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+/// The command line of a running process, or `None`.
+pub fn process_command(pid: u32) -> Option<String> {
+    if is_windows() {
+        return powershell(&format!(
+            "(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}' -ErrorAction Stop).CommandLine"
+        ));
+    }
+    let output = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Open a file or an address in the program the system picks for it.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the system opener returns as soon as the page is handed over"
+)]
+pub fn open_target(target: &str) {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = Command::new("open");
+        command.arg(target);
+        command
+    } else if is_windows() {
+        let mut command = Command::new("rundll32.exe");
+        command.args(["url.dll,FileProtocolHandler", target]);
+        command
+    } else {
+        let mut command = Command::new("xdg-open");
+        command.arg(target);
+        command
+    };
+    let _ = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn shell_invocation_uses_sh_on_this_system() {
+        let (file, args) = shell_invocation("echo hi", false).expect("shell");
+        assert!(file == "sh" || file.ends_with("sh.exe") || file.ends_with("sh"));
+        assert_eq!(args, ["-c", "echo hi"]);
+    }
+
+    #[test]
+    fn a_shell_command_runs_and_reports_its_output() {
+        let output = spawn_shell(
+            "printf out; printf err 1>&2",
+            ShellOptions {
+                stdout: Some(Stdio::piped()),
+                stderr: Some(Stdio::piped()),
+                ..ShellOptions::default()
+            },
+        )
+        .expect("spawn")
+        .wait_with_output()
+        .expect("wait");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "out");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "err");
+    }
+
+    #[test]
+    fn a_log_is_appended_without_losing_what_is_there() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("server.log");
+        fs::write(&file, "first\n").expect("first");
+        let mut log = open_log(&file).expect("open");
+        log.write_all(b"second\n").expect("write");
+        assert_eq!(fs::read_to_string(&file).expect("read"), "first\nsecond\n");
+    }
+
+    #[test]
+    fn process_command_names_this_process() {
+        let command = process_command(std::process::id()).expect("command");
+        assert!(!command.trim().is_empty());
+    }
+}

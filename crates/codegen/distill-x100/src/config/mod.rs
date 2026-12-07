@@ -498,7 +498,17 @@ pub(crate) fn json_error_reason(error: &serde_json::Error, text: &str) -> String
         .rev()
         .find(|c| !c.is_whitespace());
     let token = || match text.chars().nth(position) {
-        Some(c) => format!("Unexpected token '{c}', \"{text}\" is not valid JSON"),
+        Some(c) => {
+            let chars = text.chars().collect::<Vec<_>>();
+            let start = position.saturating_sub(10);
+            let end = (position + 10).min(chars.len());
+            let snippet = chars[start..end].iter().collect::<String>();
+            format!(
+                "Unexpected token '{c}', {}\"{snippet}\"{} is not valid JSON",
+                if start > 0 { "..." } else { "" },
+                if end < chars.len() { "..." } else { "" }
+            )
+        }
         None => "Unexpected end of JSON input".to_owned(),
     };
     match reason {

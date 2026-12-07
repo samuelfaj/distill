@@ -663,6 +663,12 @@ fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
                 number as usize
             }
         };
+        if first < 1 || first > list.len() {
+            return Err(Fail::new(format!(
+                "--first takes a whole number from 1 to {}. Got \"undefined\".",
+                list.len()
+            )));
+        }
         let briefs = list[..first].to_vec();
         let mut notes = Vec::new();
         for entry in parsed.values("note") {
@@ -1166,6 +1172,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_empty_briefs_list_is_refused_like_a_first_out_of_range() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let dir = temp.path().join("run");
+        let briefs = temp.path().join("empty.json");
+        fs::write(&briefs, "[]\n").expect("briefs");
+        let (code, _, err) = run_eval(
+            temp.path(),
+            &global,
+            &[
+                "bakeoff",
+                "init",
+                dir.to_str().expect("dir"),
+                "--briefs",
+                briefs.to_str().expect("briefs"),
+            ],
+        );
+        assert_eq!(code, 1, "stderr: {err}");
+        assert!(
+            err.contains("--first takes a whole number from 1 to 0. Got \"undefined\"."),
+            "stderr: {err}"
+        );
     }
 
     #[test]

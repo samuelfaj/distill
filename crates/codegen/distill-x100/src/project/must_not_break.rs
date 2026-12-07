@@ -258,13 +258,11 @@ pub fn check_must_not_break<'a>(
     }
     let mut seen = std::collections::HashSet::new();
     for check in &list {
-        let kind = check
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let kind = check.get("kind").and_then(Value::as_str);
         if !seen.insert(kind) {
             errors.push(format!(
-                "The must-not-break check \"{kind}\" is listed twice"
+                "The must-not-break check \"{}\" is listed twice",
+                kind.unwrap_or("undefined")
             ));
         }
         errors.extend(check_one(root, global, check, after, run));
@@ -424,6 +422,32 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error == "The must-not-break check \"numbers\" is listed twice"),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_kind_and_an_empty_kind_are_different_checks() {
+        let temp = project();
+        let run = json!({ "mustNotBreak": [
+            { "status": "pass", "summary": "12 of 12 cases" },
+            { "kind": "", "status": "pass", "summary": "12 of 12 cases" }
+        ] });
+        let (errors, _) = check_must_not_break(temp.path(), temp.path(), Some(&run), 0);
+        assert!(
+            !errors.iter().any(|error| error.contains("is listed twice")),
+            "{errors:#?}"
+        );
+
+        let run = json!({ "mustNotBreak": [
+            { "status": "pass", "summary": "12 of 12 cases" },
+            { "status": "pass", "summary": "12 of 12 cases" }
+        ] });
+        let (errors, _) = check_must_not_break(temp.path(), temp.path(), Some(&run), 0);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error == "The must-not-break check \"undefined\" is listed twice"),
             "{errors:#?}"
         );
     }

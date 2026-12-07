@@ -1186,13 +1186,22 @@ pub fn amend_row(
     Ok(())
 }
 
-pub fn retire_row(root: &Path, id: &str, why: &str, now: DateTime<Utc>) -> Result<(), Fail> {
+pub fn retire_row(
+    root: &Path,
+    id: Option<&str>,
+    why: &str,
+    now: DateTime<Utc>,
+) -> Result<(), Fail> {
     let said = why.trim();
     if text_len(said) < 12 {
         return Err(join_errors(vec![
             "--why must say why this property no longer applies".to_owned(),
         ]));
     }
+    // Upstream compares the id against JS undefined, which matches no row.
+    let Some(id) = id else {
+        return Err(join_errors(vec!["no such property: undefined".to_owned()]));
+    };
     let rows = read_ledger_checked(root)?;
     let keep: Vec<Row> = rows
         .iter()
@@ -1470,14 +1479,16 @@ fn root_of(ctx: &Ctx<'_>, asked: Option<&str>) -> PathBuf {
     }
 }
 
+fn no_property(id: &str) -> Fail {
+    Fail::new(format!(
+        "no property called {id}. 100x verify status lists them."
+    ))
+}
+
 fn find_index(rows: &[Row], id: &str) -> Result<usize, Fail> {
     rows.iter()
         .position(|row| cell(row, "id") == id)
-        .ok_or_else(|| {
-            Fail::new(format!(
-                "no property called {id}. 100x verify status lists them."
-            ))
-        })
+        .ok_or_else(|| no_property(id))
 }
 
 fn kind_line(row: &Row) -> String {
@@ -1648,7 +1659,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             "100x verify {name} takes one property, and {after}. {extra}100x verify --help shows the options."
         )));
     }
-    let root = root_of(ctx, parsed.value("root"));
+    let root = root_of(ctx, parsed.value("root").filter(|text| !text.is_empty()));
     if sub == Some("mutate") {
         return mutate::run(ctx, &root, &mutate_argv(&parsed, &rest));
     }
@@ -1699,7 +1710,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(0)
         }
         Some("run") => {
-            let list: Vec<usize> = match rest.first() {
+            let list: Vec<usize> = match rest.first().copied().filter(|id| !id.is_empty()) {
                 Some(id) => vec![find_index(&rows, id)?],
                 None => rows
                     .iter()
@@ -1757,7 +1768,10 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(if failed > 0 { 1 } else { 0 })
         }
         Some("sync") => {
-            let id = rest.first().copied().unwrap_or("undefined");
+            // Upstream compares the id against JS undefined, which matches no row.
+            let Some(id) = rest.first().copied() else {
+                return Err(no_property("undefined"));
+            };
             let index = find_index(&rows, id)?;
             sync_row(
                 &root,
@@ -1770,7 +1784,9 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(0)
         }
         Some("amend") => {
-            let id = rest.first().copied().unwrap_or("undefined");
+            let Some(id) = rest.first().copied() else {
+                return Err(no_property("undefined"));
+            };
             let index = find_index(&rows, id)?;
             amend_row(
                 &root,
@@ -1791,13 +1807,15 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Ok(0)
         }
         Some("retire") => {
-            let id = rest.first().copied().unwrap_or("undefined");
+            let id = rest.first().copied();
             retire_row(&root, id, parsed.value("why").unwrap_or_default(), now)?;
-            ctx.say(format!("retired {id}. verify/history.tsv keeps the row"));
+            if let Some(id) = id {
+                ctx.say(format!("retired {id}. verify/history.tsv keeps the row"));
+            }
             Ok(0)
         }
         Some("history") => {
-            let filter = rest.first().copied();
+            let filter = rest.first().copied().filter(|id| !id.is_empty());
             let history = read_rows(&history_file(&root), HISTORY_COLUMNS)?;
             let list: Vec<&Row> = history
                 .iter()
@@ -2288,7 +2306,15 @@ mod tests {
             ]
         );
 
-        assert!(retire_row(root, "pay-rule", "orders moved to another service", now).is_ok());
+        assert!(
+            retire_row(
+                root,
+                Some("pay-rule"),
+                "orders moved to another service",
+                now
+            )
+            .is_ok()
+        );
         assert!(read_ledger(root).is_empty());
         assert_eq!(
             read_history(root).last().map(|line| cell(line, "result")),
@@ -2320,7 +2346,7 @@ mod tests {
         assert!(!refused.message.contains("--note"), "{}", refused.message);
         let mut current = value.clone();
         amend_row(root, &mut current, Amend::default(), "looks fine👍", now).expect("amend");
-        retire_row(root, "pay-rule", "looks fine👍", now).expect("retire");
+        retire_row(root, Some("pay-rule"), "looks fine👍", now).expect("retire");
         assert!(waive(root, &["src/pay.mjs".to_owned()], "looks fine👍", now).is_ok());
     }
 
@@ -2756,5 +2782,97 @@ mod tests {
             ],
         );
         assert!(!err.contains("Unknown option '--root'"), "{err}");
+    }
+
+    #[test]
+    fn an_empty_root_discovers_the_project_like_an_absent_one() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        fs::create_dir_all(root.join(".100x")).expect("project");
+        let value = row(&[
+            ("id", "pay-rule"),
+            ("kind", "state"),
+            ("property", "an amount is positive"),
+            ("covers", ""),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        write_ledger(root, &[value]).expect("ledger");
+        let sub = root.join("src/sub");
+        fs::create_dir_all(&sub).expect("sub");
+
+        let (_, out, err) =
+            crate::cli::tests::run_in(&sub, &global, &["verify", "status", "--root", ""]);
+        assert_eq!(err, "");
+        assert!(out.contains("pay-rule"), "{out}");
+        assert!(!sub.join("verify/ledger.tsv").exists());
+    }
+
+    #[test]
+    fn an_empty_id_on_run_and_history_means_every_row() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        let value = row(&[
+            ("id", "pay-rule"),
+            ("kind", "state"),
+            ("property", "an amount is positive"),
+            ("covers", ""),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        write_ledger(root, &[value]).expect("ledger");
+
+        let (code, out, err) = crate::cli::tests::run_in(root, &global, &["verify", "run", ""]);
+        assert_eq!(err, "");
+        assert!(out.contains("pass  pay-rule"), "{out}");
+        assert_eq!(code, 0);
+
+        let mut entry = Row::new();
+        entry.insert("id".to_owned(), "pay-rule".to_owned());
+        entry.insert("event".to_owned(), "run".to_owned());
+        entry.insert("note".to_owned(), "exit 0, 0 s".to_owned());
+        entry.insert("result".to_owned(), "holds".to_owned());
+        append_history(root, &entry, Utc::now()).expect("history");
+
+        let (_, out, err) = crate::cli::tests::run_in(root, &global, &["verify", "history", ""]);
+        assert_eq!(err, "");
+        assert!(out.contains("pay-rule"), "{out}");
+        assert!(!out.contains("(no history yet)"), "{out}");
+    }
+
+    #[test]
+    fn a_missing_id_is_not_a_row_named_undefined() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        let value = row(&[
+            ("id", "undefined"),
+            ("kind", "state"),
+            ("property", "an amount is positive"),
+            ("covers", ""),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        write_ledger(root, &[value]).expect("ledger");
+
+        let (_, _, err) = crate::cli::tests::run_in(root, &global, &["verify", "sync"]);
+        assert!(err.contains("no property called undefined."), "{err}");
+        let (_, _, err) =
+            crate::cli::tests::run_in(root, &global, &["verify", "amend", "--property", "other"]);
+        assert!(err.contains("no property called undefined."), "{err}");
+        let (_, _, err) = crate::cli::tests::run_in(root, &global, &["verify", "retire"]);
+        assert!(err.contains("--why must say why"), "{err}");
+        let (_, _, err) = crate::cli::tests::run_in(
+            root,
+            &global,
+            &["verify", "retire", "--why", "no longer applies"],
+        );
+        assert!(err.contains("no such property: undefined"), "{err}");
+        assert_eq!(read_ledger(root).len(), 1);
     }
 }

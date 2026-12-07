@@ -312,13 +312,37 @@ pub fn asks_the_owner(final_message: &str) -> bool {
     if !paragraph.is_empty() && asks_in(&paragraph) {
         last = paragraph;
     }
-    last.join("\n").contains('?')
+    last.iter().any(|line| has_question(line))
 }
 
 /// Whether the paragraph can carry the question: prose always can, and a list
 /// only when one of its items holds a `?`.
 fn asks_in(paragraph: &[&str]) -> bool {
-    !is_list(paragraph) || paragraph.iter().any(|line| line.contains('?'))
+    !is_list(paragraph) || paragraph.iter().any(|line| has_question(line))
+}
+
+/// Whether `line` holds a `?` outside an inline code span: a `?` in `code` is
+/// syntax, not a question to the owner.
+fn has_question(line: &str) -> bool {
+    let mut rest = line;
+    loop {
+        let Some(start) = rest.find('`') else {
+            return rest.contains('?');
+        };
+        if rest[..start].contains('?') {
+            return true;
+        }
+        let ticks = rest[start..]
+            .bytes()
+            .take_while(|byte| *byte == b'`')
+            .count();
+        let after = &rest[start + ticks..];
+        match after.find(&rest[start..start + ticks]) {
+            Some(end) => rest = &after[end + ticks..],
+            // No closing run: the backticks are literal text.
+            None => return after.contains('?'),
+        }
+    }
 }
 
 /// Whether every line of the paragraph is an option: `1. A`, `1) A`, `- A`,
@@ -686,6 +710,15 @@ mod tests {
         assert!(asks_the_owner("1. Postgres?\n2. SQLite?"));
         // The last paragraph decides, even after an earlier question.
         assert!(!asks_the_owner("Which one?\n\n1. A\n\nDone."));
+    }
+
+    #[test]
+    fn a_question_mark_inside_inline_code_does_not_ask_the_owner() {
+        assert!(!asks_the_owner("Done:\n\n- propagate errors with `?`"));
+        assert!(!asks_the_owner("Done:\n\n- fixed `a ? b : c`"));
+        assert!(!asks_the_owner("Done: use `which?` in the log"));
+        assert!(asks_the_owner("Done:\n\n- use `map` and `filter`?\n- skip"));
+        assert!(asks_the_owner("Done:\n\n- `a?`\n- b?"));
     }
 
     #[test]

@@ -241,7 +241,7 @@ pub fn run_finish(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         let mut warnings = checked.warnings;
         if let Some(run) = &checked.run {
             warnings.extend(facts::padded_facts(run));
-            if run.get("lineup").is_none_or(|lineup| lineup.is_null()) {
+            if !checks::truthy(run.get("lineup")) {
                 warnings.push(
                     "no lineup is written, so the closing line names only what 100x recorded and no split. Say who worked, in your own words and only as far as you know it, with `100x run set lineup \"<the models and the rough split>\"`."
                         .to_owned(),
@@ -503,6 +503,17 @@ mod tests {
         let report = report::build_report(temp.path(), &temp.path().join("global"), &run);
         assert!(report.contains("Work: 2.3 h"), "{report}");
     }
+    #[test]
+    fn an_empty_lineup_warns_like_a_missing_one() {
+        let temp = project(r#"{"title":"Glow","lineup":""}"#);
+        let (_, out, _) = crate::cli::tests::run_in(
+            temp.path(),
+            &temp.path().join("global"),
+            &["finish", "--check"],
+        );
+        assert!(out.contains("no lineup is written"), "{out}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_hero_extension_comes_from_the_file_not_the_name_typed() {

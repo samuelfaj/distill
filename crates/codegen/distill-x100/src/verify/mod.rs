@@ -379,7 +379,10 @@ fn covers_hash(root: &Path, covers: &[String]) -> Covers {
         }
     }
     let count = files.len();
-    let unique: BTreeSet<&String> = files.iter().collect();
+    // Upstream sorts the names with `Array.prototype.sort`, which compares
+    // UTF-16 code units, before hashing them in order.
+    let mut unique: Vec<&String> = files.iter().collect();
+    unique.sort_by(|left, right| utf16_cmp(left, right));
     let mut hasher = Sha256::new();
     for file in unique {
         hasher.update(file.as_bytes());
@@ -395,6 +398,11 @@ fn covers_hash(root: &Path, covers: &[String]) -> Covers {
     }
 }
 
+/// Orders two strings by UTF-16 code units, as JavaScript's `<` does.
+fn utf16_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
+}
+
 pub fn hash_covers(root: &Path, covers: &[String]) -> String {
     covers_hash(root, covers).hash
 }
@@ -407,6 +415,12 @@ pub fn body_digest(text: &str) -> String {
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A sentence length as upstream measures it: `String.length` counts UTF-16
+/// code units, so an astral character counts twice.
+fn text_len(text: &str) -> usize {
+    text.encode_utf16().count()
 }
 
 pub fn red_run(command: &str, defect: &str, exit: Option<i32>, body: &str) -> String {
@@ -485,11 +499,14 @@ pub fn red_proof(
             "no failing run in {name}. Run 100x verify mutate {id} to plant defects and keep the first one the check catches, or seed one defect in a throwaway copy of the covered code, run the check, and save the failing output there"
         ));
     }
-    let Ok(raw) = fs::read_to_string(&file) else {
+    // Upstream reads the file with `readFileSync(file, 'utf8')`: invalid bytes
+    // become U+FFFD instead of making the run look absent.
+    let Ok(config) = fs::read(&file) else {
         return Err(format!(
             "no failing run in {name}. Run 100x verify mutate {id} to plant defects and keep the first one the check catches, or seed one defect in a throwaway copy of the covered code, run the check, and save the failing output there"
         ));
     };
+    let raw = String::from_utf8_lossy(&config);
     let made = read_red_run(&raw);
     if made.by == RedBy::Tool {
         let again = format!("Run 100x verify mutate {id} again");
@@ -584,7 +601,7 @@ fn check_row(root: &Path, row: &Row) -> Vec<String> {
     if !KINDS.contains(&cell(row, "kind")) {
         errors.push(format!("kind must be one of {}", KINDS.join(", ")));
     }
-    if cell(row, "property").trim().chars().count() < 12 {
+    if text_len(cell(row, "property").trim()) < 12 {
         errors.push("property must be one plain sentence that says what always holds".to_owned());
     }
     if !LEVELS.contains(&cell(row, "level")) {
@@ -689,7 +706,7 @@ pub fn waive(
 ) -> Result<Vec<String>, Fail> {
     let mut rows = read_ledger_checked(root)?;
     let reason = why.trim();
-    if reason.chars().count() < 12 {
+    if text_len(reason) < 12 {
         return Err(join_errors(vec![
             "--why must say, in a sentence, why no property can be written for this code"
                 .to_owned(),
@@ -786,8 +803,18 @@ pub(crate) struct Ran {
     pub(crate) seconds: f64,
 }
 
+/// How the two pipes are collected. Upstream `runCommand` reads a mutant's
+/// output as it arrives into one buffer; `spawnSync` in `runRow` keeps stdout
+/// and stderr apart, and `runRow` prints stdout first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capture {
+    Streamed,
+    Split,
+}
+
 const OUTPUT_CAP: usize = 8_000_000;
 const OUTPUT_KEEP: usize = 4_000_000;
+const ROW_OUTPUT_CAP: usize = 64 * 1024 * 1024;
 
 fn take_output(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
     if let Ok(mut bytes) = shared.lock() {
@@ -799,12 +826,24 @@ fn take_output(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
     }
 }
 
-fn read_pipe(mut stream: impl Read, shared: Arc<Mutex<Vec<u8>>>) {
+/// Keeps the head: `spawnSync` reports an overflow but keeps what it collected
+/// from the start, and an early `FAIL` line is where the reason is.
+fn take_head(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
+    if let Ok(mut bytes) = shared.lock() {
+        let room = ROW_OUTPUT_CAP.saturating_sub(bytes.len());
+        bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+}
+
+fn read_pipe(mut stream: impl Read, shared: Arc<Mutex<Vec<u8>>>, capture: Capture) {
     let mut buffer = [0_u8; 8192];
     loop {
         match stream.read(&mut buffer) {
             Ok(0) | Err(_) => break,
-            Ok(count) => take_output(&shared, &buffer[..count]),
+            Ok(count) => match capture {
+                Capture::Streamed => take_output(&shared, &buffer[..count]),
+                Capture::Split => take_head(&shared, &buffer[..count]),
+            },
         }
     }
 }
@@ -834,19 +873,40 @@ fn kill_group(pid: u32) {
     }
 }
 
-/// Runs `command` with the shell in `cwd`, in its own process group. The
-/// deadline covers the pipes too: a background process that keeps stdout open
-/// is killed with the group, and the run counts as a timeout (upstream
-/// `runCommand`).
+/// Runs `command` with the shell in `cwd`, in its own process group, and reads
+/// both pipes as they arrive (upstream `runCommand` for a mutant's check).
 #[allow(
     clippy::disallowed_methods,
     reason = "the child and its process group are waited on, or killed on timeout, before the function returns"
 )]
 pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Result<Ran, Fail> {
+    run_command_with(cwd, command, timeout, Capture::Streamed)
+}
+
+/// Runs `command`, keeping `capture`'s buffers. The deadline covers the pipes:
+/// a background process that keeps stdout open is killed with the group, and
+/// the run counts as a timeout (upstream `runRow`, `spawnSync`).
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child and its process group are waited on, or killed on timeout, before the function returns"
+)]
+pub(crate) fn run_command_with(
+    cwd: &Path,
+    command: &str,
+    timeout: Duration,
+    capture: Capture,
+) -> Result<Ran, Fail> {
     let started = Instant::now();
     let mut process = if cfg!(windows) {
+        // `cmd` reads its own command line, so quotes inside the command have
+        // to reach it verbatim, as Node passes them to `cmd /d /s /c "<cmd>"`.
         let mut process = Command::new("cmd");
-        process.arg("/d").arg("/s").arg("/c").arg(command);
+        process.arg("/d").arg("/s").arg("/c");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            process.raw_arg(format!("\"{command}\""));
+        }
         process
     } else {
         let mut process = Command::new("sh");
@@ -868,13 +928,18 @@ pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Resul
     let pid = child.id();
     let guard = crate::signals::on_interrupt(move || kill_group(pid));
     let shared = Arc::new(Mutex::new(Vec::new()));
+    let errors = (capture == Capture::Split).then(|| Arc::new(Mutex::new(Vec::new())));
+    let out_buffer = Arc::clone(&shared);
+    let err_buffer = errors
+        .as_ref()
+        .map_or_else(|| Arc::clone(&shared), Arc::clone);
     let out_reader = child.stdout.take().map(|stream| {
-        let shared = Arc::clone(&shared);
-        std::thread::spawn(move || read_pipe(stream, shared))
+        let shared = Arc::clone(&out_buffer);
+        std::thread::spawn(move || read_pipe(stream, shared, capture))
     });
     let err_reader = child.stderr.take().map(|stream| {
-        let shared = Arc::clone(&shared);
-        std::thread::spawn(move || read_pipe(stream, shared))
+        let shared = Arc::clone(&err_buffer);
+        std::thread::spawn(move || read_pipe(stream, shared, capture))
     });
     let pipes_done = || {
         out_reader
@@ -899,11 +964,21 @@ pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Resul
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    for reader in [out_reader, err_reader].into_iter().flatten() {
-        let _ = reader.join();
+    // A descendant that left the group keeps the pipe open, so after a timeout
+    // the readers are left to finish on their own and the run returns what it
+    // has read; `spawnSync` closes its pipes at the deadline too.
+    if !timed_out {
+        for reader in [out_reader, err_reader].into_iter().flatten() {
+            let _ = reader.join();
+        }
     }
     drop(guard);
-    let bytes = shared.lock().map(|bytes| bytes.clone()).unwrap_or_default();
+    let mut bytes = shared.lock().map(|bytes| bytes.clone()).unwrap_or_default();
+    if let Some(errors) = &errors
+        && let Ok(tail) = errors.lock()
+    {
+        bytes.extend_from_slice(&tail);
+    }
     Ok(Ran {
         status: status.and_then(|status| status.code()),
         timed_out,
@@ -925,7 +1000,7 @@ pub fn run_row(
             "the command for {id} is blank, so there is nothing to run. Set one with 100x verify amend {id} --command \"<cmd>\""
         )));
     }
-    let ran = run_command(root, &command, timeout)?;
+    let ran = run_command_with(root, &command, timeout, Capture::Split)?;
     let verdict = verdict_of(
         row,
         ran.status,
@@ -965,7 +1040,7 @@ pub fn run_row(
 
 pub fn sync_row(root: &Path, row: &mut Row, note: &str, now: DateTime<Utc>) -> Result<(), Fail> {
     let said = note.trim();
-    if said.chars().count() < 12 {
+    if text_len(said) < 12 {
         return Err(join_errors(vec![
             "--note must say what you read and why the property still describes the code"
                 .to_owned(),
@@ -1014,7 +1089,7 @@ pub fn amend_row(
     now: DateTime<Utc>,
 ) -> Result<(), Fail> {
     let said = evidence.trim();
-    if said.chars().count() < 12 {
+    if text_len(said) < 12 {
         return Err(join_errors(vec![
             "--evidence must cite why the promise changed on purpose: a commit, a test, a doc line"
                 .to_owned(),
@@ -1062,7 +1137,7 @@ pub fn amend_row(
 
 pub fn retire_row(root: &Path, id: &str, why: &str, now: DateTime<Utc>) -> Result<(), Fail> {
     let said = why.trim();
-    if said.chars().count() < 12 {
+    if text_len(said) < 12 {
         return Err(join_errors(vec![
             "--why must say why this property no longer applies".to_owned(),
         ]));
@@ -1220,7 +1295,17 @@ fn listed(items: &[String], limit: usize) -> String {
 pub fn check_ledger(root: &Path, required: Required, base: Option<&str>) -> LedgerCheck {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
-    let rows = read_ledger(root);
+    // Upstream throws when the ledger exists and cannot be read; an empty
+    // ledger is the different, ordinary case below.
+    let rows = match read_ledger_checked(root) {
+        Ok(rows) => rows,
+        Err(error) => {
+            return LedgerCheck {
+                errors: vec![error.message],
+                warnings,
+            };
+        }
+    };
     let proper: Vec<&Row> = rows
         .iter()
         .filter(|row| cell(row, "kind") != "waived")
@@ -1434,40 +1519,31 @@ fn history_line(row: &Row) -> String {
     )
 }
 
-/// `verify` parses `--root`, `--base` and `--why` for every subcommand
-/// (upstream parses them all in one `parseArgs` call), so `mutate` accepts them
-/// too even though it uses only the root.
-fn without_verify_options(args: &[String]) -> Vec<String> {
+/// The words `mutate` reads, rebuilt from the one parse of `verify`'s argv:
+/// an option written before `mutate` still reaches it, as upstream's single
+/// `parseArgs` call does, and options that only other subcommands use are left
+/// behind.
+fn mutate_argv(parsed: &crate::args::Parsed, rest: &[&str]) -> Vec<String> {
     const VALUES: &[&str] = &[
         "file", "lines", "max", "seed", "jobs", "timeout", "edits", "min",
     ];
-    let mut kept = Vec::new();
-    let mut index = 0;
-    while let Some(arg) = args.get(index) {
-        index += 1;
-        if let Some(body) = arg.strip_prefix("--") {
-            let (name, inline) = match body.split_once('=') {
-                Some((name, value)) => (name, Some(value)),
-                None => (body, None),
-            };
-            if matches!(name, "root" | "base" | "why") {
-                if inline.is_none() {
-                    index += 1;
-                }
-                continue;
-            }
-            if inline.is_none() && VALUES.contains(&name) {
-                kept.push(arg.clone());
-                if let Some(value) = args.get(index) {
-                    kept.push(value.clone());
-                    index += 1;
-                }
-                continue;
-            }
+    const FLAGS: &[&str] = &["replace-red", "json", "keep", "all"];
+    let mut argv = Vec::new();
+    for name in VALUES {
+        for value in parsed.values(name) {
+            argv.push(format!("--{name}={value}"));
         }
-        kept.push(arg.clone());
     }
-    kept
+    for name in FLAGS {
+        if parsed.flag(name) {
+            argv.push(format!("--{name}"));
+        }
+    }
+    // `mutate` reads its positionals from the same parse; `--` keeps a word
+    // that starts with a dash a positional.
+    argv.push("--".to_owned());
+    argv.extend(rest.iter().map(|word| (*word).to_owned()));
+    argv
 }
 
 pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
@@ -1523,11 +1599,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     }
     let root = root_of(ctx, parsed.value("root"));
     if sub == Some("mutate") {
-        let after = argv
-            .iter()
-            .position(|arg| arg == "mutate")
-            .map_or(&[][..], |index| &argv[index + 1..]);
-        return mutate::run(ctx, &root, &without_verify_options(after));
+        return mutate::run(ctx, &root, &mutate_argv(&parsed, &rest));
     }
     let now = Utc::now();
     let mut rows = read_ledger_checked(&root)?;
@@ -1850,6 +1922,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn covers_hash_sorts_file_names_by_utf16_code_units() {
+        assert_eq!(
+            utf16_cmp("😀.mjs", "\u{FFFD}.mjs"),
+            std::cmp::Ordering::Less
+        );
+        let temp = tempfile::tempdir().expect("tempdir");
+        write(&temp.path().join("src/😀.mjs"), "smile\n");
+        write(&temp.path().join("src/\u{FFFD}.mjs"), "replacement\n");
+        let found = covers_hash(temp.path(), &["src".to_owned()]);
+        let mut expected = Sha256::new();
+        for file in ["src/😀.mjs", "src/\u{FFFD}.mjs"] {
+            expected.update(file.as_bytes());
+            expected.update([0]);
+            expected.update(fs::read(temp.path().join(file)).expect("read"));
+            expected.update([0]);
+        }
+        assert_eq!(found.hash, short(&format!("{:x}", expected.finalize())));
+    }
+
+    #[test]
     fn a_link_loop_is_not_walked_and_touching_a_file_does_not_change_the_hash() {
         let temp = tempfile::tempdir().expect("tempdir");
         let src = temp.path().join("src");
@@ -1919,6 +2011,12 @@ mod tests {
             ask(Some("../a.txt")),
             Ok(RedBy::Tool),
             "a name that leaves the project is ignored"
+        );
+        fs::write(red.join("a.txt"), b"FAIL  a. typed by hand \xFF\n").expect("write");
+        assert_eq!(
+            ask(None),
+            Ok(RedBy::Hand),
+            "invalid bytes are read lossily, not as a missing run"
         );
     }
 
@@ -2139,6 +2237,45 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_of_twelve_utf16_units_is_long_enough() {
+        // Node measures `String.length`: an astral character counts twice.
+        assert_eq!(text_len("looks fine👍"), 12);
+        assert_eq!(text_len("looks fin👍"), 11);
+        let temp = seeded_project();
+        let root = temp.path();
+        let now = Utc::now();
+        let value = row(&[
+            ("id", "pay-rule"),
+            ("kind", "invariant"),
+            ("property", "looks fine👍"),
+            ("covers", "src/pay.mjs"),
+            ("command", "true"),
+            ("level", "sampled"),
+            ("status", "unchecked"),
+        ]);
+        assert_eq!(check_row(root, &value), Vec::<String>::new());
+        write_ledger(root, std::slice::from_ref(&value)).expect("ledger");
+        let mut current = value.clone();
+        let refused = sync_row(root, &mut current, "looks fine👍", now).expect_err("unchecked");
+        assert!(!refused.message.contains("--note"), "{}", refused.message);
+        let mut current = value.clone();
+        amend_row(root, &mut current, Amend::default(), "looks fine👍", now).expect("amend");
+        retire_row(root, "pay-rule", "looks fine👍", now).expect("retire");
+        assert!(waive(root, &["src/pay.mjs".to_owned()], "looks fine👍", now).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_ledger_fails_check_ledger() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(ledger_dir(root)).expect("ledger dir");
+        fs::create_dir(ledger_file(root)).expect("a ledger that cannot be read");
+        let check = check_ledger(root, Required::Off, None);
+        let errors = check.errors.join("\n");
+        assert!(errors.contains("could not be read"), "{errors}");
+    }
+
+    #[test]
     fn a_waiver_is_its_own_state_and_two_paths_never_share_an_id() {
         let temp = seeded_project();
         let root = temp.path();
@@ -2291,6 +2428,79 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_descendant_in_its_own_session_does_not_hold_the_run_past_the_deadline() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let started = Instant::now();
+        let ran = run_command(
+            &std::env::temp_dir(),
+            "python3 -c \"import subprocess;p=subprocess.Popen(['sleep','99999'],start_new_session=True);print(p.pid,flush=True);p.wait()\"",
+            Duration::from_secs(1),
+        )
+        .expect("runs");
+        let elapsed = started.elapsed();
+        assert!(ran.timed_out);
+        assert!(elapsed < Duration::from_secs(5), "the run took {elapsed:?}");
+        if let Some(pid) = ran
+            .output
+            .split_whitespace()
+            .next()
+            .and_then(|word| word.parse::<u32>().ok())
+        {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_row_keeps_stdout_before_stderr_as_spawn_sync_does() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut value = row(&[
+            ("id", "row-out"),
+            ("kind", "state"),
+            ("covers", ""),
+            (
+                "command",
+                "printf a; sleep 0.1; printf b >&2; sleep 0.1; printf c",
+            ),
+            ("level", "sampled"),
+        ]);
+        let ran =
+            run_row(temp.path(), &mut value, Duration::from_secs(5), Utc::now()).expect("runs");
+        assert_eq!(ran.output, "acb");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_row_keeps_the_head_of_a_long_run() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut value = row(&[
+            ("id", "row-long"),
+            ("kind", "state"),
+            ("covers", ""),
+            (
+                "command",
+                "printf 'FAIL  long. broke\\n'; yes a | head -c 9000000",
+            ),
+            ("level", "sampled"),
+        ]);
+        let ran =
+            run_row(temp.path(), &mut value, Duration::from_secs(20), Utc::now()).expect("runs");
+        assert!(
+            ran.output.starts_with("FAIL  long. broke\n"),
+            "the head of the output is gone"
+        );
+        assert_eq!(ran.note, "exit 0 but the output has a FAIL line");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn stdout_and_stderr_arrive_in_one_buffer_in_arrival_order() {
         let ran = run_command(
             &std::env::temp_dir(),
@@ -2364,27 +2574,72 @@ mod tests {
     }
 
     #[test]
-    fn verify_options_are_not_passed_to_mutate() {
+    fn mutate_gets_the_options_verify_parsed_wherever_they_were_written() {
         let args: Vec<String> = [
+            "--min",
+            "80",
+            "--note",
+            "later",
+            "mutate",
             "order",
-            "--root",
-            "/tmp/x",
-            "--base",
-            "main",
-            "--why=because",
+            "--json",
+            "--file",
+            "a.mjs",
+            "--file=b.mjs",
         ]
         .iter()
         .map(|arg| (*arg).to_owned())
         .collect();
-        assert_eq!(without_verify_options(&args), vec!["order".to_owned()]);
-        let args: Vec<String> = ["order", "--file", "--root", "--base", "main"]
+        let parsed = crate::args::parse(
+            &args,
+            &[
+                ("min", true),
+                ("note", true),
+                ("json", false),
+                ("file", true),
+            ],
+            true,
+        )
+        .expect("parses");
+        let rest: Vec<&str> = parsed
+            .positionals
             .iter()
-            .map(|arg| (*arg).to_owned())
+            .skip(1)
+            .map(String::as_str)
             .collect();
         assert_eq!(
-            without_verify_options(&args),
-            vec!["order".to_owned(), "--file".to_owned(), "--root".to_owned()]
+            mutate_argv(&parsed, &rest),
+            [
+                "--file=a.mjs",
+                "--file=b.mjs",
+                "--min=80",
+                "--json",
+                "--",
+                "order"
+            ]
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<String>>()
         );
+    }
+
+    #[test]
+    fn mutate_reads_options_written_before_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let global = temp.path().join("global");
+        let (_, _, err) = crate::cli::tests::run_in(root, &global, &["verify", "--all", "mutate"]);
+        assert!(
+            err.contains("the ledger holds no property with a command to measure"),
+            "{err}"
+        );
+        let (_, _, err) = crate::cli::tests::run_in(
+            root,
+            &global,
+            &["verify", "mutate", "order", "--note", "looks fine👍"],
+        );
+        assert!(err.contains("no property called order"), "{err}");
+        assert!(!err.contains("Unknown option"), "{err}");
     }
 
     #[test]

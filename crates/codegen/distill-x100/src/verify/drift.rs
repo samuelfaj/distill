@@ -84,13 +84,37 @@ struct Seen {
 
 /// The check files of the ledger with an engine older than the shipped one:
 /// the files a property covers, and the script its command runs.
+/// The characters ICU orders before the digits, in its order, starting with
+/// the space: punctuation and symbols come first, as `localeCompare` sorts.
+const BEFORE_DIGITS: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+
+/// One character's place in the collation: its group, its order inside the
+/// group, and whether it is an upper-case letter (lower-case sorts first).
+fn collation_key(name: &str) -> Vec<(u8, u32, u8)> {
+    let mut key = Vec::with_capacity(name.len());
+    for ch in name.chars() {
+        if let Some(rank) = BEFORE_DIGITS.find(ch) {
+            key.push((0, rank as u32, 0));
+        } else if ch.is_ascii_digit() {
+            key.push((1, ch as u32, 0));
+        } else if ch.is_alphabetic() {
+            for folded in ch.to_lowercase() {
+                key.push((2, folded as u32, u8::from(folded != ch)));
+            }
+        } else if ch.is_numeric() {
+            key.push((1, ch as u32, 0));
+        } else {
+            key.push((0, 1_000 + ch as u32, 0));
+        }
+    }
+    key
+}
+
 /// `String.localeCompare`, as close as the standard library gets without ICU:
-/// letters compare without case, and a lower-case letter sorts before the
-/// upper-case one it equals.
+/// punctuation before digits, digits before letters, letters without case, and
+/// a lower-case letter sorts before the upper-case one it equals.
 fn locale_name_cmp(left: &str, right: &str) -> std::cmp::Ordering {
-    left.to_lowercase()
-        .cmp(&right.to_lowercase())
-        .then_with(|| right.cmp(left))
+    collation_key(left).cmp(&collation_key(right))
 }
 
 pub fn drift(root: &Path, rows: &[Row]) -> Drift {
@@ -116,12 +140,12 @@ pub fn drift(root: &Path, rows: &[Row]) -> Drift {
                 continue;
             }
             let entry = seen.entry(file.clone()).or_insert_with(|| {
-                let path = root.join(&file);
+                let path = super::inside(root, &file);
                 let version = fs::metadata(&path)
                     .ok()
                     .filter(|meta| meta.len() <= BIGGEST)
-                    .and_then(|_| fs::read_to_string(&path).ok())
-                    .and_then(|text| engine_version(&text));
+                    .and_then(|_| fs::read(&path).ok())
+                    .and_then(|bytes| engine_version(&String::from_utf8_lossy(&bytes)));
                 Seen {
                     version,
                     rows: Vec::new(),
@@ -341,6 +365,50 @@ mod tests {
     }
 
     #[test]
+    fn a_covered_check_file_with_a_leading_slash_is_read_inside_the_project() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("verify")).expect("verify");
+        fs::write(root.join("verify/old.check.mjs"), "// ---- ENGINE.\n").expect("old");
+        let rows = vec![row(&[
+            ("id", "old-rule"),
+            ("kind", "invariant"),
+            ("covers", "/verify/old.check.mjs"),
+            ("command", ""),
+        ])];
+        let found = drift(root, &rows);
+        assert_eq!(
+            found
+                .older
+                .iter()
+                .map(|item| item.file.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/verify/old.check.mjs"]
+        );
+    }
+
+    #[test]
+    fn a_check_file_that_is_not_utf8_is_still_read() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("verify")).expect("verify");
+        fs::write(
+            root.join("verify/old.check.mjs"),
+            b"// ---- ENGINE.\n\xFF\n",
+        )
+        .expect("old");
+        let rows = vec![row(&[
+            ("id", "old-rule"),
+            ("kind", "invariant"),
+            ("covers", "verify/old.check.mjs"),
+            ("command", ""),
+        ])];
+        let found = drift(root, &rows);
+        assert_eq!(found.older.len(), 1, "{found:?}");
+        assert_eq!(found.older[0].version, 1);
+    }
+
+    #[test]
     fn names_sort_as_locale_compare_does() {
         let mut names = vec![
             "scripts/B.mjs",
@@ -356,6 +424,33 @@ mod tests {
                 "scripts/A.mjs",
                 "scripts/B.mjs",
                 "scripts/c.mjs"
+            ]
+        );
+        // `node -e 'console.log([...].sort((a, b) => a.localeCompare(b)))'`
+        let mut names = vec![
+            "a1.mjs",
+            "a_.mjs",
+            "aA.mjs",
+            "a-a.mjs",
+            "a.mjs",
+            "a.mjs.bak",
+            "a/b.mjs",
+            "a b.mjs",
+            "a+b.mjs",
+        ];
+        names.sort_by(|left, right| locale_name_cmp(left, right));
+        assert_eq!(
+            names,
+            vec![
+                "a b.mjs",
+                "a_.mjs",
+                "a-a.mjs",
+                "a.mjs",
+                "a.mjs.bak",
+                "a/b.mjs",
+                "a+b.mjs",
+                "a1.mjs",
+                "aA.mjs"
             ]
         );
     }

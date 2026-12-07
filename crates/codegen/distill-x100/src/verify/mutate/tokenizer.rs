@@ -963,7 +963,7 @@ pub fn say(site: &Site) -> String {
     format!("{}: {}", site.op, edit)
 }
 
-pub(super) fn js_number(value: f64) -> String {
+pub(crate) fn js_number(value: f64) -> String {
     if value.is_nan() {
         return "NaN".to_owned();
     }

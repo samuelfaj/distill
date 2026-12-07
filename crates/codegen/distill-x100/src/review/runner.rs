@@ -32,14 +32,7 @@ pub(super) fn option_text(value: &Value) -> String {
         Value::Bool(flag) => flag.to_string(),
         Value::String(text) => text.clone(),
         Value::Number(number) => {
-            let float = number.as_f64().unwrap_or(0.0);
-            if float == 0.0 {
-                return "0".to_owned();
-            }
-            if float.fract() == 0.0 && float.abs() < 1e21 {
-                return format!("{float:.0}");
-            }
-            number.to_string()
+            crate::verify::mutate::tokenizer::js_number(number.as_f64().unwrap_or(0.0))
         }
         Value::Array(items) => items
             .iter()
@@ -491,6 +484,11 @@ mod tests {
         assert_eq!(option_text(&Value::Null), "null");
         assert_eq!(option_text(&json!(true)), "true");
         assert_eq!(option_text(&json!(1.0)), "1");
+        assert_eq!(option_text(&json!(0.5)), "0.5");
+        assert_eq!(option_text(&json!(0.00001)), "0.00001");
+        assert_eq!(option_text(&json!(0.000001)), "0.000001");
+        assert_eq!(option_text(&json!(0.0000001)), "1e-7");
+        assert_eq!(option_text(&json!(1e21)), "1e+21");
         assert_eq!(option_text(&json!([1, "a", null, true])), "1,a,,true");
         assert_eq!(option_text(&json!({"a": 1})), "[object Object]");
     }

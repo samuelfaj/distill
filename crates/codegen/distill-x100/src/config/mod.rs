@@ -500,8 +500,14 @@ pub(crate) fn json_error_reason(error: &serde_json::Error, text: &str) -> String
     let token = || match text.chars().nth(position) {
         Some(c) => {
             let chars = text.chars().collect::<Vec<_>>();
-            let start = position.saturating_sub(10);
-            let end = (position + 10).min(chars.len());
+            let (start, end) = if chars.len() <= 20 {
+                (0, chars.len())
+            } else {
+                (
+                    position.saturating_sub(10),
+                    (position + 10).min(chars.len()),
+                )
+            };
             let snippet = chars[start..end].iter().collect::<String>();
             format!(
                 "Unexpected token '{c}', {}\"{snippet}\"{} is not valid JSON",

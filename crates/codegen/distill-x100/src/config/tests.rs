@@ -351,6 +351,26 @@ fn a_json_typo_is_worded_the_way_node_words_it() {
 }
 
 #[test]
+fn a_short_syntax_error_quotes_the_whole_text() {
+    let sandbox = Box::new();
+    for (shape, reason) in [
+        (
+            "{\"abcdefghijklmn\":x}",
+            "Unexpected token 'x', \"{\"abcdefghijklmn\":x}\" is not valid JSON",
+        ),
+        (
+            "{\"abcdefghijklmno\":x}",
+            "Unexpected token 'x', ...\"hijklmno\":x}\" is not valid JSON",
+        ),
+    ] {
+        sandbox.write(&sandbox.global_file(), shape);
+        let (code, _, err) = sandbox.run(&["config", "print"]);
+        assert_ne!(code, 0, "{shape}");
+        assert!(err.contains(reason), "{shape}: {err}");
+    }
+}
+
+#[test]
 fn a_syntax_error_quotes_ten_characters_around_the_bad_token() {
     let sandbox = Box::new();
     sandbox.write(

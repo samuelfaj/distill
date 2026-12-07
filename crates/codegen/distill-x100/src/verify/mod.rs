@@ -78,7 +78,7 @@ static FAIL_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])FAIL\s+\S").unwrap());
 static BOUNDED_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\r\n\u{2028}\u{2029}])BOUNDED(?-u:\b)").unwrap());
-static WAIVED_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[^a-z0-9]+").unwrap());
+static WAIVED_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-zA-Z0-9]+").unwrap());
 static TRAILING_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d+$").unwrap());
 
 /// The state of one ledger row.
@@ -1991,6 +1991,14 @@ mod tests {
             fs::create_dir_all(parent).expect("parent");
         }
         fs::write(path, text).expect("write");
+    }
+
+    #[test]
+    fn a_waived_id_keeps_only_ascii_letters_and_digits() {
+        assert_eq!(
+            WAIVED_ID.replace_all("\u{212A}mjs", "-").to_lowercase(),
+            "-mjs"
+        );
     }
 
     #[test]

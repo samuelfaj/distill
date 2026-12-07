@@ -4015,6 +4015,7 @@ impl SessionActor {
                 }
                 if !turn_refused
                     && structured_output_validator.is_none()
+                    && !salvage.is_truncated()
                     && let Some(reminder) = Box::pin(self.ultracode_turn_review(&prompt_id)).await
                 {
                     self.push_system_reminder(&reminder);

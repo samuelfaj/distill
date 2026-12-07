@@ -4,14 +4,12 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
+use std::process::Stdio;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
+use crate::proc::{self, ShellOptions};
 use crate::{Fail, jsonfile, review, solo};
 
 fn file(root: &Path, name: &str) -> PathBuf {
@@ -138,47 +136,17 @@ pub fn review_env(
     Ok(env)
 }
 
-/// When a process started, as `ps` prints it, so a reused pid is not mistaken for the judge.
-pub fn process_start(pid: u32) -> Option<String> {
-    let output = Command::new("ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .filter(|text| !text.is_empty())
-}
-
-#[cfg(unix)]
-fn detach(command: &mut Command) {
-    command.process_group(0);
-}
-
-#[cfg(not(unix))]
-fn detach(_command: &mut Command) {}
-
 fn alive(record: &Value) -> bool {
     let Some(pid) = record.get("pid").and_then(Value::as_u64) else {
         return false;
     };
-    let ok = Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !ok {
+    if !proc::process_alive(pid as u32) {
         return false;
     }
     record
         .get("procStart")
         .and_then(Value::as_str)
-        .is_none_or(|start| process_start(pid as u32).as_deref() == Some(start))
+        .is_none_or(|start| proc::process_start(pid as u32).as_deref() == Some(start))
 }
 
 fn read_record(root: &Path) -> Option<Value> {
@@ -300,27 +268,24 @@ pub fn start_review(
     let script = format!(
         "{command}\nstatus=$?\nprintf '%s' \"$status\" > \"$X100_EXIT_FILE\"\nexit $status"
     );
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the judge runs detached on purpose; review-run --status and --stop manage it by pid"
-    )]
-    let mut command = Command::new("sh");
-    command
-        .arg("-c")
-        .arg(&script)
-        .current_dir(root)
-        .envs(&env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log));
-    detach(&mut command);
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the judge runs detached on purpose; review-run --status and --stop manage it by pid"
-    )]
-    let child = command.spawn()?;
+    let child = proc::spawn_shell(
+        &script,
+        ShellOptions {
+            cwd: Some(root.to_path_buf()),
+            env: env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            detached: true,
+            stdin: Some(Stdio::null()),
+            stdout: Some(Stdio::from(log.try_clone()?)),
+            stderr: Some(Stdio::from(log)),
+            require_sh: true,
+        },
+    )?;
     let pid = child.id();
-    let process_start = process_start(pid);
+    drop(child);
+    let process_start = proc::process_start(pid);
     let record = json!({
         "pid": pid,
         "procStart": process_start,
@@ -348,22 +313,7 @@ pub fn stop_review(root: &Path, now: DateTime<Utc>) -> Result<Value, Fail> {
         && alive(&record)
         && let Some(pid) = record.get("pid").and_then(Value::as_u64)
     {
-        let group = format!("-{pid}");
-        let killed = Command::new("kill")
-            .args(["-TERM", &group])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if !killed {
-            let _ = Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
+        proc::kill_tree(pid as u32);
     }
     let mut stopped = record;
     if let Some(map) = stopped.as_object_mut() {
@@ -451,5 +401,63 @@ mod tests {
             let error = review_env(temp.path(), &config, true, None).expect_err("no backup");
             assert!(error.message.contains("No backup judge is set"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the re-executed test binary is waited on to completion"
+    )]
+    fn a_judge_runs_under_the_shell_x100_sh_names() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if std::env::var_os("X100_RUNNER_SHELL_TEST").is_some() {
+            let root = PathBuf::from(std::env::var_os("X100_RUNNER_ROOT").expect("root"));
+            let now = Utc::now();
+            let config = json!({"review": {"command": "sleep 30"}});
+            start_review(&root, &config, false, None, now).expect("start");
+            let marker = PathBuf::from(std::env::var_os("X100_RUNNER_MARKER").expect("marker"));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !marker.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(
+                marker.exists(),
+                "marker missing under X100_SH={:?}",
+                std::env::var("X100_SH")
+            );
+            stop_review(&root, now).expect("stop");
+            return;
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        fs::create_dir_all(root.join(".100x")).expect("state");
+        let marker = temp.path().join("shell-used");
+        let shell = temp.path().join("sh");
+        fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\nprintf used > \"{}\"\nexec /bin/sh \"$@\"\n",
+                marker.display()
+            ),
+        )
+        .expect("shell");
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).expect("mode");
+        let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "review::runner::tests::a_judge_runs_under_the_shell_x100_sh_names",
+                "--nocapture",
+            ])
+            .env("X100_RUNNER_SHELL_TEST", "1")
+            .env("X100_RUNNER_ROOT", &root)
+            .env("X100_RUNNER_MARKER", &marker)
+            .env("X100_SH", &shell)
+            .status()
+            .expect("child test");
+        assert!(status.success(), "the judge did not run under X100_SH");
+        assert!(marker.exists(), "the shell named by X100_SH was not used");
     }
 }

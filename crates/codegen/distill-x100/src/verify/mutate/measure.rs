@@ -430,15 +430,15 @@ fn make_temp(prefix: &str) -> std::io::Result<PathBuf> {
         let n = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let name = format!("{prefix}{:x}{:x}{n:x}", std::process::id(), stamp);
         let path = base.join(name);
-        match fs::create_dir(&path) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
-                }
-                return Ok(path);
-            }
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&path)
+        };
+        #[cfg(not(unix))]
+        let created = fs::create_dir(&path);
+        match created {
+            Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }

@@ -404,8 +404,14 @@ fn an_explicit_request_lifts_one_nesting_level_except_for_leaves_and_no_nesting_
         explicit_nesting_ceiling(1, true, true, Some(&normal)),
         Some(2)
     );
-    assert_eq!(explicit_nesting_ceiling(1, true, false, Some(&normal)), None);
-    assert_eq!(explicit_nesting_ceiling(1, false, true, Some(&normal)), None);
+    assert_eq!(
+        explicit_nesting_ceiling(1, true, false, Some(&normal)),
+        None
+    );
+    assert_eq!(
+        explicit_nesting_ceiling(1, false, true, Some(&normal)),
+        None
+    );
     assert_eq!(explicit_nesting_ceiling(2, true, true, None), Some(3));
     // A mode pinned to one level still honors the ask: the user asked for it.
     for one in [
@@ -589,8 +595,13 @@ pub(super) fn task_model_override_error(
 /// A subagent that worked inside a 100x project is written to its
 /// `.100x/helpers.jsonl` with the model that really ran, so `100x
 /// review-verify` and the solo check read the harness's record. In 100x
-/// mode, in a 100x project, or once a bake-off made the receipts folder, it
-/// also gets a sealed receipt that `100x eval bakeoff mark` reads.
+/// mode, in a 100x project, or once a bake-off asked for receipts, it also
+/// gets a sealed receipt that `100x eval bakeoff mark` reads.
+///
+/// A bake-off asks by creating `<global>/receipts/.bakeoff` (`100x eval
+/// bakeoff init` creates it). The folder alone cannot mean that: `write_receipt`
+/// creates `<global>/receipts` itself, so it exists after the first receipt in
+/// any mode.
 fn record_x100_helper(
     request: &distill::task::types::SubagentRequest,
     cwd: &str,
@@ -606,7 +617,7 @@ fn record_x100_helper(
         .execution_policy
         .as_ref()
         .is_some_and(|policy| policy.mode.load() == distill_tool_types::ExecutionMode::X100);
-    if root.is_none() && !x100_mode && !global.join("receipts").is_dir() {
+    if root.is_none() && !x100_mode && !global.join("receipts").join(".bakeoff").is_file() {
         return;
     }
     let entry = distill_x100::harness::HelperRecord {
@@ -614,7 +625,11 @@ fn record_x100_helper(
         subagent_type: &request.subagent_type,
         model,
         requested: request.runtime_overrides.model.as_deref(),
-        builder: request.runtime_overrides.inherited_model.as_deref().unwrap_or_default(),
+        builder: request
+            .runtime_overrides
+            .inherited_model
+            .as_deref()
+            .unwrap_or_default(),
         task: &request.prompt,
         status,
         seconds: duration_ms / 1000,
@@ -1198,16 +1213,26 @@ pub(crate) async fn run_shell_child(
         .parent_execution_policy
         .as_ref()
         .is_some_and(|policy| policy.is_enabled());
-    let inherited_mode_active = request.runtime_overrides.execution_policy.as_ref().is_some_and(|policy| policy.is_enabled());
-    let execution_mode = ctx.parent_execution_policy.as_ref()
+    let inherited_mode_active = request
+        .runtime_overrides
+        .execution_policy
+        .as_ref()
+        .is_some_and(|policy| policy.is_enabled());
+    let execution_mode = ctx
+        .parent_execution_policy
+        .as_ref()
         .map(|policy| Arc::new(policy.mode.inherited()));
-    let mut execution_policy = request.runtime_overrides.execution_policy.clone().filter(|_| {
-        ctx.parent_execution_policy.is_some()
-            && !request.owner.is_workflow()
-            && request.runtime_overrides.harness_agent_type.is_none()
-            && request.runtime_overrides.model_override_provenance
-                == distill::task::types::ModelOverrideProvenance::Tool
-    });
+    let mut execution_policy = request
+        .runtime_overrides
+        .execution_policy
+        .clone()
+        .filter(|_| {
+            ctx.parent_execution_policy.is_some()
+                && !request.owner.is_workflow()
+                && request.runtime_overrides.harness_agent_type.is_none()
+                && request.runtime_overrides.model_override_provenance
+                    == distill::task::types::ModelOverrideProvenance::Tool
+        });
     let output_budgeted = request.runtime_overrides.output_token_budget.is_some();
     let isolated_leaf = worktree_path.is_some();
     let physical_leaf = isolated_leaf

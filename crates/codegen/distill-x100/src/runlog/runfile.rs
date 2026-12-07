@@ -156,7 +156,14 @@ fn js_string(value: &Value) -> String {
         Value::Bool(flag) => flag.to_string(),
         Value::Number(number) => number.to_string(),
         Value::String(text) => text.clone(),
-        Value::Array(items) => items.iter().map(js_string).collect::<Vec<_>>().join(","),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                other => js_string(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
         Value::Object(_) => "[object Object]".to_owned(),
     }
 }
@@ -198,7 +205,7 @@ pub fn parse_value(dotted: &str, text: &str, push: bool) -> Value {
         return Value::Array(
             items
                 .iter()
-                .map(|item| Value::String(js_string(item)))
+                .map(|item| Value::String(js_string(&js_numbers(item.clone()))))
                 .collect(),
         );
     }
@@ -1039,6 +1046,32 @@ mod tests {
         assert_eq!(
             read_run_file(&project).get("tryFirst"),
             Some(&json!(["Tap once", "Rotate", null, null, "Tap twice"]))
+        );
+    }
+
+    #[test]
+    fn a_sentence_list_converts_items_with_javascript_string() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = setup(&temp);
+        let global = temp.path().join("global");
+        assert_eq!(
+            run_in(&project, &global, &["run", "set", "tryFirst", "[1.0]"]).0,
+            0
+        );
+        assert_eq!(read_run_file(&project).get("tryFirst"), Some(&json!(["1"])));
+        let wrapped = json!([[null, 1.0]]).to_string();
+        assert_eq!(
+            run_in(
+                &project,
+                &global,
+                &["run", "set", "tryFirst", wrapped.as_str()]
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            read_run_file(&project).get("tryFirst"),
+            Some(&json!([",1"]))
         );
     }
 

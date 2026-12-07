@@ -333,6 +333,34 @@ fn dispatch(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     (command.run)(ctx, rest)
 }
 
+static SELF_COMMAND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Sets the command line that runs `100x` again, such as `["/path/distill", "x100"]`.
+/// The first call wins.
+pub fn set_self_command(command: Vec<String>) {
+    let _ = SELF_COMMAND.set(command);
+}
+
+/// The command line that runs `100x` again, for a detached server or a
+/// message that names the command. Defaults to this executable, with `x100`
+/// after it unless the executable is the standalone `x100` binary.
+pub fn self_command() -> Vec<String> {
+    SELF_COMMAND
+        .get_or_init(|| {
+            let exe = std::env::current_exe().unwrap_or_else(|_| "distill".into());
+            let standalone = exe
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.starts_with("x100"));
+            let mut command = vec![exe.to_string_lossy().into_owned()];
+            if !standalone {
+                command.push("x100".to_owned());
+            }
+            command
+        })
+        .clone()
+}
+
 /// The process entry point: real stdout, stderr, cwd and global folder.
 pub fn main(argv: &[String]) -> i32 {
     let stdout = std::io::stdout();

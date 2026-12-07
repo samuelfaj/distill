@@ -2006,6 +2006,10 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
+    #[allow(
+        clippy::join_absolute_paths,
+        reason = "a backslash starts a file name on POSIX"
+    )]
     fn a_backslash_starts_a_file_name_not_a_cover_path() {
         let temp = tempfile::tempdir().expect("tempdir");
         write(&temp.path().join("\\a.mjs"), "export const a = 1;\n");

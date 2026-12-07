@@ -739,11 +739,7 @@ mod tests {
     #[test]
     fn finish_uses_the_column_begin_saved() {
         let temp = tempfile::tempdir().expect("temp");
-        std::fs::write(
-            temp.path().join("a.csv"),
-            "k,id\nrow,Hello there.\n",
-        )
-        .expect("write");
+        std::fs::write(temp.path().join("a.csv"), "k,id\nrow,Hello there.\n").expect("write");
         let (code, _, err) = run_in(
             temp.path(),
             temp.path(),

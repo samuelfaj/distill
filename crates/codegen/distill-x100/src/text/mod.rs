@@ -1098,11 +1098,8 @@ mod tests {
             out.contains("\"error\": \"strings does not take --json. Its options: --format, --column, --all-strings, --offset, --limit, --out\""),
             "{out}"
         );
-        let (code, _, err) = crate::cli::tests::run_in(
-            temp.path(),
-            temp.path(),
-            &["text", "lint", "-", "-"],
-        );
+        let (code, _, err) =
+            crate::cli::tests::run_in(temp.path(), temp.path(), &["text", "lint", "-", "-"]);
         assert_eq!(code, 2, "stderr: {err}");
         assert!(
             err.contains("lint cannot read stdin twice"),
@@ -1134,11 +1131,8 @@ mod tests {
         assert_eq!(code, 2, "stderr: {err}");
         assert!(err.contains("no such file: missing.md"), "stderr: {err}");
         std::fs::create_dir(temp.path().join("docs")).expect("dir");
-        let (code, _, err) = crate::cli::tests::run_in(
-            temp.path(),
-            temp.path(),
-            &["text", "check", "docs", "b.md"],
-        );
+        let (code, _, err) =
+            crate::cli::tests::run_in(temp.path(), temp.path(), &["text", "check", "docs", "b.md"]);
         assert_eq!(code, 2, "stderr: {err}");
         assert!(
             err.contains("docs is a folder. Name one file, or use \"100x text begin docs\""),
@@ -1152,11 +1146,8 @@ mod tests {
         let empty = temp.path().join("empty");
         std::fs::create_dir(&empty).expect("dir");
         let empty = empty.to_str().expect("path");
-        let (code, _, err) = crate::cli::tests::run_in(
-            temp.path(),
-            temp.path(),
-            &["text", "lint", empty],
-        );
+        let (code, _, err) =
+            crate::cli::tests::run_in(temp.path(), temp.path(), &["text", "lint", empty]);
         assert_eq!(code, 2, "stderr: {err}");
         assert!(
             err.contains(&format!(

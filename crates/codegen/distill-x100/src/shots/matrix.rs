@@ -219,7 +219,7 @@ pub fn resolve_target(target: &str, cwd: &Path) -> Result<String, Fail> {
     if scheme.is_match(target) {
         return Ok(target.to_owned());
     }
-    let local = Regex::new(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(/|$)").expect("pattern");
+    let local = Regex::new(r"^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$)").expect("pattern");
     if local.is_match(target) {
         return Ok(format!("http://{target}"));
     }
@@ -304,8 +304,20 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").to_owned()
 }
 
+/// Cuts text to the `max` UTF-16 units upstream's `slice(0, max)` keeps,
+/// without splitting a surrogate pair.
 fn truncate(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
+    let mut kept = String::new();
+    let mut units = 0;
+    for character in text.chars() {
+        let width = character.len_utf16();
+        if units + width > max {
+            break;
+        }
+        kept.push(character);
+        units += width;
+    }
+    kept
 }
 
 fn slug(text: &str) -> String {
@@ -631,6 +643,23 @@ fn number_value(value: &Value) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The width and height of a `viewport` step. A part that is missing or not a
+/// number fails the step, as the rejected Playwright call does upstream.
+fn resize_size(spec: &str) -> Result<(u32, u32), Fail> {
+    let mut parts = spec.split('x');
+    let mut part = || {
+        parts
+            .next()
+            .and_then(|part| part.trim().parse::<u32>().ok())
+    };
+    let (Some(width), Some(height)) = (part(), part()) else {
+        return Err(Fail::new(format!(
+            "viewport step \"{spec}\" is not WIDTHxHEIGHT, for example 390x844"
+        )));
+    };
+    Ok((width, height))
+}
+
 fn run_step(
     page: &mut Page<'_>,
     step: &Value,
@@ -680,16 +709,7 @@ fn run_step(
             page.evaluate(&value_string(value))?;
         }
         "viewport" => {
-            let spec = value_string(value);
-            let mut parts = spec.split('x');
-            let width = parts
-                .next()
-                .and_then(|part| part.parse::<u32>().ok())
-                .unwrap_or(0);
-            let height = parts
-                .next()
-                .and_then(|part| part.parse::<u32>().ok())
-                .unwrap_or(0);
+            let (width, height) = resize_size(&value_string(value))?;
             page.resize(width, height)?;
             page.sleep(Duration::from_millis(400))?;
             *current_width = width;
@@ -1604,6 +1624,33 @@ mod tests {
     }
 
     #[test]
+    fn a_viewport_step_needs_a_width_and_a_height() {
+        assert_eq!(resize_size("390x844").expect("size"), (390, 844));
+        assert_eq!(resize_size("1280x720x2").expect("extra part"), (1280, 720));
+        assert!(resize_size("390").is_err());
+        assert!(resize_size("wide").is_err());
+        assert!(resize_size("390xwide").is_err());
+    }
+
+    #[test]
+    fn a_console_error_is_cut_to_240_utf16_units() {
+        let text = format!("{}😀{}", "a".repeat(239), "b".repeat(10));
+        let finding = problem_finding(super::super::PageProblem {
+            kind: "console",
+            text: text.clone(),
+        });
+        assert_eq!(
+            finding.detail,
+            format!("console.error. {}", "a".repeat(239))
+        );
+        let short = problem_finding(super::super::PageProblem {
+            kind: "pageerror",
+            text: "x".repeat(240),
+        });
+        assert_eq!(short.detail, format!("pageerror. {}", "x".repeat(240)));
+    }
+
+    #[test]
     fn a_target_becomes_a_file_url_or_keeps_its_own_address() {
         let temp = tempfile::tempdir().expect("tempdir");
         let file = temp.path().join("clean page.html");
@@ -1628,6 +1675,11 @@ mod tests {
                 .ends_with("site/index.html")
         );
         assert!(resolve_target("nope.html", temp.path()).is_err());
+        let error = resolve_target("localhost:٣٠٠٠", temp.path()).expect_err("non-ASCII port");
+        assert_eq!(
+            error.message,
+            "localhost:٣٠٠٠ is not a URL and no such file exists."
+        );
     }
 
     #[test]
@@ -1816,6 +1868,44 @@ document.getElementById('reveal').onclick = () => { document.getElementById('sec
         assert!(texts.contains("Now revealed"), "{texts}");
         let png = fs::read(out.join("contact-sheet.png")).expect("sheet png");
         assert_eq!(&png[0..4], b"\x89PNG");
+    }
+
+    #[test]
+    fn a_viewport_step_with_a_bad_size_reports_step_failed() {
+        if find_browser().is_none() {
+            println!("no browser found; skipping the viewport step test");
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        fs::create_dir_all(&global).expect("global");
+        let page = write_page(temp.path());
+        let out = temp.path().join("out");
+        let (json, _) = shots_json(
+            temp.path(),
+            &global,
+            &out,
+            &[
+                page.to_string_lossy().into_owned(),
+                "--viewports".to_owned(),
+                "390x844@3".to_owned(),
+                "--steps".to_owned(),
+                r#"[{"viewport":"390"}]"#.to_owned(),
+            ],
+        );
+        let states = json["viewports"][0]["states"].as_array().expect("states");
+        let failed = states
+            .iter()
+            .find(|state| state["name"] == "step-1-failed")
+            .expect("a failed step state");
+        assert!(
+            failed["findings"]
+                .as_array()
+                .expect("findings")
+                .iter()
+                .any(|finding| finding["check"] == "stepFailed"),
+            "{failed}"
+        );
     }
 
     fn fixture(folder: &Path, name: &str, html: &str) -> PathBuf {

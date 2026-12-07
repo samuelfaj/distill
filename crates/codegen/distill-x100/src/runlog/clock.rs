@@ -267,7 +267,9 @@ fn read_record(root: &Path) -> ReadRecord {
     let text = match fs::read_to_string(&file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ReadRecord::Missing,
-        Err(error) => return ReadRecord::Unreadable(damaged(root, &error.to_string())),
+        Err(error) => {
+            return ReadRecord::Unreadable(damaged(root, &crate::seal::error_code(&error)));
+        }
     };
     let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
         return ReadRecord::Unreadable(damaged(root, "it is not valid JSON"));
@@ -745,6 +747,21 @@ mod tests {
         let now = at(13, 0) + chrono::Duration::microseconds(500);
         let status = set_clock(root, "+1m", now, false).expect("+1m is a minute away");
         assert_eq!(status["state"], json!("running"));
+    }
+
+    #[test]
+    fn an_unreadable_clock_file_shows_the_node_error_code() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        project(root);
+        std::fs::create_dir_all(clock_file(root)).expect("directory clock");
+        let status = clock_status(root, at(9, 0));
+        assert_eq!(status["state"], json!("unreadable"));
+        assert!(
+            describe(&status).contains("(EISDIR)"),
+            "{}",
+            describe(&status)
+        );
     }
 
     #[test]

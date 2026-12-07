@@ -361,7 +361,7 @@ fn scalar(key: &str, text: &str) -> Scalar {
     }
     if regex(r":(\s|$)").is_match(value) {
         return Scalar {
-            value: value.to_owned(),
+            value: String::new(),
             quoted: false,
             problem: Some(format!(
                 "a plain {key} cannot hold a colon and a space, YAML reads it as a new key. Put the {key} in double quotes"
@@ -370,7 +370,7 @@ fn scalar(key: &str, text: &str) -> Scalar {
     }
     if regex(r"\s#").is_match(value) {
         return Scalar {
-            value: value.to_owned(),
+            value: String::new(),
             quoted: false,
             problem: Some(format!(
                 "a plain {key} cannot hold a space and #, YAML reads it as a comment. Put the {key} in double quotes"
@@ -380,7 +380,7 @@ fn scalar(key: &str, text: &str) -> Scalar {
     if regex(r"^[\[\]{}&*!|>%@`,#]").is_match(value) {
         let first = value.chars().next().unwrap_or_default();
         return Scalar {
-            value: value.to_owned(),
+            value: String::new(),
             quoted: false,
             problem: Some(format!(
                 "a plain {key} cannot start with {first}. Put the {key} in double quotes"
@@ -1527,6 +1527,32 @@ mod tests {
             &[],
         );
         assert!(rules(&root).contains(&"link-missing".to_owned()));
+    }
+
+    #[test]
+    fn a_plain_value_with_a_yaml_problem_is_dropped() {
+        let box_ = tempfile::tempdir().expect("tempdir");
+        let root = repository(
+            &box_,
+            Some(&GOOD.replace(
+                "Demo stage. Use when testing the validator with a sample skill.",
+                "Demo. Use when you pick the mode: mockup or report.",
+            )),
+            None,
+            &[],
+        );
+        assert!(rules(&root).contains(&"description".to_owned()));
+
+        let box_ = tempfile::tempdir().expect("tempdir");
+        let root = repository(
+            &box_,
+            Some(&GOOD.replace("name: 100x-demo", "name: a: b")),
+            None,
+            &[],
+        );
+        let found = rules(&root);
+        assert!(found.contains(&"spec-name".to_owned()));
+        assert!(!found.contains(&"name-matches-folder".to_owned()));
     }
 
     #[test]

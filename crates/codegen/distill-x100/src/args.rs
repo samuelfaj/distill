@@ -46,7 +46,9 @@ pub fn parse(args: &[String], options: &[Opt], allow_positionals: bool) -> Resul
             break;
         }
         let Some(body) = arg.strip_prefix("--") else {
-            if arg.len() > 1 && arg.starts_with('-') && arg.parse::<f64>().is_err() {
+            // As `parseArgs` does, every word that starts with a dash is an
+            // option, even `-3`; only a lone `-` is a positional.
+            if arg.len() > 1 && arg.starts_with('-') {
                 return Err(Fail::new(format!("Unknown option '{arg}'")));
             }
             if !allow_positionals {
@@ -69,6 +71,15 @@ pub fn parse(args: &[String], options: &[Opt], allow_positionals: bool) -> Resul
                     let next = args.get(index).ok_or_else(|| {
                         Fail::new(format!("Option '--{name} <value>' argument missing"))
                     })?;
+                    // A value that starts with a dash is ambiguous, as in
+                    // `parseArgs`; `--name=-x` says it on purpose.
+                    if next.len() > 1 && next.starts_with('-') {
+                        return Err(Fail::new(format!(
+                            "Option '--{name}' argument is ambiguous.\n\
+                             Did you forget to specify the option argument for '--{name}'?\n\
+                             To specify an option argument starting with a dash use '--{name}=-XYZ'."
+                        )));
+                    }
                     index += 1;
                     next.clone()
                 }
@@ -117,7 +128,31 @@ mod tests {
         assert!(parse(&strings(&["--nope"]), &[], true).is_err());
         assert!(parse(&strings(&["--label"]), &[("label", true)], true).is_err());
         assert!(parse(&strings(&["word"]), &[], false).is_err());
-        // A negative number is a value, not a flag.
-        assert!(parse(&strings(&["-3"]), &[], true).is_ok());
+        // `parseArgs` reads `-3` as an option; a positional starts with `--`.
+        assert!(parse(&strings(&["-3"]), &[], true).is_err());
+        assert_eq!(
+            parse(&strings(&["--", "-3"]), &[], true)
+                .expect("positional")
+                .positionals,
+            strings(&["-3"])
+        );
+    }
+
+    #[test]
+    fn a_value_that_starts_with_a_dash_is_ambiguous_as_in_node() {
+        // `node -e 'require("node:util").parseArgs({args:["--label","-x"],...})'`
+        let error = parse(&strings(&["--label", "-x"]), &[("label", true)], true).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Option '--label' argument is ambiguous.\n\
+             Did you forget to specify the option argument for '--label'?\n\
+             To specify an option argument starting with a dash use '--label=-XYZ'."
+        );
+        assert!(parse(&strings(&["--count", "-3"]), &[("count", true)], true).is_err());
+        // A value after `=` keeps its leading dash, and a lone `-` is a value.
+        let parsed = parse(&strings(&["--count=-3"]), &[("count", true)], true).expect("inline");
+        assert_eq!(parsed.value("count"), Some("-3"));
+        let parsed = parse(&strings(&["--count", "-"]), &[("count", true)], true).expect("dash");
+        assert_eq!(parsed.value("count"), Some("-"));
     }
 }

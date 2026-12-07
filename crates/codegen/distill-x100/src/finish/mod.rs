@@ -58,6 +58,25 @@ fn now_iso(now: chrono::DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+const WATCHDOG_RECORD: &str = "A watchdog record is in .100x/watchdog.json. Delete its scheduled task, then run `100x watchdog clear`.";
+
+fn watchdog_reminder(text: &str) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(watchdog) if !watchdog.is_null() => {
+            let task = watchdog
+                .get("scheduledTaskId")
+                .and_then(Value::as_str)
+                .filter(|task| !task.is_empty())
+                .map(|task| format!(" as {task}"))
+                .unwrap_or_default();
+            format!(
+                "A watchdog is armed{task}. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
+            )
+        }
+        _ => WATCHDOG_RECORD.to_owned(),
+    }
+}
+
 fn remove_finished_marker(marker: &Path) -> Result<(), Fail> {
     match fs::remove_file(marker) {
         Ok(()) => Ok(()),
@@ -142,28 +161,10 @@ pub fn finish_run(
     )?;
     let mut reminders = Vec::new();
     match fs::read_to_string(state_file(root, &["watchdog.json"])) {
-        Ok(text) => {
-            if let Ok(watchdog) = serde_json::from_str::<Value>(&text) {
-                let task = watchdog
-                    .get("scheduledTaskId")
-                    .and_then(Value::as_str)
-                    .filter(|task| !task.is_empty())
-                    .map(|task| format!(" as {task}"))
-                    .unwrap_or_default();
-                reminders.push(format!(
-                    "A watchdog is armed{task}. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
-                ));
-            } else {
-                reminders.push(
-                    "A watchdog record is in .100x/watchdog.json. Delete its scheduled task, then run `100x watchdog clear`."
-                        .to_owned(),
-                );
-            }
+        Ok(text) => reminders.push(watchdog_reminder(&text)),
+        Err(_) if state_file(root, &["watchdog.json"]).exists() => {
+            reminders.push(WATCHDOG_RECORD.to_owned())
         }
-        Err(_) if state_file(root, &["watchdog.json"]).exists() => reminders.push(
-            "A watchdog record is in .100x/watchdog.json. Delete its scheduled task, then run `100x watchdog clear`."
-                .to_owned(),
-        ),
         Err(_) => {}
     }
     Ok(Finished {
@@ -503,6 +504,16 @@ mod tests {
         let report = report::build_report(temp.path(), &temp.path().join("global"), &run);
         assert!(report.contains("Work: 2.3 h"), "{report}");
     }
+    #[test]
+    fn a_null_watchdog_record_is_not_called_armed() {
+        assert_eq!(watchdog_reminder("null"), WATCHDOG_RECORD);
+        assert_eq!(watchdog_reminder("{broken"), WATCHDOG_RECORD);
+        assert_eq!(
+            watchdog_reminder(r#"{"scheduledTaskId":"task-1"}"#),
+            "A watchdog is armed as task-1. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
+        );
+    }
+
     #[test]
     fn an_empty_lineup_warns_like_a_missing_one() {
         let temp = project(r#"{"title":"Glow","lineup":""}"#);

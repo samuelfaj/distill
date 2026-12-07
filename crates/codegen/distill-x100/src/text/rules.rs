@@ -335,7 +335,7 @@ pub fn quote_for(block: &Block, hit: &Hit) -> (String, String) {
 
 fn code_mark() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\bCODE\b").expect("code mark"))
+    RE.get_or_init(|| Regex::new(r"(?-u:\b)CODE(?-u:\b)").expect("code mark"))
 }
 
 fn with_code<'a>(block: &Block, start: usize, text: &'a str) -> std::borrow::Cow<'a, str> {
@@ -1939,6 +1939,11 @@ mod tests {
     fn heading_echo_reads_a_hyphenated_heading_as_one_word() {
         let source = "## e-mail setup\n\nEmail setup is important.";
         assert_eq!(hits("heading-echo", source).len(), 1);
+    }
+
+    #[test]
+    fn code_mark_uses_ascii_word_boundaries() {
+        assert!(code_mark().is_match("éCODEé"));
     }
 
     #[test]

@@ -828,7 +828,10 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let rendered = render_prompt(
         &root,
         parsed.flag("with-brief"),
-        parsed.value("where").map(Path::new),
+        parsed
+            .value("where")
+            .filter(|where_| !where_.is_empty())
+            .map(Path::new),
     );
     for note in &rendered.notes {
         ctx.warn(format!("note. {note}"));
@@ -1485,7 +1488,7 @@ The first tap lights the whole screen.
     }
 
     #[test]
-    fn an_empty_out_prints() {
+    fn an_empty_out_prints_and_an_empty_where_keeps_the_git_state() {
         let boxed = Box::new();
         boxed.set_project(PROMPT_MD);
         let plain = boxed.run(&["prompt", "show"]);
@@ -1493,6 +1496,10 @@ The first tap lights the whole screen.
         let (code, out, err) = boxed.run(&["prompt", "show", "--out", ""]);
         assert_eq!(code, 0, "{err}");
         assert_eq!(out, plain.1);
+        let (code, out, err) = boxed.run(&["prompt", "show", "--where", ""]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out, plain.1);
+        assert!(out.contains("It is not a git repository yet."), "{out}");
     }
 
     #[test]

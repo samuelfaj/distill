@@ -34,11 +34,13 @@ pub fn require_root(from: &Path, global: &Path) -> Result<PathBuf, Fail> {
 }
 
 /// `.100x/run.json`, upgraded from the legacy `wow` words, or `Null` when there is no file.
+/// Any JSON value is read back as it is, as `JSON.parse` gives it.
 pub fn read_run(root: &Path) -> Result<Value, Fail> {
     let file = state_file(root, &["run.json"]);
-    match jsonfile::read_object(&file, "set the facts again with `100x run set`")? {
+    match jsonfile::read_value(&file, "set the facts again with `100x run set`")? {
         None => Ok(Value::Null),
-        Some(map) => Ok(crate::runlog::runfile::modern(&Value::Object(map))),
+        Some(Value::Object(map)) => Ok(crate::runlog::runfile::modern(&Value::Object(map))),
+        Some(other) => Ok(other),
     }
 }
 
@@ -915,6 +917,28 @@ mod tests {
             "not a url",
             Some(&json!({ "url": "http://x/" }))
         ));
+    }
+
+    #[test]
+    fn a_broken_run_json_is_worded_like_node_and_any_json_value_is_read_back() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        std::fs::create_dir_all(root.join(".100x")).expect("project");
+        let file = root.join(".100x/run.json");
+        std::fs::write(&file, "{oops").expect("write");
+        let shown = file.display();
+        let expected = format!(
+            "Invalid JSON in {shown}. Expected property name or '}}' in JSON at position 1 (line 1 column 2). Fix the typo, or move the file aside with `mv {shown} {shown}.bad` and set the facts again with `100x run set`."
+        );
+        let error = read_run(root).expect_err("broken");
+        assert_eq!(error.message, expected);
+        std::fs::write(&file, "null").expect("write");
+        assert_eq!(read_run(root).expect("null"), Value::Null);
+        std::fs::write(&file, "[1]").expect("write");
+        assert_eq!(
+            read_run(root).expect("array"),
+            Value::Array(vec![Value::from(1)])
+        );
     }
 
     #[test]

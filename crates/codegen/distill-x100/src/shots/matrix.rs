@@ -1020,6 +1020,15 @@ fn render_sheet_png(browser: &mut Browser, out_dir: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Relaunches whenever the browser is gone, before every viewport, as
+/// upstream's `if (!browser.isConnected()) browser = await launch()`.
+fn ensure_browser(browser: &mut Browser, path: &Path, launch: &LaunchOptions) -> Result<(), Fail> {
+    if !browser.is_connected() {
+        *browser = Browser::launch(path, launch)?;
+    }
+    Ok(())
+}
+
 /// Runs every viewport, writes the artifacts and returns the result object in
 /// the upstream `matrix.json` shape.
 pub fn run_matrix(
@@ -1039,7 +1048,6 @@ pub fn run_matrix(
         sound: options.sound,
     };
     let mut browser = Browser::launch(&path, &launch)?;
-    let mut relaunched = false;
     let viewport_timeout = viewport_timeout_ms();
     let recipe = recipe::shots_recipe(
         &options.steps,
@@ -1050,10 +1058,7 @@ pub fn run_matrix(
     let mut texts = Vec::new();
     let mut viewports = Vec::new();
     for viewport in &options.viewports {
-        if !browser.is_connected() && !relaunched {
-            browser = Browser::launch(&path, &launch)?;
-            relaunched = true;
-        }
+        ensure_browser(&mut browser, &path, &launch)?;
         let deadline = Instant::now() + Duration::from_millis(viewport_timeout);
         let record = match run_viewport(&mut browser, viewport, options, &mut texts, deadline) {
             Ok(record) => record,
@@ -1070,9 +1075,7 @@ pub fn run_matrix(
         };
         viewports.push(record);
     }
-    if !browser.is_connected() && !relaunched {
-        browser = Browser::launch(&path, &launch)?;
-    }
+    ensure_browser(&mut browser, &path, &launch)?;
     let sheet_source = json!({
         "target": options.target,
         "viewports": viewports,
@@ -1363,6 +1366,22 @@ mod tests {
                 .contains("took longer"),
             "{state}"
         );
+    }
+
+    #[test]
+    fn a_browser_that_died_is_replaced_before_every_later_viewport() {
+        let Some(path) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the relaunch test did not run");
+            return;
+        };
+        let launch = LaunchOptions { sound: true };
+        let mut browser = Browser::launch(&path, &launch).expect("launch");
+        for _ in 0..2 {
+            browser.stop_for_test();
+            assert!(!browser.is_connected(), "a dead browser is not connected");
+            ensure_browser(&mut browser, &path, &launch).expect("relaunch");
+            assert!(browser.is_connected(), "the replacement is connected");
+        }
     }
 
     #[test]

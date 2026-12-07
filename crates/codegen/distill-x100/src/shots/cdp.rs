@@ -223,6 +223,16 @@ impl Browser {
             .unwrap_or(false)
     }
 
+    /// Ends the browser process as a crash would, so the matrix can test that
+    /// a dead browser is replaced more than once.
+    #[cfg(test)]
+    pub(crate) fn stop_for_test(&mut self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     /// Waits for one event and removes it from the queue.
     pub fn wait_event(
         &mut self,

@@ -628,13 +628,6 @@ fn common_options(parsed: &ParsedArgs) -> Result<SnapshotOptions, Fail> {
     })
 }
 
-pub(crate) fn read_source_in(base: &Path, path: &str) -> Result<String, Fail> {
-    if path == "-" {
-        return read_source(path);
-    }
-    std::fs::read_to_string(base.join(path)).map_err(Fail::from)
-}
-
 fn read_pair(base: &Path, before: &str, after: &str) -> Result<(String, String), Fail> {
     Ok((read_source_in(base, before)?, read_source_in(base, after)?))
 }
@@ -958,14 +951,95 @@ fn path_error(path: &Path, error: std::io::Error) -> Fail {
     }
 }
 
-fn read_source(path: &str) -> Result<String, Fail> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Encoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+}
+
+fn usage(message: impl Into<String>) -> Fail {
+    Fail::code(2, message)
+}
+
+/// Reads a text file as upstream `readText` does: UTF-16 by its byte order
+/// mark, otherwise UTF-8, and a usage error for anything a rewrite cannot keep.
+pub(crate) fn read_text(path: &str) -> Result<(String, Encoding), Fail> {
     if path == "-" {
-        let mut source = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut source).map_err(Fail::from)?;
-        Ok(source)
-    } else {
-        std::fs::read_to_string(path).map_err(Fail::from)
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes)
+            .map_err(|error| Fail::code(2, error.to_string()))?;
+        return decode_text(bytes, "stdin");
     }
+    read_text_at(Path::new(path), path)
+}
+
+fn read_text_at(actual: &Path, name: &str) -> Result<(String, Encoding), Fail> {
+    if std::fs::metadata(actual).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(usage(format!(
+            "{name} is a folder. Name one file, or use \"100x text begin {name}\" and \"100x text finish\" to check every file in it"
+        )));
+    }
+    let bytes = std::fs::read(actual).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => Fail::code(2, format!("no such file: {name}")),
+        _ => Fail::code(2, error.to_string()),
+    })?;
+    decode_text(bytes, name)
+}
+
+fn decode_text(bytes: Vec<u8>, name: &str) -> Result<(String, Encoding), Fail> {
+    let order = match bytes.first() {
+        Some(0xff) if bytes.get(1) == Some(&0xfe) => Some(Encoding::Utf16Le),
+        Some(0xfe) if bytes.get(1) == Some(&0xff) => Some(Encoding::Utf16Be),
+        _ => None,
+    };
+    if let Some(encoding) = order {
+        let mut units = Vec::with_capacity(bytes.len() / 2);
+        let body = &bytes[2..];
+        if body.len() % 2 != 0 {
+            return Err(usage(format!(
+                "{name} starts like UTF-16 text but is not valid UTF-16. Convert it first, for example: iconv -f UTF-16 -t UTF-8 {name}"
+            )));
+        }
+        for pair in body.chunks(2) {
+            let value = if encoding == Encoding::Utf16Be {
+                u16::from_be_bytes([pair[0], pair[1]])
+            } else {
+                u16::from_le_bytes([pair[0], pair[1]])
+            };
+            units.push(value);
+        }
+        return String::from_utf16(&units)
+            .map(|text| (text, encoding))
+            .map_err(|_| {
+                usage(format!(
+                    "{name} starts like UTF-16 text but is not valid UTF-16. Convert it first, for example: iconv -f UTF-16 -t UTF-8 {name}"
+                ))
+            });
+    }
+    if bytes.contains(&0) {
+        return Err(usage(format!(
+            "{name} looks like a binary file: it contains NUL bytes. Convert UTF-16 text without a byte order mark to UTF-8 first"
+        )));
+    }
+    String::from_utf8(bytes)
+        .map(|text| (text, Encoding::Utf8))
+        .map_err(|_| {
+            usage(format!(
+                "{name} is not valid UTF-8, and a rewrite would corrupt it. Convert it first, for example: iconv -f latin1 -t utf-8 {name}"
+            ))
+        })
+}
+
+fn read_source(path: &str) -> Result<String, Fail> {
+    read_text(path).map(|(text, _)| text)
+}
+
+pub(crate) fn read_source_in(base: &Path, path: &str) -> Result<String, Fail> {
+    if path == "-" {
+        return read_source(path);
+    }
+    read_text_at(&base.join(path), path).map(|(text, _)| text)
 }
 
 #[cfg(test)]
@@ -991,6 +1065,29 @@ mod tests {
             &["text", "lint", file, "--json", "--fail-above", "1000"],
         );
         assert_eq!(code, 0, "stderr: {err}");
+    }
+
+    #[test]
+    fn a_missing_file_and_a_folder_are_usage_errors() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (code, _, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "check", "missing.md", "b.md"],
+        );
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(err.contains("no such file: missing.md"), "stderr: {err}");
+        std::fs::create_dir(temp.path().join("docs")).expect("dir");
+        let (code, _, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "check", "docs", "b.md"],
+        );
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(
+            err.contains("docs is a folder. Name one file, or use \"100x text begin docs\""),
+            "stderr: {err}"
+        );
     }
 
     #[test]

@@ -218,7 +218,7 @@ pub(crate) fn begin(
     }
     let mut sources = Vec::new();
     for file in files {
-        let source = std::fs::read_to_string(cwd.join(file))?;
+        let source = super::read_text(&cwd.join(file).to_string_lossy()).map(|(text, _)| text)?;
         let report = lint_source(
             &source,
             &LintOptions {

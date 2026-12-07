@@ -13,14 +13,48 @@
 //! signals into an exit.
 
 use std::collections::BTreeMap;
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, Once};
 
 type Cleanup = Box<dyn Fn() + Send>;
 
-static CLEANUPS: Mutex<BTreeMap<u64, Cleanup>> = Mutex::new(BTreeMap::new());
+#[cfg(not(test))]
+static CLEANUPS: std::sync::Mutex<BTreeMap<u64, Cleanup>> = std::sync::Mutex::new(BTreeMap::new());
+
+// A signal or panic ends one command, so the standalone binary keeps one
+// process-wide registry. Tests share the process and run in parallel, and a
+// test of `run_all` must not run the cleanups of a live browser in another
+// test; each test thread gets its own copy of the registry instead.
+#[cfg(test)]
+thread_local! {
+    static CLEANUPS: std::cell::RefCell<BTreeMap<u64, Cleanup>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static INSTALL: Once = Once::new();
+
+fn register(id: u64, cleanup: Cleanup) {
+    #[cfg(not(test))]
+    if let Ok(mut cleanups) = CLEANUPS.lock() {
+        cleanups.insert(id, cleanup);
+    }
+    #[cfg(test)]
+    CLEANUPS.with(|cleanups| {
+        cleanups.borrow_mut().insert(id, cleanup);
+    });
+}
+
+fn remove(id: u64) {
+    #[cfg(not(test))]
+    if let Ok(mut cleanups) = CLEANUPS.lock() {
+        cleanups.remove(&id);
+    }
+    #[cfg(test)]
+    CLEANUPS.with(|cleanups| {
+        cleanups.borrow_mut().remove(&id);
+    });
+}
 
 /// Removes its cleanup when dropped, after the work finished normally.
 #[must_use = "the cleanup is removed as soon as the guard is dropped"]
@@ -28,9 +62,7 @@ pub struct Guard(u64);
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        if let Ok(mut cleanups) = CLEANUPS.lock() {
-            cleanups.remove(&self.0);
-        }
+        remove(self.0);
     }
 }
 
@@ -46,20 +78,22 @@ pub fn install_handlers() {
 /// does, once, at the top of the standalone command.
 pub fn on_interrupt(cleanup: impl Fn() + Send + 'static) -> Guard {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    if let Ok(mut cleanups) = CLEANUPS.lock() {
-        cleanups.insert(id, Box::new(cleanup));
-    }
+    register(id, Box::new(cleanup));
     Guard(id)
 }
 
 /// Runs every registered cleanup once, newest first, so a command's children
-/// die before the folders they work in are removed. A cleanup that is still
-/// running in another thread (the lock is held) is skipped rather than waited on.
+/// die before the folders they work in are removed. In the binary a cleanup
+/// that is still running in another thread (the lock is held) is skipped
+/// rather than waited on; a test thread has no other thread's cleanups.
 fn run_all() {
+    #[cfg(not(test))]
     let taken = match CLEANUPS.try_lock() {
         Ok(mut cleanups) => std::mem::take(&mut *cleanups),
         Err(_) => return,
     };
+    #[cfg(test)]
+    let taken = CLEANUPS.with(|cleanups| std::mem::take(&mut *cleanups.borrow_mut()));
     for cleanup in taken.values().rev() {
         cleanup();
     }
@@ -97,10 +131,10 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
-    use std::sync::{MutexGuard, PoisonError};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    /// `run_all` drains every cleanup in the process, so tests that call it
-    /// must not run at the same time.
+    /// The registry is per test thread, but these tests share `NEXT` and the
+    /// install flag, so they still run one at a time.
     static SERIAL: Mutex<()> = Mutex::new(());
 
     fn serial() -> MutexGuard<'static, ()> {

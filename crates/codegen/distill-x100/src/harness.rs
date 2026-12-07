@@ -272,7 +272,9 @@ pub fn continuation_reminder(run: &OpenRun, round: u32) -> String {
 }
 
 /// Whether a final message hands the turn to the owner with a question: the
-/// last non-empty paragraph, outside code fences, contains a `?`.
+/// last non-empty paragraph, outside code fences, that is not an option list,
+/// contains a `?`. A question followed by a blank line and `1. A` / `- A`
+/// choices still asks it.
 pub fn asks_the_owner(final_message: &str) -> bool {
     let mut paragraph: Vec<&str> = Vec::new();
     let mut last: Vec<&str> = Vec::new();
@@ -288,16 +290,38 @@ pub fn asks_the_owner(final_message: &str) -> bool {
         }
         if line.trim().is_empty() {
             if !paragraph.is_empty() {
-                last = std::mem::take(&mut paragraph);
+                let done = std::mem::take(&mut paragraph);
+                if !is_list(&done) {
+                    last = done;
+                }
             }
         } else {
             paragraph.push(line);
         }
     }
-    if !paragraph.is_empty() {
+    if !paragraph.is_empty() && !is_list(&paragraph) {
         last = paragraph;
     }
     last.join("\n").contains('?')
+}
+
+/// Whether every line of the paragraph is an option: `1. A`, `1) A`, `- A`,
+/// `* A` or `+ A`.
+fn is_list(paragraph: &[&str]) -> bool {
+    paragraph.iter().all(|line| {
+        let line = line.trim_start();
+        if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+            return rest.is_empty() || rest.starts_with(char::is_whitespace);
+        }
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 {
+            return false;
+        }
+        let rest = &line[digits..];
+        rest.strip_prefix('.')
+            .or_else(|| rest.strip_prefix(')'))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    })
 }
 
 /// Records a subagent that ran for a project in `.100x/helpers.jsonl`, in the
@@ -314,7 +338,7 @@ pub fn record_helper(root: &Path, entry: &HelperRecord<'_>) -> std::io::Result<(
         "model": entry.model,
         "requested": entry.requested,
         "builder": entry.builder,
-        "task": entry.task.chars().take(200).collect::<String>(),
+        "task": entry.task,
         "status": entry.status,
         "seconds": entry.seconds,
         "source": "distill",
@@ -398,13 +422,19 @@ pub fn install_shim(global: &Path, exe: &Path) -> std::io::Result<PathBuf> {
     let path = dir.join(name);
     if fs::read_to_string(&path).ok().as_deref() != Some(script.as_str()) {
         let temp = dir.join(format!(".{name}.{}", std::process::id()));
-        fs::write(&temp, &script)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))?;
+        let result = (|| -> std::io::Result<()> {
+            fs::write(&temp, &script)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))?;
+            }
+            fs::rename(&temp, &path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
         }
-        fs::rename(&temp, &path)?;
+        result?;
     }
     Ok(dir)
 }
@@ -573,6 +603,26 @@ mod tests {
     }
 
     #[test]
+    fn an_option_list_after_the_question_still_asks_the_owner() {
+        assert!(asks_the_owner(
+            "Which database should I use?\n\n1. Postgres\n2. SQLite"
+        ));
+        assert!(asks_the_owner(
+            "Which database should I use?\n\n1. Postgres\n2. SQLite\n"
+        ));
+        assert!(asks_the_owner("Which one?\n\n- Postgres\n- SQLite"));
+        assert!(asks_the_owner("Which one?\n\n1) Postgres\n2) SQLite"));
+        assert!(asks_the_owner(
+            "The schema is ready.\n\nWhich database should I use,\ngiven the size?\n\n1. Postgres\n2. SQLite"
+        ));
+        // A list with no question above it says nothing to the owner.
+        assert!(!asks_the_owner("Pick one:\n\n1. Postgres\n2. SQLite"));
+        assert!(!asks_the_owner("- Postgres?\n- SQLite"));
+        // The last paragraph decides, even after an earlier question.
+        assert!(!asks_the_owner("Which one?\n\n1. A\n\nDone."));
+    }
+
+    #[test]
     fn helpers_are_recorded_only_in_a_project() {
         let temp = project();
         let entry = HelperRecord {
@@ -594,6 +644,42 @@ mod tests {
         assert_eq!(value["model"], "chatgpt/gpt-6.1-sol");
         assert_eq!(value["source"], "distill");
         assert_eq!(value["type"], "x100-judge");
+    }
+
+    #[test]
+    fn helpers_record_the_whole_task_text() {
+        let temp = project();
+        fs::create_dir_all(temp.path().join(".100x")).expect("dir");
+        let task = format!(
+            "Project folder. {} Question: is the judge on the model asked for?",
+            "x".repeat(300)
+        );
+        let entry = HelperRecord {
+            agent_id: "a1",
+            subagent_type: "x100-judge",
+            builder: "b",
+            model: "m",
+            requested: None,
+            task: &task,
+            status: "finished",
+            seconds: 1,
+        };
+        record_helper(temp.path(), &entry).expect("record");
+        let text = fs::read_to_string(temp.path().join(".100x/helpers.jsonl")).expect("read");
+        let value: Value = serde_json::from_str(text.trim()).expect("json");
+        assert_eq!(value["task"], task);
+    }
+
+    #[test]
+    fn a_shim_that_cannot_be_moved_leaves_no_temporary_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("bin");
+        let name = if cfg!(windows) { "100x.cmd" } else { "100x" };
+        fs::create_dir_all(dir.join(name)).expect("blocking folder");
+        fs::write(dir.join(name).join("keep"), "x").expect("keep");
+        assert!(install_shim(temp.path(), Path::new("/opt/distill")).is_err());
+        let temp_file = dir.join(format!(".{name}.{}", std::process::id()));
+        assert!(!temp_file.exists(), "{} left behind", temp_file.display());
     }
 
     #[test]

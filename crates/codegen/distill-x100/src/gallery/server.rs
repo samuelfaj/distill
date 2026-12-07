@@ -7,7 +7,7 @@ use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -700,6 +700,9 @@ fn percent_decode(bytes: &[u8]) -> Vec<u8> {
 /// request out; one thread reads one connection, so both limits stay here.
 const MAX_HEAD_BYTES: u64 = 16 * 1024;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+/// One thread per connection, so a client that opens many and never finishes a
+/// head must not use up the process.
+const MAX_CONNECTIONS: usize = 64;
 
 enum ReadError {
     Closed,
@@ -1100,19 +1103,32 @@ pub fn start_server(
     let thread_controller = Arc::clone(&controller);
     let thread_shutdown = Arc::clone(&shutdown);
     let thread_token = token.clone();
+    let live = Arc::new(AtomicUsize::new(0));
     let handle = thread::spawn(move || {
         while !thread_shutdown.load(Ordering::SeqCst) {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok((mut stream, _)) => {
                     // The listener is non-blocking; an accepted socket on BSD
                     // inherits that, and reads and writes would then give up
                     // instead of waiting for the rest of the request.
                     let _ = stream.set_nonblocking(false);
+                    if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                        live.fetch_sub(1, Ordering::SeqCst);
+                        send(
+                            &mut stream,
+                            503,
+                            b"too many connections",
+                            "text/plain; charset=utf-8",
+                        );
+                        continue;
+                    }
                     let global = global.clone();
                     let token = thread_token.clone();
                     let controller = Arc::clone(&thread_controller);
+                    let live = Arc::clone(&live);
                     thread::spawn(move || {
                         handle(stream, &global, &token, hours, all, &controller, refresh);
+                        live.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => sleep(10),
@@ -1585,6 +1601,28 @@ mod tests {
         assert_eq!(spawned.lines().count(), 1, "one child spawned: {spawned}");
         assert_eq!(controller.children.lock().expect("children").len(), 1);
         assert!(controller.stop("run1"));
+    }
+
+    #[test]
+    fn more_than_sixty_four_live_connections_are_refused_with_503() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        let mut held = Vec::new();
+        for _ in 0..64 {
+            let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+            stream.write_all(b"G").expect("send");
+            held.push(stream);
+        }
+        // Let the accept loop take every socket before the next one arrives.
+        thread::sleep(Duration::from_millis(500));
+        let reply = get(
+            server.port,
+            &format!("/t/{}/api/status", server.token),
+            &format!("127.0.0.1:{}", server.port),
+        );
+        assert_eq!(status(&reply), 503);
+        drop(held);
+        server.close();
     }
 
     #[test]

@@ -368,10 +368,15 @@ fn tail(text: &str, copy: &Path, root: &Path) -> String {
     }
     let lines: Vec<&str> = output.trim().split('\n').collect();
     let kept = lines[lines.len().saturating_sub(200)..].join("\n");
-    if kept.len() > OUTPUT_KEPT {
-        let mut cut = kept.len() - OUTPUT_KEPT;
-        while cut < kept.len() && !kept.is_char_boundary(cut) {
-            cut += 1;
+    let mut units = kept.encode_utf16().count();
+    if units > OUTPUT_KEPT {
+        let mut cut = 0;
+        for (index, c) in kept.char_indices() {
+            if units <= OUTPUT_KEPT {
+                break;
+            }
+            units -= c.len_utf16();
+            cut = index + c.len_utf8();
         }
         kept[cut..].to_owned()
     } else {
@@ -425,15 +430,15 @@ fn make_temp(prefix: &str) -> std::io::Result<PathBuf> {
         let n = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let name = format!("{prefix}{:x}{:x}{n:x}", std::process::id(), stamp);
         let path = base.join(name);
-        match fs::create_dir(&path) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
-                }
-                return Ok(path);
-            }
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&path)
+        };
+        #[cfg(not(unix))]
+        let created = fs::create_dir(&path);
+        match created {
+            Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
@@ -1549,6 +1554,20 @@ mod tests {
         fs::write(&path, b"const a = 1; \xFF\n").expect("write");
         let source = read_source(&path).expect("read");
         assert!(source.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn a_tail_keeps_the_last_twenty_thousand_utf16_units_as_javascript_does() {
+        let temp = tempfile::tempdir().expect("temp");
+        let copy = temp.path().join("copy");
+        fs::create_dir(&copy).expect("copy");
+        let kept = "\u{e9}".repeat(20_480);
+        assert_eq!(
+            tail(&kept, &copy, temp.path()).encode_utf16().count(),
+            20_480
+        );
+        let over = format!("{kept}\u{e9}");
+        assert_eq!(tail(&over, &copy, temp.path()), kept);
     }
 
     #[cfg(unix)]

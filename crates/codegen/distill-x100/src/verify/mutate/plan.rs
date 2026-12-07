@@ -52,16 +52,17 @@ fn number(text: &str) -> f64 {
     if text.is_empty() {
         return 0.0;
     }
-    let (sign, body) = match text.strip_prefix('-') {
-        Some(body) => (-1.0, body),
-        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    let (sign, body, signed) = match text.strip_prefix('-') {
+        Some(body) => (-1.0, body, true),
+        None => match text.strip_prefix('+') {
+            Some(body) => (1.0, body, true),
+            None => (1.0, text, false),
+        },
     };
-    let body = body.trim_start();
-    let lower = body.to_ascii_lowercase();
-    if lower == "infinity" {
+    if body == "Infinity" {
         return sign * f64::INFINITY;
     }
-    if body.len() > 2 && body.is_char_boundary(2) {
+    if !signed && body.len() > 2 && body.is_char_boundary(2) {
         let digits = &body[2..];
         let radix = match &body[..2] {
             "0x" | "0X" => 16,
@@ -70,11 +71,20 @@ fn number(text: &str) -> f64 {
             _ => 0,
         };
         if radix != 0 {
-            if let Ok(value) = i128::from_str_radix(&digits.replace('_', ""), radix) {
-                return sign * value as f64;
+            if digits.is_empty() || !digits.chars().all(|digit| digit.is_digit(radix)) {
+                return f64::NAN;
             }
-            return f64::NAN;
+            return match i128::from_str_radix(digits, radix) {
+                Ok(value) => sign * value as f64,
+                Err(_) => f64::NAN,
+            };
         }
+    }
+    let decimal = body
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'e' | b'E' | b'+' | b'-'));
+    if !decimal {
+        return f64::NAN;
     }
     body.parse::<f64>().unwrap_or(f64::NAN) * sign
 }
@@ -194,7 +204,9 @@ pub fn read_edits(root: &Path, cwd: &Path, row: &Row, edits_file: &str) -> Edits
             "this account may not read it"
         }
         _ => {
-            let text = match fs::read_to_string(&path) {
+            let text = match fs::read(&path)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            {
                 Ok(text) => text,
                 Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                     return Edits {
@@ -320,7 +332,9 @@ pub fn covered_files(root: &Path, row: &Row) -> Vec<String> {
         verify::walk(root, &entry, &mut files);
     }
     let unique: BTreeSet<String> = files.into_iter().collect();
-    unique.into_iter().collect()
+    let mut unique: Vec<String> = unique.into_iter().collect();
+    unique.sort_by(|left, right| verify::utf16_cmp(left, right));
+    unique
 }
 
 /// The name without one leading `./`, as upstream's `replace(/^\.\//, '')`.
@@ -429,6 +443,65 @@ mod tests {
         assert_eq!(edits.errors, Vec::<String>::new());
         assert_eq!(edits.sites.len(), 1, "{:?}", edits.sites);
         assert_eq!(edits.sites[0].line, 1);
+    }
+
+    #[test]
+    fn an_edits_file_with_invalid_utf8_is_read_lossily() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), "if (a === b) {}\n").expect("write");
+        fs::write(
+            root.join("edits.json"),
+            b"[{\"file\":\"src/a.js\",\"find\":\"===\",\"replace\":\"!==\xFF\"}]",
+        )
+        .expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        let edits = read_edits(root, root, &row, "edits.json");
+        assert_eq!(edits.errors, Vec::<String>::new());
+        assert_eq!(edits.sites.len(), 1, "{:?}", edits.sites);
+        assert_eq!(edits.sites[0].to, "!==\u{FFFD}");
+    }
+
+    #[test]
+    fn covered_files_sorts_by_utf16_code_unit_as_upstream_does() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a\u{e000}.js"), "").expect("write");
+        fs::write(root.join("src/a\u{1f600}.js"), "").expect("write");
+        let mut row = Row::new();
+        row.insert("covers".to_owned(), "src".to_owned());
+        assert_eq!(
+            covered_files(root, &row),
+            vec![
+                "src/a\u{1f600}.js".to_owned(),
+                "src/a\u{e000}.js".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_signed_or_underscored_number_is_read_as_javascript_reads_it() {
+        let refused = |words: &[&str]| read_options(&parsed(words)).unwrap_err().message;
+        assert_eq!(
+            refused(&["--max", "+0x10"]),
+            "--max must be a whole number from 1. Got \"+0x10\"."
+        );
+        assert_eq!(
+            refused(&["--max", "0x1_0"]),
+            "--max must be a whole number from 1. Got \"0x1_0\"."
+        );
+        assert_eq!(
+            refused(&["--seed", "+ 5"]),
+            "--seed must be a whole number from 0. Got \"+ 5\"."
+        );
+        assert_eq!(
+            read_options(&parsed(&["--max", "0x10"])).expect("hex").max,
+            16
+        );
     }
 
     #[test]

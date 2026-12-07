@@ -304,9 +304,10 @@ pub fn cursor_route(target: Option<&Value>) -> String {
     let model = target
         .and_then(|target| target.get("model"))
         .and_then(Value::as_str)
-        .unwrap_or("<model>");
+        .filter(|model| !model.is_empty());
+    let model = model.map_or(String::new(), |model| format!(", `model: \"{model}\"`"));
     format!(
-        "Start it with the `spawn_subagent` tool, `subagent_type: \"x100-judge\"`, `model: \"{model}\"`, `background: true`."
+        "Start the judge with the `spawn_subagent` tool, `subagent_type: \"x100-judge\"`, `prompt` = the task{model}, `background: true`. Distill wakes this thread when it ends, so never sleep or poll."
     )
 }
 

@@ -3,6 +3,8 @@
 
 use crate::{CmdResult, Ctx};
 
+pub mod brief;
+pub mod core;
 pub mod delegate;
 pub mod models;
 pub mod provenance;
@@ -99,16 +101,431 @@ pub fn review_task(root: &std::path::Path, plan: TaskPlan) -> String {
     .join("\n")
 }
 
-pub const BRIEF_USAGE: &str = "";
+pub const BRIEF_USAGE: &str = "
+100x brief [--print] [--out <file>]
 
-pub fn run_brief(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
-    crate::cli::pending("brief")
+Builds the self-contained brief for the next round of the second-model review from the project's own files. The question
+is \"is this ready to ship, be brutal\". Round by round the lens moves from the code and how it
+behaves, to the UI and UX, to the ship test. review.rounds sets how many (5 by default). A clean round skips the rest of its
+lens. Later briefs carry the earlier findings with the builder's answers, so the judge checks them instead of trusting them.
+With review.grind on (the 100x-grind skill sets it) a ship test is planned after the usual rounds for as long as no judge has green lit the work.
+Default output is .100x/review/brief.md. A finished round is archived under .100x/review/round-N/ and its files are cleared.
+--print and --out write the brief for the round now open and change nothing else.
+";
+
+pub fn run_brief(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    let parsed = crate::args::parse(argv, &[("print", false), ("out", true)], false)?;
+    let root = crate::project::require_root(&ctx.cwd, &ctx.global)?;
+    let loaded = crate::config::load(&root, &ctx.global)?;
+    let config = &loaded.effective;
+    let now = chrono::Utc::now();
+    if parsed.flag("print") || parsed.value("out").is_some() {
+        let text = brief::build_brief(&root, &ctx.global, config, None, now);
+        if parsed.flag("print") {
+            ctx.print(text);
+            return Ok(0);
+        }
+        let out = parsed.value("out").unwrap_or_default();
+        let file = if std::path::Path::new(out).is_absolute() {
+            std::path::PathBuf::from(out)
+        } else {
+            ctx.cwd.join(out)
+        };
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&file, &text)?;
+        ctx.say(format!(
+            "brief {} ({} lines)",
+            file.display(),
+            text.split('\n').count()
+        ));
+        return Ok(0);
+    }
+    let review = config
+        .get("review")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let total = rounds::planned_rounds(&root, &review);
+    let round = rounds::start_round(&root, total)?;
+    if round.done {
+        let entries = rounds::read_state(&root).entries;
+        let words = if review.get("grind").and_then(serde_json::Value::as_bool) == Some(true) {
+            rounds::grind_words(&rounds::grind_verdict(&entries))
+        } else {
+            None
+        };
+        ctx.say(match words {
+            Some(words) => format!("{words} {} rounds held. Run `100x finish`.", round.held),
+            None => format!(
+                "All rounds are done, {} of {total} held. Run `100x finish`.",
+                round.held
+            ),
+        });
+        return Ok(0);
+    }
+    let (Some(slot), Some(lens)) = (round.slot, round.lens) else {
+        return Err(crate::Fail::new("The next round could not be planned."));
+    };
+    let text = brief::build_brief(
+        &root,
+        &ctx.global,
+        config,
+        Some(brief::BriefRound { slot, total, lens }),
+        now,
+    );
+    let file = rounds::brief_file(&root);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&file, &text)?;
+    ctx.say(format!(
+        "Round {slot} of {total}, {}{}.",
+        rounds::lens_name(lens),
+        if round.fresh { "" } else { ", still open" }
+    ));
+    ctx.say(format!(
+        "brief {} ({} lines)",
+        file.display(),
+        text.split('\n').count()
+    ));
+    Ok(0)
 }
 
-pub const REVIEW_CALL_USAGE: &str = "";
+pub const REVIEW_CALL_USAGE: &str = "
+100x review-call [--json] [--loop <name>]
 
-pub fn run_review_call(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
-    crate::cli::pending("review-call")
+Says how to start the judge, from your config. Run `100x brief` first.
+With --loop <name> it starts the small judge for one loop (a polish pass, a fill round). That loop needs its ask file at
+.100x/loops/<name>/ask.md first: what the loop tried to do, the moment, the before and after proof, and what changed.
+via command  the judge is a shell command. Run `100x review-run`, which starts it in the background.
+via harness  the judge starts through your agent app's own subagent tool. With --json the object under delegateTask holds
+             the arguments, for example a subagent tool that takes a target takes it unchanged.
+via none     no judge is chosen yet. Call 100x-setup, or choose a model from a different vendor than your own that this app can start.
+Either way the call returns at once. A tool call that waits for a review of this size gives up after about a minute while
+the judge keeps working, so the agent waits as the app allows and stops at deadlineMinutes. That is review.timeoutMinutes, or less
+when a clock is running. With fewer than 15 minutes left on the clock the output says there is no room for a judge (noRoom in --json).
+When review is off in config the output says so and the run must be marked unreviewed with that reason.
+When the judge is the model that builds, the output says so and --json carries selfReview: true. Its look is a self-review, and the review note says that.
+In a solo run (run.json says mode solo) no judge starts, whatever the settings say. The output names the brief and the findings file, and with --loop it
+prints the steps for judging the loop yourself. --json carries solo: true and via self.
+";
+
+const DISTILL_PICKS: &str = "Distill picks the judge: [subagents.models] x100-judge, else code-reviewer, else this chat's model (a self-review).";
+
+fn call_text<'a>(call: &'a serde_json::Value, key: &str) -> &'a str {
+    call.get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+}
+
+fn call_number(call: &serde_json::Value, key: &str) -> i64 {
+    call.get(key)
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0)
+}
+
+fn model_name(call: &serde_json::Value) -> String {
+    let model = if call_text(call, "via") == "command" {
+        call_text(call, "model")
+    } else {
+        call.get("delegateTask")
+            .and_then(|task| task.get("target"))
+            .and_then(|target| target.get("model"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+    };
+    if model.is_empty() {
+        "the command picks its own model".to_owned()
+    } else {
+        model.to_owned()
+    }
+}
+
+fn options_text(call: &serde_json::Value) -> String {
+    call.get("delegateTask")
+        .and_then(|task| task.get("target"))
+        .and_then(|target| target.get("options"))
+        .and_then(serde_json::Value::as_object)
+        .map(|options| {
+            options
+                .iter()
+                .map(|(key, value)| {
+                    let value = match value {
+                        serde_json::Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    format!("{key} {value}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+fn provider_text(call: &serde_json::Value) -> String {
+    call.get("delegateTask")
+        .and_then(|task| task.get("target"))
+        .and_then(|target| target.get("providerInstanceId"))
+        .and_then(serde_json::Value::as_str)
+        .map(|provider| format!(" via {provider}"))
+        .unwrap_or_default()
+}
+
+fn self_review_line(call: &serde_json::Value, model: &str) -> Option<String> {
+    (call.get("selfReview").and_then(serde_json::Value::as_bool) == Some(true)).then(|| {
+        let model = if model.is_empty() {
+            String::new()
+        } else {
+            format!(" ({model})")
+        };
+        format!("The judge is the model that builds{model}, so its look is a self-review and shares the builder's blind spots. Call 100x-setup and give the judge another model, or say in the review note that it was a self-review")
+    })
+}
+
+fn fallback_line(call: &serde_json::Value) -> Option<String> {
+    let fallback = call.get("fallbackTarget")?;
+    let model = fallback
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    Some(format!(
+        "fallback {model} if the first call cannot start{}",
+        if call
+            .get("fallbackSameAsBuilder")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            ". It is the model that builds, so its look is a self-review. Say so in the review note"
+        } else {
+            ""
+        }
+    ))
+}
+
+fn distill_pick(call: &serde_json::Value) -> bool {
+    call.get("selfReview")
+        .is_some_and(serde_json::Value::is_null)
+}
+
+fn solo_lines(ctx: &mut Ctx<'_>, call: &serde_json::Value) {
+    if let Some(loop_info) = call.get("loop") {
+        let name = loop_info
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        ctx.say(format!(
+            "Solo loop {name}. No judge starts: you judge it yourself, in another chair. Deadline {} minutes.",
+            call_number(call, "deadlineMinutes")
+        ));
+        ctx.say(format!("ask      {}", call_text(call, "brief")));
+        ctx.say(format!(
+            "findings {} (you write this file, then answers.md)",
+            call_text(call, "findings")
+        ));
+        if let Some(steps) = call.get("steps").and_then(serde_json::Value::as_array) {
+            for step in steps.iter().filter_map(serde_json::Value::as_str) {
+                ctx.say(step);
+            }
+        }
+        return;
+    }
+    if call.get("noRoom").and_then(serde_json::Value::as_bool) == Some(true) {
+        let left = call_number(call, "minutesLeft");
+        ctx.say(format!(
+            "No room for a round. {left} min are left on the clock and a round needs at least {}. Stop the rounds. Say why the review was skipped with `100x run set review '{{\"status\":\"unreviewed\",\"note\":\"no time left for a round: {left} min on the clock\"}}'`, then run `100x finish`. It warns about this and does not fail.",
+            core::MIN_JUDGE_MINUTES
+        ));
+        return;
+    }
+    let round = call
+        .get("round")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    if round.get("done").and_then(serde_json::Value::as_bool) == Some(true) {
+        ctx.say(format!(
+            "All rounds are done, {} of {} held. Run `100x finish`.",
+            round
+                .get("held")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            round
+                .get("total")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0)
+        ));
+        return;
+    }
+    let lens = round
+        .get("lens")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    ctx.say(format!(
+        "Solo round {} of {}, {}{}. No judge starts: you judge it yourself. Deadline {} minutes.",
+        round
+            .get("slot")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0),
+        round
+            .get("total")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0),
+        rounds::lens_name(lens),
+        if round.get("open").and_then(serde_json::Value::as_bool) == Some(true) {
+            ", open"
+        } else {
+            ""
+        },
+        call_number(call, "deadlineMinutes")
+    ));
+    ctx.say(format!("brief    {}", call_text(call, "brief")));
+    ctx.say(format!(
+        "findings {} (you write this file)",
+        call_text(call, "findings")
+    ));
+    ctx.say("Commit first. Read the brief in full and take the seat it names. Write the suspicions before you run anything, test them, then write the findings and the Ready to ship line. Only then write triage.md, fix, commit and run `100x triage`. `100x ref solo` has the whole procedure.");
+}
+
+fn start_line(call: &serde_json::Value, loop_name: Option<&str>) -> String {
+    if call_text(call, "via") == "command" {
+        return match loop_name {
+            Some(name) => format!("Run `100x review-run --loop {name}`."),
+            None => "Run `100x review-run`.".to_owned(),
+        };
+    }
+    call_text(call, "startInCursor").to_owned()
+}
+
+pub fn run_review_call(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    let parsed = crate::args::parse(argv, &[("json", false), ("loop", true)], false)?;
+    let root = crate::project::require_root(&ctx.cwd, &ctx.global)?;
+    let loaded = crate::config::load(&root, &ctx.global)?;
+    let call = core::review_call(
+        &root,
+        &loaded.effective,
+        parsed.value("loop"),
+        chrono::Utc::now(),
+    )?;
+    if parsed.flag("json") {
+        ctx.say(serde_json::to_string_pretty(&call).unwrap_or_default());
+        return Ok(0);
+    }
+    if call.get("solo").and_then(serde_json::Value::as_bool) == Some(true) {
+        solo_lines(ctx, &call);
+        return Ok(0);
+    }
+    if call.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
+        ctx.say("Review is off in config. Run `100x run set review '{\"status\":\"unreviewed\",\"note\":\"review is off in config\"}'`.");
+        return Ok(0);
+    }
+    if call.get("noRoom").and_then(serde_json::Value::as_bool) == Some(true) {
+        let left = call_number(&call, "minutesLeft");
+        ctx.say(format!(
+            "No room for a judge. {left} min are left on the clock and a judge needs at least {}. Stop the rounds. Say why the review was skipped with `100x run set review '{{\"status\":\"unreviewed\",\"note\":\"no time left for a judge: {left} min on the clock\"}}'`, then run `100x finish`. It warns about this and does not fail.",
+            core::MIN_JUDGE_MINUTES
+        ));
+        return Ok(0);
+    }
+    if let Some(loop_info) = call.get("loop") {
+        let name = loop_info
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let options = options_text(&call);
+        ctx.say(format!(
+            "Loop judge {name}. {}{}. Deadline {} minutes.",
+            model_name(&call),
+            if options.is_empty() {
+                String::new()
+            } else {
+                format!(", {options}")
+            },
+            call_number(&call, "deadlineMinutes")
+        ));
+        ctx.say(format!("ask      {}", call_text(&call, "brief")));
+        ctx.say(format!(
+            "findings {} (the judge writes this file)",
+            call_text(&call, "findings")
+        ));
+        if distill_pick(&call) {
+            ctx.say(DISTILL_PICKS);
+        }
+        if let Some(line) = self_review_line(&call, &model_name(&call)) {
+            ctx.say(line);
+        }
+        if let Some(line) = fallback_line(&call) {
+            ctx.say(line);
+        }
+        ctx.say(start_line(&call, Some(name)));
+        return Ok(0);
+    }
+    let round = call
+        .get("round")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    if round.get("done").and_then(serde_json::Value::as_bool) == Some(true) {
+        ctx.say(format!(
+            "All rounds are done, {} of {} held. Run `100x finish`.",
+            round
+                .get("held")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            round
+                .get("total")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0)
+        ));
+        return Ok(0);
+    }
+    let lens = round
+        .get("lens")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    ctx.say(format!(
+        "Round {} of {}, {}{}.",
+        round
+            .get("slot")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0),
+        round
+            .get("total")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0),
+        rounds::lens_name(lens),
+        if round.get("open").and_then(serde_json::Value::as_bool) == Some(true) {
+            ", open"
+        } else {
+            ""
+        }
+    ));
+    let options = options_text(&call);
+    ctx.say(format!(
+        "Review is on. {}{}{}. Deadline {} minutes.",
+        model_name(&call),
+        provider_text(&call),
+        if options.is_empty() {
+            String::new()
+        } else {
+            format!(", {options}")
+        },
+        call_number(&call, "deadlineMinutes")
+    ));
+    if distill_pick(&call) {
+        ctx.say(DISTILL_PICKS);
+    }
+    ctx.say(format!("brief    {}", call_text(&call, "brief")));
+    ctx.say(format!(
+        "findings {} (the judge writes this file)",
+        call_text(&call, "findings")
+    ));
+    if let Some(line) = self_review_line(&call, &model_name(&call)) {
+        ctx.say(line);
+    }
+    if let Some(line) = fallback_line(&call) {
+        ctx.say(line);
+    }
+    ctx.say(start_line(&call, None));
+    Ok(0)
 }
 
 pub const REVIEW_RUN_USAGE: &str = "
@@ -396,10 +813,129 @@ pub fn run_review_verify(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     Ok(if result.status == "mismatch" { 1 } else { 0 })
 }
 
-pub const TRIAGE_USAGE: &str = "";
+pub const TRIAGE_USAGE: &str = "
+100x triage [--json]
 
-pub fn run_triage(_ctx: &mut Ctx<'_>, _argv: &[String]) -> CmdResult {
-    crate::cli::pending("triage")
+Checks that every finding in .100x/review/findings.md has a decision in .100x/review/triage.md.
+Triage lines look like \"F3 accept. fixed in a1b2c3\", \"F4 reject. the button is hidden on purpose\" or \"F5 defer. needs a backend\".
+Every decision needs a reason. A blocker cannot be deferred. Exit code 1 when anything is missing.
+When the triage is complete the round is closed and archived, and the output says which round comes next.
+With review.grind on (the 100x-grind skill sets it) the output also says whether the judge green lit the work, and the rounds
+go on until it does, until three ship tests in a row bring nothing better, or until the round limit.
+`100x finish` runs the same check for a reviewed run and takes the counts from it.
+";
+
+fn pad(text: &str, width: usize) -> String {
+    format!("{text:<width$}")
+}
+
+pub fn run_triage(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    let parsed = crate::args::parse(argv, &[("json", false)], false)?;
+    let root = crate::project::require_root(&ctx.cwd, &ctx.global)?;
+    let loaded = crate::config::load(&root, &ctx.global)?;
+    let review = loaded
+        .effective
+        .get("review")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let total = rounds::planned_for(&rounds::read_state(&root).entries, &review);
+    let result = core::check_triage(&root);
+    let closed = if result.errors.is_empty() {
+        rounds::close_round(&root, total, &result.outcome(), chrono::Utc::now())?
+    } else {
+        None
+    };
+    if parsed.flag("json") {
+        ctx.say(serde_json::to_string_pretty(&result).unwrap_or_default());
+    } else {
+        for row in &result.rows {
+            ctx.say(format!(
+                "{} {} {} {}{}",
+                pad(&row.id, 4),
+                pad(&row.severity, 8),
+                pad(row.decision.as_deref().unwrap_or("UNTRIAGED"), 9),
+                row.title,
+                if row.reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(". {}", row.reason)
+                }
+            ));
+        }
+        if let Some(summary) = &result.summary {
+            ctx.say(format!(
+                "{} findings. {} accepted, {} rejected, {} deferred, {} untriaged.",
+                summary.flags,
+                summary.accepted,
+                summary.rejected,
+                summary.deferred,
+                summary.untriaged
+            ));
+        }
+        for warning in &result.warnings {
+            ctx.say(format!("warn  {warning}"));
+        }
+        for error in &result.errors {
+            ctx.say(format!("error {error}"));
+        }
+        if result.errors.is_empty() {
+            ctx.say("triage complete");
+            let entries = rounds::read_state(&root).entries;
+            if let Some(closed) = &closed {
+                ctx.say(format!(
+                    "Round {} of {total} closed, {}. Ready to ship: {}.",
+                    closed
+                        .get("slot")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(0),
+                    rounds::lens_name(
+                        closed
+                            .get("lens")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                    ),
+                    match closed.get("ready") {
+                        None | Some(serde_json::Value::Null) => "the judge did not say".to_owned(),
+                        Some(serde_json::Value::Bool(true)) => "yes".to_owned(),
+                        _ => "no".to_owned(),
+                    }
+                ));
+            }
+            let planned = rounds::planned_for(&entries, &review);
+            let next = rounds::next_slot(&entries, planned);
+            let grind = review.get("grind").and_then(serde_json::Value::as_bool) == Some(true);
+            let verdict = rounds::grind_verdict(&entries);
+            if let Some(next) = next {
+                let rounds_setting = review
+                    .get("rounds")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0);
+                let not_green = grind && rounds::next_slot(&entries, rounds_setting).is_none();
+                ctx.say(format!(
+                    "{}Next, `100x brief` for round {next} of {planned}, {}.",
+                    if not_green { "Not green yet. " } else { "" },
+                    rounds::lens_name(rounds::lens_for(next, planned))
+                ));
+            } else if grind && verdict.state == "green" {
+                ctx.say(format!(
+                    "{} {} rounds held. Fix what is accepted, then `100x finish`.",
+                    rounds::grind_words(&verdict).unwrap_or_default(),
+                    entries.len()
+                ));
+            } else if grind && let Some(words) = rounds::grind_words(&verdict) {
+                ctx.say(format!(
+                    "{words} {} rounds held. Stop here and say what the judges keep saying, then `100x finish`.",
+                    entries.len()
+                ));
+            } else {
+                ctx.say(format!(
+                    "All rounds are done, {} of {planned} held. Fix what is accepted, then `100x finish`.",
+                    entries.len()
+                ));
+            }
+        }
+    }
+    Ok(if result.errors.is_empty() { 0 } else { 1 })
 }
 
 #[cfg(test)]

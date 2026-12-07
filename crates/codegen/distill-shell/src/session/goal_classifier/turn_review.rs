@@ -271,6 +271,12 @@ pub(crate) struct TurnReviewState {
     started_at: Option<std::time::SystemTime>,
     proof_rounds: u32,
     x100_continuations: u32,
+    /// Reviews whose verdict was not `Unavailable`, so a judge really read
+    /// the patch.
+    judged_reviews: u32,
+    /// The models the last review run spawned (session model where an
+    /// override fell open).
+    reviewer_models: Vec<String>,
 }
 
 impl TurnReviewState {
@@ -344,6 +350,19 @@ impl TurnReviewState {
         self.reviews
     }
 
+    /// Reviews that ended with a verdict other than `Unavailable`.
+    pub(crate) fn judged_reviews(&self) -> u32 {
+        self.judged_reviews
+    }
+
+    pub(crate) fn reviewer_models(&self) -> &[String] {
+        &self.reviewer_models
+    }
+
+    pub(crate) fn record_reviewers(&mut self, models: Vec<String>) {
+        self.reviewer_models = models;
+    }
+
     pub(crate) fn rework_rounds(&self) -> u32 {
         self.rework_rounds
     }
@@ -395,6 +414,7 @@ impl TurnReviewState {
         verdict: TurnReviewVerdict,
         check_blocker: Option<String>,
     ) -> NextStep {
+        Self::count_judged(&mut self.judged_reviews, &verdict);
         match verdict {
             TurnReviewVerdict::NotRefuted => self.finish_passed(check_blocker),
             TurnReviewVerdict::Unavailable { reason } => {
@@ -437,6 +457,7 @@ impl TurnReviewState {
         check_blocker: Option<String>,
     ) -> NextStep {
         self.panel_used = true;
+        Self::count_judged(&mut self.judged_reviews, &verdict);
         match verdict {
             TurnReviewVerdict::NotRefuted => self.finish_passed(check_blocker),
             TurnReviewVerdict::Refuted { gaps, .. } | TurnReviewVerdict::Blocked { gaps } => self
@@ -448,6 +469,14 @@ impl TurnReviewState {
                 let gaps = self.last_gaps.clone();
                 self.finish(TurnStatus::Unverified(reason), gaps)
             }
+        }
+    }
+
+    /// Only a verdict that read the patch counts as reviewed; an unavailable
+    /// reviewer leaves the Judge line off.
+    fn count_judged(count: &mut u32, verdict: &TurnReviewVerdict) {
+        if !matches!(verdict, TurnReviewVerdict::Unavailable { .. }) {
+            *count += 1;
         }
     }
 
@@ -477,8 +506,15 @@ pub(crate) fn rework_reminder(round: u32, gaps: &str) -> String {
 
 /// Text appended to the turn's final message; the status line comes first
 /// of the closing lines, then `extra` (100x: the proof and judge lines).
-pub(crate) fn final_text_with(status: &TurnStatus, gaps: Option<&str>, extra: &[String]) -> String {
-    let mut out = final_text(status, gaps);
+/// `suggest_goal` is false in 100x mode, where `/goal` and the turn review
+/// are not the machinery keeping the work going.
+pub(crate) fn final_text_with(
+    status: &TurnStatus,
+    gaps: Option<&str>,
+    extra: &[String],
+    suggest_goal: bool,
+) -> String {
+    let mut out = final_text_mode(status, gaps, suggest_goal);
     for line in extra {
         out.push('\n');
         out.push_str(line);
@@ -488,13 +524,21 @@ pub(crate) fn final_text_with(status: &TurnStatus, gaps: Option<&str>, extra: &[
 
 /// Text appended to the turn's final message; the status is its last line.
 pub(crate) fn final_text(status: &TurnStatus, gaps: Option<&str>) -> String {
+    final_text_mode(status, gaps, true)
+}
+
+fn final_text_mode(status: &TurnStatus, gaps: Option<&str>, suggest_goal: bool) -> String {
     let mut out = String::from("\n\n");
     if let Some(gaps) = gaps.map(str::trim_end).filter(|gaps| !gaps.trim().is_empty()) {
         out.push_str("Open review gaps:\n");
         out.push_str(gaps);
-        out.push_str(
-            "\n\nTo keep working until these gaps are closed, continue this request as a /goal.\n",
-        );
+        if suggest_goal {
+            out.push_str(
+                "\n\nTo keep working until these gaps are closed, continue this request as a /goal.\n",
+            );
+        } else {
+            out.push('\n');
+        }
     }
     out.push_str(&status.line());
     out

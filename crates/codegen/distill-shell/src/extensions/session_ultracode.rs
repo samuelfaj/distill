@@ -101,7 +101,7 @@ pub(crate) async fn handle_with_config(
         }
     };
     // Auto keeps the mode it last picked until its next decision.
-    let mode = choice.fixed().unwrap_or(current);
+    let mode = choice.fixed().unwrap_or_else(|| auto_seed(current));
     // Persist before acknowledging. There is no await between read and commit.
     persist_mode(&handle.info, choice, mode)
         .map_err(|error| acp::Error::internal_error().data(error.to_string()))?;
@@ -139,9 +139,19 @@ pub(crate) fn apply_mode(
     (choice, mode): (ExecutionModeChoice, ExecutionMode),
 ) {
     if choice == ExecutionModeChoice::Auto {
-        target.store_auto(mode);
+        target.store_auto(auto_seed(mode));
     } else {
         target.store(mode);
+    }
+}
+
+/// Auto's seed mode. 100x is a user-only pipeline (`auto_selectable`), so
+/// entering Auto from it starts on UltraCode, which Auto may then move.
+fn auto_seed(mode: ExecutionMode) -> ExecutionMode {
+    if mode.auto_selectable() {
+        mode
+    } else {
+        ExecutionMode::Ultracode
     }
 }
 
@@ -414,5 +424,28 @@ async fn switch_session_model(
                 "pinned mode model not applied; the session keeps its model");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 100x is user-only, so leaving it for Auto must seed a mode Auto may
+    /// pick instead of leaving the pipeline as the effective Auto mode.
+    #[test]
+    fn switching_from_100x_to_auto_seeds_ultracode() {
+        let mode = distill_tool_types::AtomicExecutionMode::new(ExecutionMode::X100);
+        apply_mode(&mode, (ExecutionModeChoice::Auto, mode.load()));
+        assert!(mode.is_auto());
+        assert_eq!(mode.choice(), ExecutionModeChoice::Auto);
+        assert_eq!(mode.load(), ExecutionMode::Ultracode);
+    }
+
+    #[test]
+    fn auto_keeps_another_mode_as_its_seed() {
+        let mode = distill_tool_types::AtomicExecutionMode::new(ExecutionMode::Normal);
+        apply_mode(&mode, (ExecutionModeChoice::Auto, mode.load()));
+        assert_eq!(mode.load(), ExecutionMode::Normal);
     }
 }

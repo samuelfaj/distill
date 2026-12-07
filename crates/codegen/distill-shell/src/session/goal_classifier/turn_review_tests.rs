@@ -192,6 +192,26 @@ fn an_unavailable_review_is_unverified() {
         step,
         finish(TurnStatus::Unverified("the review could not run: sampler_error".into()), None)
     );
+    assert_eq!(s.judged_reviews(), 0, "an unavailable reviewer judged nothing");
+}
+
+/// Only a verdict that read the patch makes the turn "reviewed".
+#[test]
+fn a_judge_counts_only_when_its_verdict_is_not_unavailable() {
+    let mut s = state();
+    s.before_review();
+    s.after_review(
+        TurnReviewVerdict::Unavailable {
+            reason: "no subagent coordinator to run the review".into(),
+        },
+        None,
+    );
+    assert_eq!(s.judged_reviews(), 0);
+
+    let mut s = state();
+    s.before_review();
+    s.after_review(TurnReviewVerdict::NotRefuted, None);
+    assert_eq!(s.judged_reviews(), 1);
 }
 
 /// Fresh gaps each round get at most two rework rounds, then the turn ends
@@ -367,6 +387,7 @@ fn turn_patch() -> TurnPatch {
             changed_files: vec!["src/a.rs".into()],
         },
         may_include_earlier: false,
+        toplevel: std::path::PathBuf::from("/repo"),
     }
 }
 
@@ -503,6 +524,21 @@ fn extra_lines_follow_the_status_line() {
         &TurnStatus::Reviewed,
         None,
         &["Proof: 1 rule holds (1 exhaustive).".to_owned()],
+        true,
     );
     assert!(text.ends_with("Verification: REVIEWED\nProof: 1 rule holds (1 exhaustive)."));
+}
+
+/// 100x keeps the work going with its run driver, not `/goal`, so proof gaps
+/// there must not point at `/goal`.
+#[test]
+fn proof_gaps_in_100x_do_not_suggest_a_goal() {
+    let text = final_text_with(
+        &TurnStatus::Unverified("the proof ledger does not cover the changed code".into()),
+        Some("- src/a.rs has no rule"),
+        &["Proof: no rule covers src/a.rs.".to_owned()],
+        false,
+    );
+    assert!(text.contains("Open review gaps:"));
+    assert!(!text.contains("/goal"), "{text}");
 }

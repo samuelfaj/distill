@@ -3047,6 +3047,7 @@ dependencies = [
  "distill-tool-types",
  "distill-tools",
  "distill-tty-utils",
+ "distill-x100",
  "dunce",
  "fs2",
  "git2",

@@ -192,13 +192,14 @@ pub(crate) fn user_agent_dirs(
     }
     if let Some(g) = distill_home {
         dirs.push((g.join("bundled").join("agents"), AgentScope::Bundled));
-        // The 100x agents (x100-judge), extracted from the binary at start-up
-        // into the 100x folder (`$X100_HOME`, else `<distill home>/x100`).
-        let x100 = std::env::var_os("X100_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map_or_else(|| g.join("x100"), std::path::PathBuf::from);
-        dirs.push((x100.join("agents"), AgentScope::Bundled));
     }
+    // The 100x agents (x100-judge), extracted from the binary at start-up
+    // into the 100x folder. `global_dir` reads `$X100_HOME` and does not
+    // need a distill home, so a session without one still finds them.
+    dirs.push((
+        distill_x100::paths::global_dir().join("agents"),
+        AgentScope::Bundled,
+    ));
     if let Some(l) = &legacy_grok {
         dirs.push((l.join("bundled").join("agents"), AgentScope::Bundled));
     }
@@ -739,6 +740,21 @@ mod tests {
             conflict: None,
         };
         PluginRegistry::from_discovered(vec![discovered], &[], &[plugin_name.to_string()])
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_100x_agents_are_found_without_a_distill_home() {
+        unsafe { std::env::set_var("X100_HOME", "/tmp/100x-discovery-test") };
+        let paths: Vec<_> = user_agent_dirs(None, None)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        unsafe { std::env::remove_var("X100_HOME") };
+        assert!(
+            paths.contains(&Path::new("/tmp/100x-discovery-test").join("agents")),
+            "{paths:?}"
+        );
     }
 
     #[test]

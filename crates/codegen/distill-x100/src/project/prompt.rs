@@ -833,7 +833,7 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     for note in &rendered.notes {
         ctx.warn(format!("note. {note}"));
     }
-    let Some(out) = parsed.value("out") else {
+    let Some(out) = parsed.value("out").filter(|out| !out.is_empty()) else {
         ctx.print(&rendered.text);
         return Ok(0);
     };
@@ -1482,6 +1482,17 @@ The first tap lights the whole screen.
             std::fs::read_to_string(&file).expect("file"),
             boxed.run(&["prompt"]).1
         );
+    }
+
+    #[test]
+    fn an_empty_out_prints() {
+        let boxed = Box::new();
+        boxed.set_project(PROMPT_MD);
+        let plain = boxed.run(&["prompt", "show"]);
+        assert_eq!(plain.0, 0, "{}", plain.2);
+        let (code, out, err) = boxed.run(&["prompt", "show", "--out", ""]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out, plain.1);
     }
 
     #[test]

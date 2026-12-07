@@ -1,0 +1,1045 @@
+// Modified for Distill by Samuel Fajreldines, 2026.
+//! A small headless Chrome driver over the DevTools protocol.
+//!
+//! The browser is found by [`crate::shots::browser::find_browser`], launched
+//! with a fresh profile, and spoken to over the WebSocket the browser opens.
+//! One [`Page`] is one tab.
+
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+use tungstenite::Message;
+
+use crate::Fail;
+
+const ACTION_TIMEOUT_MS: u64 = 10_000;
+const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const READ_TIMEOUT: Duration = Duration::from_millis(200);
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
+const STOPPED_ANSWERING: &str = "the browser stopped answering";
+
+/// How a launched browser should treat sound.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LaunchOptions {
+    pub sound: bool,
+}
+
+/// One browser process and its DevTools connection.
+pub struct Browser {
+    child: Child,
+    profile: PathBuf,
+    socket: tungstenite::WebSocket<TcpStream>,
+    next_id: u64,
+    events: Vec<Event>,
+    requests: HashMap<String, String>,
+}
+
+/// A protocol event kept for the caller, with the session it belongs to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub method: String,
+    pub params: Value,
+    pub session_id: Option<String>,
+}
+
+enum Frame {
+    Response {
+        id: u64,
+        result: Result<Value, Fail>,
+    },
+    Event(Event),
+    Ignored,
+}
+
+enum Incoming {
+    Response {
+        id: u64,
+        result: Result<Value, Fail>,
+    },
+    Event,
+    Ignored,
+}
+
+impl Browser {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the browser is killed and waited on when Browser drops"
+    )]
+    pub fn launch(path: &Path, options: &LaunchOptions) -> Result<Self, Fail> {
+        let profile = fresh_profile()?;
+        let mut command = Command::new(path);
+        command.args([
+            "--headless=new",
+            "--remote-debugging-port=0",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--hide-scrollbars",
+            "--ignore-gpu-blocklist",
+            "--enable-unsafe-swiftshader",
+            "--use-angle=swiftshader",
+            "--autoplay-policy=user-gesture-required",
+        ]);
+        command.arg(format!("--user-data-dir={}", profile.display()));
+        if !options.sound {
+            command.arg("--mute-audio");
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&profile);
+                return Err(Fail::new(format!(
+                    "could not start {}: {error}",
+                    path.display()
+                )));
+            }
+        };
+        match connect(&mut child, &profile) {
+            Ok(socket) => Ok(Self {
+                child,
+                profile,
+                socket,
+                next_id: 1,
+                events: Vec::new(),
+                requests: HashMap::new(),
+            }),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_dir_all(&profile);
+                Err(error)
+            }
+        }
+    }
+
+    /// Sends one command and returns its result, keeping other frames as events.
+    pub fn call(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+    ) -> Result<Value, Fail> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(id, method, &params, session_id)?;
+        self.await_response(id, CALL_TIMEOUT)
+    }
+
+    /// Waits for one event and removes it from the queue.
+    pub fn wait_event(
+        &mut self,
+        method: &str,
+        session_id: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Value, Fail> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(index) = self.events.iter().position(|event| {
+                event.method == method && event.session_id.as_deref() == session_id
+            }) {
+                return Ok(self.events.remove(index).params);
+            }
+            self.read_incoming(deadline)?;
+        }
+    }
+
+    /// Removes the queued events of one session.
+    pub fn take_events(&mut self, session_id: Option<&str>) -> Vec<Event> {
+        let mut taken = Vec::new();
+        let mut kept = Vec::new();
+        for event in self.events.drain(..) {
+            if event.session_id.as_deref() == session_id {
+                taken.push(event);
+            } else {
+                kept.push(event);
+            }
+        }
+        self.events = kept;
+        taken
+    }
+
+    /// Opens a tab and enables the page, runtime and network domains.
+    pub fn new_page(&mut self) -> Result<Page<'_>, Fail> {
+        let target = self.call("Target.createTarget", json!({"url": "about:blank"}), None)?;
+        let target_id = target
+            .get("targetId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Fail::new("the browser did not create a tab"))?;
+        let attached = self.call(
+            "Target.attachToTarget",
+            json!({"targetId": target_id, "flatten": true}),
+            None,
+        )?;
+        let session_id = attached
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Fail::new("the browser did not attach to the tab"))?
+            .to_owned();
+        self.call("Page.enable", Value::Null, Some(&session_id))?;
+        self.call("Runtime.enable", Value::Null, Some(&session_id))?;
+        self.call("Network.enable", Value::Null, Some(&session_id))?;
+        self.call(
+            "Page.setLifecycleEventsEnabled",
+            json!({"enabled": true}),
+            Some(&session_id),
+        )?;
+        Ok(Page {
+            browser: self,
+            session_id,
+            dpr: 1.0,
+            mobile: false,
+            touch: false,
+        })
+    }
+
+    fn send(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: &Value,
+        session_id: Option<&str>,
+    ) -> Result<(), Fail> {
+        let mut message = serde_json::Map::new();
+        message.insert("id".to_owned(), Value::from(id));
+        message.insert("method".to_owned(), Value::from(method));
+        if !params.is_null() {
+            message.insert("params".to_owned(), params.clone());
+        }
+        if let Some(session) = session_id {
+            message.insert("sessionId".to_owned(), Value::from(session));
+        }
+        let text = Value::Object(message).to_string();
+        self.socket
+            .send(Message::text(text))
+            .map_err(|error| Fail::new(error.to_string()))
+    }
+
+    fn await_response(&mut self, id: u64, timeout: Duration) -> Result<Value, Fail> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Incoming::Response {
+                id: response_id,
+                result,
+            } = self.read_incoming(deadline)?
+                && response_id == id
+            {
+                return result;
+            }
+        }
+    }
+
+    fn read_incoming(&mut self, deadline: Instant) -> Result<Incoming, Fail> {
+        loop {
+            if Instant::now() >= deadline {
+                return Err(Fail::new(STOPPED_ANSWERING));
+            }
+            match self.socket.read() {
+                Ok(Message::Text(text)) => {
+                    let value: Value = serde_json::from_str(text.as_str())
+                        .map_err(|error| Fail::new(format!("bad frame: {error}")))?;
+                    return Ok(match classify_frame(value, &mut self.requests) {
+                        Frame::Event(event) => {
+                            let dialog = event.method == "Page.javascriptDialogOpening";
+                            let session = event.session_id.clone();
+                            self.events.push(event);
+                            if dialog {
+                                let _ = self.handle_dialog(session.as_deref());
+                            }
+                            Incoming::Event
+                        }
+                        Frame::Response { id, result } => Incoming::Response { id, result },
+                        Frame::Ignored => Incoming::Ignored,
+                    });
+                }
+                Ok(Message::Close(_)) => {
+                    return Err(Fail::new("the browser closed the connection"));
+                }
+                Ok(
+                    Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_),
+                ) => {}
+                Err(tungstenite::Error::Io(error))
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(error) => return Err(Fail::new(error.to_string())),
+            }
+        }
+    }
+
+    fn handle_dialog(&mut self, session_id: Option<&str>) -> Result<(), Fail> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(
+            id,
+            "Page.handleJavaScriptDialog",
+            &json!({"accept": false}),
+            session_id,
+        )
+    }
+
+    fn discard_events(&mut self, method: &str, session_id: Option<&str>) {
+        self.events
+            .retain(|event| !(event.method == method && event.session_id.as_deref() == session_id));
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let _ = self.socket.close(None);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+fn classify_frame(value: Value, requests: &mut HashMap<String, String>) -> Frame {
+    if let Some(id) = value.get("id").and_then(Value::as_u64) {
+        if let Some(error) = value.get("error") {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("protocol error");
+            return Frame::Response {
+                id,
+                result: Err(Fail::new(message)),
+            };
+        }
+        let result = value.get("result").cloned().unwrap_or(Value::Null);
+        return Frame::Response {
+            id,
+            result: Ok(result),
+        };
+    }
+    let Some(method) = value
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return Frame::Ignored;
+    };
+    let params = value.get("params").cloned().unwrap_or(Value::Null);
+    let session_id = value
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if method == "Network.requestWillBeSent"
+        && let (Some(request_id), Some(url)) = (
+            params.get("requestId").and_then(Value::as_str),
+            params.pointer("/request/url").and_then(Value::as_str),
+        )
+    {
+        requests.insert(request_id.to_owned(), url.to_owned());
+    }
+    Frame::Event(Event {
+        method,
+        params,
+        session_id,
+    })
+}
+
+fn parse_active_port(text: &str) -> Option<(u16, String)> {
+    let mut lines = text.lines();
+    let port: u16 = lines.next()?.trim().parse().ok()?;
+    let path = lines.next()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    Some((port, path.to_owned()))
+}
+
+fn fresh_profile() -> Result<PathBuf, Fail> {
+    let base = std::env::temp_dir();
+    for _ in 0..100 {
+        let path = base.join(format!(
+            "distill-x100-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(Fail::new("could not make a temporary browser profile"))
+}
+
+fn connect(child: &mut Child, profile: &Path) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
+    let active = profile.join("DevToolsActivePort");
+    let deadline = Instant::now() + LAUNCH_TIMEOUT;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&active)
+            && let Some((port, path)) = parse_active_port(&text)
+        {
+            return connect_websocket(port, &path);
+        }
+        if let Some(status) = child.try_wait()? {
+            return Err(Fail::new(format!(
+                "the browser exited before it was ready ({status})"
+            )));
+        }
+        if Instant::now() >= deadline {
+            return Err(Fail::new(
+                "the browser did not open a DevTools port in 20 s",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn connect_websocket(port: u16, path: &str) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
+    let stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_nodelay(true)?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let url = format!("ws://127.0.0.1:{port}{path}");
+    let (socket, _) = tungstenite::client::client(url.as_str(), stream)
+        .map_err(|error| Fail::new(format!("could not connect to the browser: {error}")))?;
+    socket.get_ref().set_read_timeout(Some(READ_TIMEOUT))?;
+    Ok(socket)
+}
+
+/// One tab, with the page, runtime and network domains enabled.
+pub struct Page<'a> {
+    browser: &'a mut Browser,
+    session_id: String,
+    dpr: f64,
+    mobile: bool,
+    touch: bool,
+}
+
+impl Page<'_> {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, Fail> {
+        self.browser.call(method, params, Some(&self.session_id))
+    }
+
+    /// Emulates one screen size, its pixel density and touch support.
+    pub fn set_viewport(
+        &mut self,
+        width: u32,
+        height: u32,
+        dpr: f64,
+        mobile: bool,
+        touch: bool,
+    ) -> Result<(), Fail> {
+        self.dpr = dpr;
+        self.mobile = mobile;
+        self.touch = touch;
+        self.apply_metrics(width, height)?;
+        self.call(
+            "Emulation.setTouchEmulationEnabled",
+            json!({"enabled": touch, "maxTouchPoints": if touch { 1 } else { 0 }}),
+        )?;
+        if touch {
+            self.call(
+                "Emulation.setEmitTouchEventsForMouse",
+                json!({"enabled": true, "configuration": "mobile"}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Changes the size and keeps the pixel density, without reloading.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), Fail> {
+        self.apply_metrics(width, height)
+    }
+
+    fn apply_metrics(&mut self, width: u32, height: u32) -> Result<(), Fail> {
+        self.call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": self.dpr,
+                "mobile": self.mobile,
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Runs `source` before every document in this tab loads.
+    pub fn add_init_script(&mut self, source: &str) -> Result<(), Fail> {
+        self.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": source}),
+        )?;
+        Ok(())
+    }
+
+    /// Navigates and waits for the load event.
+    pub fn goto(&mut self, url: &str, timeout_ms: u64) -> Result<(), Fail> {
+        let session = self.session_id.clone();
+        self.browser
+            .discard_events("Page.loadEventFired", Some(&session));
+        let response = self.call("Page.navigate", json!({"url": url}))?;
+        if let Some(error) = response.get("errorText").and_then(Value::as_str) {
+            return Err(Fail::new(error.to_owned()));
+        }
+        self.browser
+            .wait_event(
+                "Page.loadEventFired",
+                Some(&session),
+                Duration::from_millis(timeout_ms),
+            )
+            .map(|_| ())
+            .map_err(|error| Fail::new(format!("could not open {url}: {}", error.message)))
+    }
+
+    /// Runs an expression and returns its value; a thrown exception is a failure.
+    pub fn evaluate(&mut self, expression: &str) -> Result<Value, Fail> {
+        let response = self.call(
+            "Runtime.evaluate",
+            json!({
+                "expression": expression,
+                "awaitPromise": true,
+                "returnByValue": true,
+            }),
+        )?;
+        if let Some(details) = response.get("exceptionDetails") {
+            let description = details
+                .pointer("/exception/description")
+                .and_then(Value::as_str)
+                .or_else(|| details.get("text").and_then(Value::as_str))
+                .unwrap_or("the page threw an exception");
+            return Err(Fail::new(description.to_owned()));
+        }
+        Ok(response
+            .get("result")
+            .and_then(|result| result.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    /// Calls a JavaScript function with spread arguments.
+    pub fn call_function(&mut self, source: &str, args: &Value) -> Result<Value, Fail> {
+        let args = match args {
+            Value::Array(values) => values
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        self.evaluate(&format!("({source})({args})"))
+    }
+
+    /// Captures a PNG of the viewport or the whole document.
+    pub fn screenshot(&mut self, full_page: bool) -> Result<Vec<u8>, Fail> {
+        let mut params = json!({"format": "png"});
+        if full_page {
+            let metrics = self.call("Page.getLayoutMetrics", Value::Null)?;
+            let size = metrics
+                .get("cssContentSize")
+                .or_else(|| metrics.get("contentSize"));
+            let width = size
+                .and_then(|size| size.get("width"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let height = size
+                .and_then(|size| size.get("height"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            if let Some(object) = params.as_object_mut() {
+                object.insert("captureBeyondViewport".to_owned(), Value::Bool(true));
+                object.insert(
+                    "clip".to_owned(),
+                    json!({
+                        "x": 0.0,
+                        "y": 0.0,
+                        "width": width,
+                        "height": height,
+                        "scale": 1.0,
+                    }),
+                );
+            }
+        }
+        let response = self.call("Page.captureScreenshot", params)?;
+        let data = response
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Fail::new("the browser did not return a screenshot"))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|error| Fail::new(format!("could not read the screenshot: {error}")))
+    }
+
+    pub fn click(&mut self, selector: &str) -> Result<(), Fail> {
+        let (x, y) = self.element_center(selector)?;
+        self.mouse("mouseMoved", x, y, None)?;
+        self.mouse("mousePressed", x, y, Some(1))?;
+        self.mouse("mouseReleased", x, y, Some(1))?;
+        Ok(())
+    }
+
+    pub fn dblclick(&mut self, selector: &str) -> Result<(), Fail> {
+        let (x, y) = self.element_center(selector)?;
+        self.mouse("mouseMoved", x, y, None)?;
+        self.mouse("mousePressed", x, y, Some(1))?;
+        self.mouse("mouseReleased", x, y, Some(1))?;
+        self.mouse("mousePressed", x, y, Some(2))?;
+        self.mouse("mouseReleased", x, y, Some(2))?;
+        Ok(())
+    }
+
+    pub fn hover(&mut self, selector: &str) -> Result<(), Fail> {
+        let (x, y) = self.element_center(selector)?;
+        self.mouse("mouseMoved", x, y, None)
+    }
+
+    /// Taps the centre of an element with a touch event.
+    pub fn tap(&mut self, selector: &str) -> Result<(), Fail> {
+        let (x, y) = self.element_center(selector)?;
+        if !self.touch {
+            self.call(
+                "Emulation.setTouchEmulationEnabled",
+                json!({"enabled": true, "maxTouchPoints": 1}),
+            )?;
+            self.touch = true;
+        }
+        let point = json!([{"x": x, "y": y, "radiusX": 1, "radiusY": 1, "force": 1}]);
+        self.call(
+            "Input.dispatchTouchEvent",
+            json!({"type": "touchStart", "touchPoints": point}),
+        )?;
+        self.call(
+            "Input.dispatchTouchEvent",
+            json!({"type": "touchEnd", "touchPoints": []}),
+        )?;
+        Ok(())
+    }
+
+    /// Focuses the field, clears it, inserts the text and fires input and change.
+    pub fn fill(&mut self, selector: &str, value: &str) -> Result<(), Fail> {
+        if !self.wait_for_selector(selector, ACTION_TIMEOUT_MS) {
+            return Err(Fail::new(format!("no element matches {selector}")));
+        }
+        let quoted = self.selector_json(selector)?;
+        let focus = format!(
+            "(() => {{ const el = document.querySelector({quoted}); if (!el) return false; el.focus(); if ('value' in el) el.value = ''; else el.textContent = ''; return true; }})()"
+        );
+        if self.evaluate(&focus)? != Value::Bool(true) {
+            return Err(Fail::new(format!("no element matches {selector}")));
+        }
+        self.call("Input.insertText", json!({"text": value}))?;
+        let events = format!(
+            "(() => {{ const el = document.querySelector({quoted}); if (!el) return false; el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return true; }})()"
+        );
+        self.evaluate(&events)?;
+        Ok(())
+    }
+
+    /// Sends one key down and up.
+    pub fn press(&mut self, key: &str) -> Result<(), Fail> {
+        let spec = key_spec(key).ok_or_else(|| Fail::new(format!("unknown key {key}")))?;
+        self.dispatch_key("keyDown", &spec)?;
+        self.dispatch_key("keyUp", &spec)?;
+        Ok(())
+    }
+
+    /// Types text one character at a time.
+    pub fn type_text(&mut self, text: &str, delay_ms: u64) -> Result<(), Fail> {
+        for character in text.chars() {
+            self.press(&character.to_string())?;
+            if delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+        }
+        Ok(())
+    }
+
+    /// Polls for a selector until the timeout ends.
+    pub fn wait_for_selector(&mut self, selector: &str, timeout_ms: u64) -> bool {
+        let Ok(quoted) = serde_json::to_string(selector) else {
+            return false;
+        };
+        let expression = format!("document.querySelector({quoted}) !== null");
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            if matches!(self.evaluate(&expression), Ok(Value::Bool(true))) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Scrolls to the top, the bottom or a pixel offset.
+    pub fn scroll(&mut self, to: &str) -> Result<(), Fail> {
+        let expression = match to {
+            "top" => "window.scrollTo(0, 0); true".to_owned(),
+            "bottom" => {
+                "window.scrollTo(0, document.documentElement.scrollHeight); true".to_owned()
+            }
+            other => {
+                let value: f64 = other.parse().map_err(|_| {
+                    Fail::new(format!("scroll takes top, bottom or a number, not {other}"))
+                })?;
+                format!("window.scrollTo(0, {value}); true")
+            }
+        };
+        self.evaluate(&expression)?;
+        Ok(())
+    }
+
+    /// Drains the events of this tab and turns the ones that matter into problems.
+    pub fn take_problems(&mut self) -> Vec<PageProblem> {
+        let session = self.session_id.clone();
+        let events = self.browser.take_events(Some(&session));
+        let mut problems = Vec::new();
+        for event in events {
+            match event.method.as_str() {
+                "Runtime.consoleAPICalled" => {
+                    if event.params.get("type").and_then(Value::as_str) == Some("error") {
+                        let text = console_text(&event.params);
+                        if !text.contains("Failed to load resource") {
+                            problems.push(PageProblem {
+                                kind: "console",
+                                text,
+                            });
+                        }
+                    }
+                }
+                "Runtime.exceptionThrown" => {
+                    problems.push(PageProblem {
+                        kind: "pageerror",
+                        text: exception_text(&event.params),
+                    });
+                }
+                "Network.loadingFailed" => {
+                    let error = event
+                        .params
+                        .get("errorText")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !error.contains("ERR_ABORTED") {
+                        let url = event
+                            .params
+                            .get("requestId")
+                            .and_then(Value::as_str)
+                            .and_then(|id| self.browser.requests.get(id))
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        problems.push(PageProblem {
+                            kind: "requestfailed",
+                            text: format!("{url} {error}").trim().to_owned(),
+                        });
+                    }
+                }
+                "Network.responseReceived" => {
+                    let response = event.params.get("response");
+                    let status = response
+                        .and_then(|response| response.get("status"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let url = response
+                        .and_then(|response| response.get("url"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if status >= 400 && !url.ends_with("favicon.ico") {
+                        problems.push(PageProblem {
+                            kind: "http",
+                            text: format!("{status} {url}"),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        problems
+    }
+
+    fn selector_json(&mut self, selector: &str) -> Result<String, Fail> {
+        serde_json::to_string(selector).map_err(|error| Fail::new(error.to_string()))
+    }
+
+    fn element_center(&mut self, selector: &str) -> Result<(f64, f64), Fail> {
+        if !self.wait_for_selector(selector, ACTION_TIMEOUT_MS) {
+            return Err(Fail::new(format!("no element matches {selector}")));
+        }
+        let quoted = self.selector_json(selector)?;
+        let expression = format!(
+            "(() => {{ const el = document.querySelector({quoted}); if (!el) return null; el.scrollIntoView({{block: 'center', inline: 'center'}}); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()"
+        );
+        let value = self.evaluate(&expression)?;
+        let x = value
+            .as_array()
+            .and_then(|point| point.first())
+            .and_then(Value::as_f64);
+        let y = value
+            .as_array()
+            .and_then(|point| point.get(1))
+            .and_then(Value::as_f64);
+        match (x, y) {
+            (Some(x), Some(y)) => Ok((x, y)),
+            _ => Err(Fail::new(format!("no element matches {selector}"))),
+        }
+    }
+
+    fn mouse(&mut self, kind: &str, x: f64, y: f64, clicks: Option<u32>) -> Result<(), Fail> {
+        let moving = kind == "mouseMoved";
+        let mut params = json!({
+            "type": kind,
+            "x": x,
+            "y": y,
+            "button": if moving { "none" } else { "left" },
+            "buttons": if moving { 0 } else { 1 },
+        });
+        if let Some(clicks) = clicks
+            && let Some(object) = params.as_object_mut()
+        {
+            object.insert("clickCount".to_owned(), Value::from(clicks));
+        }
+        self.call("Input.dispatchMouseEvent", params)?;
+        Ok(())
+    }
+
+    fn dispatch_key(&mut self, kind: &str, spec: &KeySpec) -> Result<(), Fail> {
+        let mut params = json!({
+            "type": kind,
+            "key": spec.key,
+            "code": spec.code,
+            "windowsVirtualKeyCode": spec.key_code,
+            "nativeVirtualKeyCode": spec.key_code,
+        });
+        if kind == "keyDown"
+            && let Some(text) = &spec.text
+            && let Some(object) = params.as_object_mut()
+        {
+            object.insert("text".to_owned(), Value::from(text.clone()));
+        }
+        self.call("Input.dispatchKeyEvent", params)?;
+        Ok(())
+    }
+}
+
+struct KeySpec {
+    key: String,
+    code: String,
+    key_code: u32,
+    text: Option<String>,
+}
+
+fn key_spec(key: &str) -> Option<KeySpec> {
+    let (key, code, key_code, text) = match key {
+        "Enter" => ("Enter", "Enter", 13, Some("\r")),
+        "Tab" => ("Tab", "Tab", 9, None),
+        "Escape" => ("Escape", "Escape", 27, None),
+        "ArrowUp" => ("ArrowUp", "ArrowUp", 38, None),
+        "ArrowDown" => ("ArrowDown", "ArrowDown", 40, None),
+        "ArrowLeft" => ("ArrowLeft", "ArrowLeft", 37, None),
+        "ArrowRight" => ("ArrowRight", "ArrowRight", 39, None),
+        "Backspace" => ("Backspace", "Backspace", 8, None),
+        "Delete" => ("Delete", "Delete", 46, None),
+        "Home" => ("Home", "Home", 36, None),
+        "End" => ("End", "End", 35, None),
+        "PageUp" => ("PageUp", "PageUp", 33, None),
+        "PageDown" => ("PageDown", "PageDown", 34, None),
+        "Space" => (" ", "Space", 32, Some(" ")),
+        other => {
+            let mut characters = other.chars();
+            let character = characters.next()?;
+            if characters.next().is_some() {
+                return None;
+            }
+            let text = character.to_string();
+            let upper = character.to_ascii_uppercase();
+            let code = if character.is_ascii_alphabetic() {
+                format!("Key{upper}")
+            } else if character.is_ascii_digit() {
+                format!("Digit{character}")
+            } else {
+                String::new()
+            };
+            return Some(KeySpec {
+                key: text.clone(),
+                code,
+                key_code: upper as u32,
+                text: Some(text),
+            });
+        }
+    };
+    Some(KeySpec {
+        key: key.to_owned(),
+        code: code.to_owned(),
+        key_code,
+        text: text.map(str::to_owned),
+    })
+}
+
+/// One problem the page showed while it was being driven.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageProblem {
+    pub kind: &'static str,
+    pub text: String,
+}
+
+fn console_text(params: &Value) -> String {
+    params
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|args| {
+            args.iter()
+                .filter_map(remote_text)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+}
+
+fn remote_text(value: &Value) -> Option<String> {
+    if let Some(text) = value.get("value").and_then(Value::as_str) {
+        return Some(text.to_owned());
+    }
+    if let Some(description) = value.get("description").and_then(Value::as_str) {
+        return Some(description.to_owned());
+    }
+    value.get("value").map(Value::to_string)
+}
+
+fn exception_text(params: &Value) -> String {
+    let details = params.get("exceptionDetails");
+    details
+        .and_then(|details| details.pointer("/exception/description"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            details
+                .and_then(|details| details.get("text"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("the page threw an error")
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn active_port_needs_a_port_then_a_path() {
+        assert_eq!(
+            parse_active_port("9222\n/devtools/browser/abc\n"),
+            Some((9222, "/devtools/browser/abc".to_owned()))
+        );
+        assert_eq!(
+            parse_active_port("  0\n/devtools/browser/abc"),
+            Some((0, "/devtools/browser/abc".to_owned()))
+        );
+        assert_eq!(parse_active_port("9222\n"), None);
+        assert_eq!(parse_active_port("nope\n/devtools/browser/abc"), None);
+        assert_eq!(parse_active_port("9222\n   \n"), None);
+    }
+
+    #[test]
+    fn frames_route_by_id_and_events_keep_their_session() {
+        let mut requests = HashMap::new();
+        match classify_frame(json!({"id": 7, "result": {"ok": true}}), &mut requests) {
+            Frame::Response {
+                id,
+                result: Ok(value),
+            } => {
+                assert_eq!(id, 7);
+                assert_eq!(value, json!({"ok": true}));
+            }
+            _ => panic!("a result frame is a response"),
+        }
+        match classify_frame(
+            json!({"id": 8, "error": {"code": -1, "message": "boom"}}),
+            &mut requests,
+        ) {
+            Frame::Response {
+                id,
+                result: Err(failure),
+            } => {
+                assert_eq!(id, 8);
+                assert_eq!(failure.message, "boom");
+            }
+            _ => panic!("an error frame is a failed response"),
+        }
+        match classify_frame(
+            json!({"method": "Page.loadEventFired", "sessionId": "s1", "params": {"timestamp": 1}}),
+            &mut requests,
+        ) {
+            Frame::Event(event) => {
+                assert_eq!(event.method, "Page.loadEventFired");
+                assert_eq!(event.session_id.as_deref(), Some("s1"));
+            }
+            _ => panic!("a method frame is an event"),
+        }
+        classify_frame(
+            json!({"method": "Network.requestWillBeSent", "sessionId": "s1", "params": {"requestId": "r1", "request": {"url": "https://example.test/a"}}}),
+            &mut requests,
+        );
+        assert_eq!(
+            requests.get("r1").map(String::as_str),
+            Some("https://example.test/a")
+        );
+        assert!(matches!(
+            classify_frame(
+                json!({"method": "Network.loadingFailed", "sessionId": "s1", "params": {"requestId": "r1", "errorText": "net::ERR_FAILED"}}),
+                &mut requests
+            ),
+            Frame::Event(event) if event.method == "Network.loadingFailed"
+        ));
+        assert!(matches!(
+            classify_frame(json!({"id": 1}), &mut requests),
+            Frame::Response {
+                id: 1,
+                result: Ok(Value::Null)
+            }
+        ));
+    }
+
+    #[test]
+    fn headless_chrome_takes_a_phone_screenshot_and_reports_console_errors() {
+        let Some(path) = crate::shots::browser::find_browser() else {
+            println!("no Chrome-family browser found; the browser test did not run");
+            return;
+        };
+        let started = Instant::now();
+        let mut browser =
+            Browser::launch(&path, &LaunchOptions { sound: true }).expect("launch the browser");
+        let mut page = browser.new_page().expect("open a tab");
+        page.set_viewport(390, 844, 3.0, true, true)
+            .expect("set the phone viewport");
+        page.goto(
+            "data:text/html,<h1 style=\"color:red\">hi</h1><script>console.error(\"boom\")</script>",
+            20_000,
+        )
+        .expect("open the page");
+        let shot = page.screenshot(false).expect("take a screenshot");
+        assert_eq!(&shot[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        let width = u32::from_be_bytes([shot[16], shot[17], shot[18], shot[19]]);
+        let height = u32::from_be_bytes([shot[20], shot[21], shot[22], shot[23]]);
+        assert_eq!((width, height), (1170, 2532));
+        assert_eq!(
+            page.evaluate("document.querySelector('h1').textContent")
+                .expect("read the heading"),
+            Value::from("hi")
+        );
+        let problems = page.take_problems();
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.kind == "console" && problem.text.contains("boom")),
+            "{problems:?}"
+        );
+        println!(
+            "browser integration test took {} ms",
+            started.elapsed().as_millis()
+        );
+    }
+}

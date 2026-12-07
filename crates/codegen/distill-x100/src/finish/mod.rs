@@ -68,6 +68,14 @@ fn hero_rel(run: &Value) -> String {
     format!(".100x/hero.{extension}")
 }
 
+fn remove_finished_marker(marker: &Path) -> Result<(), Fail> {
+    match fs::remove_file(marker) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Closes the run: copies the hero, writes both reports, registers it, and writes the marker last.
 pub fn finish_run(
     root: &Path,
@@ -90,7 +98,7 @@ pub fn finish_run(
     }
     let run = checked.run.clone().unwrap_or(Value::Null);
     let marker = state_file(root, &["finished.json"]);
-    let _ = fs::remove_file(&marker);
+    remove_finished_marker(&marker)?;
     if run
         .get("review")
         .and_then(|review| review.get("status"))
@@ -505,6 +513,15 @@ mod tests {
         let report = report::build_report(temp.path(), &temp.path().join("global"), &run);
         assert!(report.contains("Work: 2.3 h"), "{report}");
     }
+    #[test]
+    fn an_unremovable_finished_marker_stops_the_finish() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let marker = temp.path().join("finished.json");
+        remove_finished_marker(&marker).expect("a missing marker is fine");
+        fs::create_dir(&marker).expect("marker folder");
+        assert!(remove_finished_marker(&marker).is_err());
+    }
+
     #[test]
     fn an_existing_script_file_returns_before_the_package_json_check() {
         let temp = project(r#"{"title":"Glow"}"#);

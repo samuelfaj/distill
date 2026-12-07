@@ -169,7 +169,6 @@ fn rounds_done(review: &Value) -> String {
     let usual = rounds
         .get("usual")
         .and_then(Value::as_i64)
-        .filter(|usual| *usual > planned)
         .map(|usual| format!(" (this project's setting is lower than the usual {usual})"))
         .unwrap_or_default();
     format!("{held} of {planned} done, on {}{usual}", listed(&lenses))
@@ -219,7 +218,6 @@ fn rounds_chat(review: &Value) -> Vec<String> {
     let usual = rounds
         .get("usual")
         .and_then(Value::as_i64)
-        .filter(|usual| *usual > planned)
         .map(|usual| format!(" (this project's setting is lower than the usual {usual})"))
         .unwrap_or_default();
     let mut lenses: Vec<String> = Vec::new();
@@ -1112,6 +1110,23 @@ mod tests {
         assert_eq!(work_text(&work(117)), "1.9 h of 0 min asked for, 1 round");
         assert_eq!(work_text(&work(123)), "2 h of 0 min asked for, 1 round");
         assert_eq!(work_text(&work(129)), "2.1 h of 0 min asked for, 1 round");
+    }
+
+    #[test]
+    fn a_usual_round_count_is_said_even_when_grind_planned_as_many() {
+        let review = json!({
+            "rounds": {"held": 5, "planned": 5, "usual": 5, "lenses": ["code", "ship"]}
+        });
+        assert!(
+            rounds_done(&review).contains("lower than the usual 5"),
+            "{}",
+            rounds_done(&review)
+        );
+        assert!(
+            rounds_chat(&review)[0].contains("lower than the usual 5"),
+            "{:?}",
+            rounds_chat(&review)
+        );
     }
 
     #[test]

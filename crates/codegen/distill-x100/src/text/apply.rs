@@ -117,7 +117,7 @@ fn apply_edits(
             .captures(key)
             .and_then(|caps| caps.get(1))
             .and_then(|digits| digits.as_str().parse::<usize>().ok())
-            .map(|line| line.saturating_sub(1));
+            .and_then(|line| line.checked_sub(1));
         let Some(index) =
             index.filter(|index| *index < lines.len() && !lines[*index].trim().is_empty())
         else {
@@ -355,6 +355,13 @@ mod tests {
             encode_text("Hi", Encoding::Utf16Be),
             vec![0xfe, 0xff, 0, b'H', 0, b'i']
         );
+    }
+
+    #[test]
+    fn line_zero_is_not_the_first_line() {
+        let edits = vec![("line 0".to_owned(), "x".to_owned())];
+        let error = apply_edits("one\ntwo\n", "lines", &edits, None).unwrap_err();
+        assert_eq!(error, "No string at key \"line 0\"");
     }
 
     #[test]

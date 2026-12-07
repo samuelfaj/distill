@@ -262,13 +262,6 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The command body for a command that is not built in this version.
-pub fn pending(name: &str) -> CmdResult {
-    Err(Fail::new(format!(
-        "100x {name} is not built into this version of Distill yet."
-    )))
-}
-
 fn find(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.name == name)
 }

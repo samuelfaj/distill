@@ -13,7 +13,7 @@ use super::model::Num;
 use super::report::counted;
 use super::text::{js_number, round};
 use super::voice::{Voice, add_voice, voice_of};
-use super::{check_stdin_twice, parse_command, read_source_in, structured_failure};
+use super::{check_stdin_twice, parse_command, read_source_in};
 use crate::{CmdResult, Ctx, Fail};
 
 const VOICE_HELP: &str = r#"100x text voice: Measure how a text sounds: rhythm, contractions, person, questions. Two files compare.
@@ -332,6 +332,37 @@ pub(crate) fn format_voice_sheet(
     lines.join("\n")
 }
 
+/// What a text sounds like is in its words, not in the braces and keys around
+/// them: a strings file is read as its string values, each one a sentence
+/// (upstream `voiceText`).
+fn voice_text(ctx: &Ctx<'_>, path: &str) -> Result<String, Fail> {
+    let source = read_source_in(&ctx.cwd, path)?;
+    let format = super::strings_cmd::strings_format(path, None, &source);
+    if format == "lines" || format == "prose" {
+        return Ok(source);
+    }
+    let listed = super::strings_cmd::list_strings(&source, &format, false, None)
+        .map_err(|message| Fail::code(2, format!("{path}: {message}")))?;
+    let ends_sentence = |text: &str| {
+        let trimmed = text.trim_end_matches(['"', '\'', ')', ']']);
+        trimmed.ends_with(['.', '!', '?', '…'])
+    };
+    Ok(listed
+        .editable
+        .iter()
+        .map(|entry| entry.value.trim())
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            if ends_sentence(text) {
+                text.to_owned()
+            } else {
+                format!("{text}.")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
 pub(crate) fn run_voice(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     if argv.iter().any(|arg| arg == "--help" || arg == "-h") {
         ctx.say(VOICE_HELP);
@@ -345,15 +376,12 @@ pub(crate) fn run_voice(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ));
     }
     check_stdin_twice("voice", &parsed.positionals)?;
-    if let Some(fail) = structured_failure("voice", &parsed.positionals) {
-        return Err(fail);
-    }
     let before_path = &parsed.positionals[0];
-    let before = read_source_in(&ctx.cwd, before_path)?;
+    let before = voice_text(ctx, before_path)?;
     let sheet = voice_sheet(&before, Some(before_path));
     let after_sheet = match parsed.positionals.get(1) {
         Some(after_path) => {
-            let after = read_source_in(&ctx.cwd, after_path)?;
+            let after = voice_text(ctx, after_path)?;
             Some(voice_sheet(&after, Some(after_path)))
         }
         None => None,

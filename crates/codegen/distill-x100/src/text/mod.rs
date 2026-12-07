@@ -140,7 +140,19 @@ Example
 Exits 1 only with --fail-above. A usage error exits 2.
 Run "100x text --help" for every command."#;
 
+/// `100x text`: the unslop-text commands. A failure is printed with the
+/// `100x text:` prefix the upstream tool's renamed companion prints.
 pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
+    match dispatch(ctx, argv) {
+        Err(fail) => {
+            ctx.warn(format!("100x text: {}", fail.message));
+            Ok(fail.code)
+        }
+        done => done,
+    }
+}
+
+fn dispatch(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let Some((command, rest)) = argv.split_first() else {
         ctx.say(USAGE);
         return Ok(0);
@@ -170,9 +182,12 @@ pub fn run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             ctx.say("0.1.0");
             Ok(0)
         }
-        name => Err(Fail::new(format!(
-            "100x text {name} is not built into this version of Distill yet."
-        ))),
+        name => Err(Fail::code(
+            2,
+            format!(
+                "unknown command \"{name}\". Try: lint, check, claims, diff, voice, begin, finish, restore, strings, apply, audit, plan, words, rules, profiles, demo"
+            ),
+        )),
     }
 }
 
@@ -631,19 +646,6 @@ fn read_pair(base: &Path, before: &str, after: &str) -> Result<(String, String),
     Ok((read_source_in(base, before)?, read_source_in(base, after)?))
 }
 
-pub(crate) fn structured_failure(command: &str, paths: &[String]) -> Option<Fail> {
-    for path in paths {
-        if path != "-"
-            && let Some(extension) = structured_extension(path)
-        {
-            return Some(Fail::new(format!(
-                "100x text {command} does not read {extension} files in this version of Distill yet."
-            )));
-        }
-    }
-    None
-}
-
 fn run_check(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     if argv.iter().any(|arg| arg == "--help" || arg == "-h") {
         ctx.say(CHECK_HELP);
@@ -746,9 +748,6 @@ fn run_begin(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let files = collect_files_in(&ctx.cwd, &parsed.positionals)?;
     if files.is_empty() {
         return Err(Fail::code(2, no_files_message(&parsed.positionals)));
-    }
-    if let Some(fail) = structured_failure("begin", &files) {
-        return Err(fail);
     }
     let options = common_options(&parsed)?;
     let name = parsed.value("name").unwrap_or("main");
@@ -922,18 +921,6 @@ fn prose_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| PROSE_EXTENSIONS.contains(&extension.to_lowercase().as_str()))
-}
-
-fn structured_extension(path: &str) -> Option<String> {
-    let extension = Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())?
-        .to_lowercase();
-    if STRUCTURED_EXTENSIONS.contains(&extension.as_str()) {
-        Some(format!(".{extension}"))
-    } else {
-        None
-    }
 }
 
 fn collect_files(paths: &[String]) -> Result<Vec<String>, Fail> {

@@ -109,7 +109,7 @@ impl Rng {
         Self { state: seed as u32 }
     }
 
-    pub fn next(&mut self) -> f64 {
+    pub fn next_f64(&mut self) -> f64 {
         self.state = self.state.wrapping_add(0x6d2b79f5);
         let mut t = self.state;
         t = (t ^ (t >> 15)).wrapping_mul(t | 1);
@@ -121,7 +121,7 @@ impl Rng {
 fn shuffle<T: Clone>(list: &[T], next: &mut Rng) -> Vec<T> {
     let mut copy = list.to_vec();
     for index in (1..copy.len()).rev() {
-        let j = (next.next() * (index + 1) as f64).floor() as usize;
+        let j = (next.next_f64() * (index + 1) as f64).floor() as usize;
         copy.swap(index, j);
     }
     copy
@@ -1085,7 +1085,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
     let mut items: Vec<Item> = Vec::new();
     for brief in &briefs {
         let id = brief.get("id").and_then(Value::as_str).unwrap_or("");
-        let swap = next.next() < 0.5;
+        let swap = next.next_f64() < 0.5;
         items.push(Item {
             kind: "real".to_owned(),
             brief: id.to_owned(),
@@ -1100,7 +1100,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
         first: if planted { "intact" } else { "blurred" }.to_owned(),
         second: if planted { "blurred" } else { "intact" }.to_owned(),
     });
-    let identical = next.next() < 0.5;
+    let identical = next.next_f64() < 0.5;
     items.push(Item {
         kind: "identical".to_owned(),
         brief: identical_from.0.clone(),

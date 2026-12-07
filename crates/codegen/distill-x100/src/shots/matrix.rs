@@ -435,6 +435,7 @@ impl Runner {
             &options.out_dir.join(&file),
             options.full_page,
             self.dpr,
+            self.current_width,
         )?;
         let tall = cut.into_iter().map(|cut| {
             finding(
@@ -518,6 +519,7 @@ fn screenshot_to(
     file: &Path,
     full_page: bool,
     dpr: f64,
+    viewport_width: u32,
 ) -> Result<Option<Cut>, Fail> {
     let mut attempt = 1;
     loop {
@@ -543,7 +545,9 @@ fn screenshot_to(
         .as_f64()
         .unwrap_or(0.0);
     let limit = (MAX_SHOT_PIXELS as f64 / dpr).floor();
-    let width = page.evaluate("window.innerWidth")?.as_f64().unwrap_or(0.0);
+    // The clip uses the viewport's width, as upstream reads `page.viewportSize()`;
+    // a scrollbar or a page wider than the window must not change the picture.
+    let width = f64::from(viewport_width);
     let bytes = page.screenshot_clip(width, height.min(limit))?;
     fs::write(file, bytes)?;
     Ok(Some(Cut {

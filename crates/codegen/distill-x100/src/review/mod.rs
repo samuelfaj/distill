@@ -246,13 +246,7 @@ fn options_text(call: &serde_json::Value) -> String {
         .map(|options| {
             options
                 .iter()
-                .map(|(key, value)| {
-                    let value = match value {
-                        serde_json::Value::String(text) => text.clone(),
-                        other => other.to_string(),
-                    };
-                    format!("{key} {value}")
-                })
+                .map(|(key, value)| format!("{key} {}", runner::option_text(value)))
                 .collect::<Vec<_>>()
                 .join(", ")
         })
@@ -941,6 +935,14 @@ mod tests {
     use serde_json::json;
 
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn review_options_are_written_as_javascript_strings() {
+        let call = json!({
+            "delegateTask": { "target": { "options": { "temperature": 1.0, "tags": [1, 2] } } }
+        });
+        assert_eq!(super::options_text(&call), "temperature 1, tags 1,2");
+    }
 
     #[test]
     fn brief_out_normalizes_a_parent_folder_like_path_resolve() {

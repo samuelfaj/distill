@@ -26,7 +26,7 @@ fn option_name(id: &str) -> String {
 }
 
 /// `String(value)` in JavaScript: numbers lose a trailing `.0`, arrays join and objects are opaque.
-fn option_text(value: &Value) -> String {
+pub(super) fn option_text(value: &Value) -> String {
     match value {
         Value::Null => "null".to_owned(),
         Value::Bool(flag) => flag.to_string(),

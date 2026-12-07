@@ -7,9 +7,24 @@ use sha2::{Digest, Sha256};
 /// The text that replaces a value a step typed.
 pub const NOT_SAVED: &str = "<value not saved>";
 
-fn object_key(step: &Value) -> Option<&str> {
-    step.as_object()
-        .and_then(|object| object.keys().next().map(String::as_str))
+/// The first entry `Object.keys(step)` gives: an object's first key, `"0"` for
+/// an array or a string, and nothing for other values. Upstream reads a step
+/// through `Object.keys`, so a string step is indexed like a list of characters.
+pub fn first_entry(step: &Value) -> Option<(String, Value)> {
+    match step {
+        Value::Object(object) => object
+            .iter()
+            .next()
+            .map(|(key, value)| (key.clone(), value.clone())),
+        Value::Array(items) => items.first().map(|value| ("0".to_owned(), value.clone())),
+        Value::String(text) => text.encode_utf16().next().map(|unit| {
+            (
+                "0".to_owned(),
+                Value::String(String::from_utf16_lossy(&[unit])),
+            )
+        }),
+        _ => None,
+    }
 }
 
 /// Keeps only the key each step runs, and hides what a `fill` or `type` typed.
@@ -17,11 +32,10 @@ pub fn redact_steps(steps: &[Value]) -> Vec<Value> {
     steps
         .iter()
         .map(|step| {
-            let Some(key) = object_key(step) else {
+            let Some((key, value)) = first_entry(step) else {
                 return json!({});
             };
-            let value = &step[key];
-            match key {
+            match key.as_str() {
                 "fill" => {
                     let selector = value
                         .as_array()
@@ -39,7 +53,7 @@ pub fn redact_steps(steps: &[Value]) -> Vec<Value> {
                 }
                 other => {
                     let mut object = Map::new();
-                    object.insert(other.to_owned(), value.clone());
+                    object.insert(other.to_owned(), value);
                     Value::Object(object)
                 }
             }
@@ -165,6 +179,21 @@ mod tests {
             ])
         );
         assert_eq!(steps[1]["fill"][1], json!("me@example.com"));
+    }
+
+    #[test]
+    fn a_step_that_is_not_an_object_is_indexed_like_object_keys() {
+        assert_eq!(
+            first_entry(&json!("abc")),
+            Some(("0".to_owned(), json!("a")))
+        );
+        assert_eq!(
+            first_entry(&json!(["first", "second"])),
+            Some(("0".to_owned(), json!("first")))
+        );
+        assert_eq!(first_entry(&json!([])), None);
+        assert_eq!(first_entry(&json!(5)), None);
+        assert_eq!(step_label(&json!("abc")), r#"{"0":"a"}"#);
     }
 
     #[test]

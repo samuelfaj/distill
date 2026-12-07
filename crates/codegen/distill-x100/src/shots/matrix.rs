@@ -676,23 +676,23 @@ fn run_step(
     touch: bool,
     current_width: &mut u32,
 ) -> Result<Option<String>, Fail> {
-    let Some((key, value)) = step.as_object().and_then(|object| object.iter().next()) else {
+    let Some((key, value)) = recipe::first_entry(step) else {
         return Err(Fail::new("unknown step \"undefined\""));
     };
     match key.as_str() {
         "goto" => {
-            page.goto(&resolve_url(target, &value_string(value)), timeout_ms)?;
+            page.goto(&resolve_url(target, &value_string(&value)), timeout_ms)?;
         }
-        "click" => page.click(&value_string(value))?,
+        "click" => page.click(&value_string(&value))?,
         "tap" => {
             if touch {
-                page.tap(&value_string(value))?;
+                page.tap(&value_string(&value))?;
             } else {
-                page.click(&value_string(value))?;
+                page.click(&value_string(&value))?;
             }
         }
-        "dblclick" => page.dblclick(&value_string(value))?,
-        "hover" => page.hover(&value_string(value))?,
+        "dblclick" => page.dblclick(&value_string(&value))?,
+        "hover" => page.hover(&value_string(&value))?,
         "fill" => {
             let pair = value
                 .as_array()
@@ -701,28 +701,28 @@ fn run_step(
             let text = pair.get(1).map(value_string).unwrap_or_default();
             page.fill(&selector, &text)?;
         }
-        "press" => page.press(&value_string(value))?,
-        "type" => page.type_text(&value_string(value), 20)?,
-        "wait" => page.sleep(Duration::from_millis(number_value(value).max(0.0) as u64))?,
+        "press" => page.press(&value_string(&value))?,
+        "type" => page.type_text(&value_string(&value), 20)?,
+        "wait" => page.sleep(Duration::from_millis(number_value(&value).max(0.0) as u64))?,
         "waitFor" => {
-            let selector = value_string(value);
+            let selector = value_string(&value);
             if !page.wait_for_selector(&selector, 8000) {
                 return Err(Fail::new(format!(
                     "timeout 8000 ms waiting for the selector {selector}"
                 )));
             }
         }
-        "scroll" => page.scroll(value)?,
+        "scroll" => page.scroll(&value)?,
         "eval" => {
-            page.evaluate(&value_string(value))?;
+            page.evaluate(&value_string(&value))?;
         }
         "viewport" => {
-            let (width, height) = resize_size(&value_string(value))?;
+            let (width, height) = resize_size(&value_string(&value))?;
             page.resize(width, height)?;
             page.sleep(Duration::from_millis(400))?;
             *current_width = width;
         }
-        "shot" => return Ok(Some(value_string(value))),
+        "shot" => return Ok(Some(value_string(&value))),
         other => return Err(Fail::new(format!("unknown step \"{other}\""))),
     }
     Ok(None)

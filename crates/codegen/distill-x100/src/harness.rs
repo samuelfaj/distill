@@ -392,23 +392,37 @@ pub fn write_receipt(
     Ok(file)
 }
 
-/// The file name and text of the `100x` shim, for `windows` or for a POSIX
+/// The file name and bytes of the `100x` shim, for `windows` or for a POSIX
 /// shell. A `%` in the executable path is doubled for `cmd`, which would
-/// otherwise read it as the start of a variable.
-fn shim_script(exe: &str, windows: bool) -> (&'static str, String) {
+/// otherwise read it as the start of a variable. On unix the path keeps its
+/// raw bytes: a file name that is not UTF-8 still names the executable.
+fn shim_script(exe: &Path, windows: bool) -> (&'static str, Vec<u8>) {
     if windows {
+        let exe = exe.to_string_lossy();
         (
             "100x.cmd",
-            format!("@echo off\r\n\"{}\" x100 %*\r\n", exe.replace('%', "%%")),
+            format!("@echo off\r\n\"{}\" x100 %*\r\n", exe.replace('%', "%%")).into_bytes(),
         )
     } else {
-        (
-            "100x",
-            format!(
-                "#!/bin/sh\nexec '{}' x100 \"$@\"\n",
-                exe.replace('\'', "'\\''")
-            ),
-        )
+        let mut script = b"#!/bin/sh\nexec '".to_vec();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            for &byte in exe.as_os_str().as_bytes() {
+                if byte == b'\'' {
+                    script.extend_from_slice(b"'\\''");
+                } else {
+                    script.push(byte);
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let exe = exe.to_string_lossy();
+            script.extend_from_slice(exe.replace('\'', "'\\''").as_bytes());
+        }
+        script.extend_from_slice(b"' x100 \"$@\"\n");
+        ("100x", script)
     }
 }
 
@@ -417,10 +431,9 @@ fn shim_script(exe: &str, windows: bool) -> (&'static str, String) {
 pub fn install_shim(global: &Path, exe: &Path) -> std::io::Result<PathBuf> {
     let dir = global.join("bin");
     fs::create_dir_all(&dir)?;
-    let exe = exe.to_string_lossy();
-    let (name, script) = shim_script(&exe, cfg!(windows));
+    let (name, script) = shim_script(exe, cfg!(windows));
     let path = dir.join(name);
-    if fs::read_to_string(&path).ok().as_deref() != Some(script.as_str()) {
+    if fs::read(&path).ok().as_deref() != Some(script.as_slice()) {
         let temp = dir.join(format!(".{name}.{}", std::process::id()));
         let result = (|| -> std::io::Result<()> {
             fs::write(&temp, &script)?;
@@ -718,11 +731,11 @@ mod tests {
 
     #[test]
     fn the_windows_shim_doubles_percent_signs_in_the_executable_path() {
-        let (name, script) = shim_script("C:\\Tools\\100%\\distill.exe", true);
+        let (name, script) = shim_script(Path::new("C:\\Tools\\100%\\distill.exe"), true);
         assert_eq!(name, "100x.cmd");
         assert_eq!(
             script,
-            "@echo off\r\n\"C:\\Tools\\100%%\\distill.exe\" x100 %*\r\n"
+            b"@echo off\r\n\"C:\\Tools\\100%%\\distill.exe\" x100 %*\r\n".to_vec()
         );
     }
 
@@ -748,6 +761,23 @@ mod tests {
         assert_eq!(
             crate::seal::seal_state(temp.path(), &file),
             crate::seal::SealState::Ok
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shim_keeps_unix_path_bytes_that_are_not_utf8() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let exe = PathBuf::from(std::ffi::OsString::from_vec(
+            b"/opt/\xff\xfe/distill".to_vec(),
+        ));
+        let dir = install_shim(temp.path(), &exe).expect("shim");
+        let script = fs::read(dir.join("100x")).expect("read");
+        let needle = exe.as_os_str().as_bytes();
+        assert!(
+            script.windows(needle.len()).any(|window| window == needle),
+            "the shim lost the executable path's raw bytes: {script:?}"
         );
     }
 

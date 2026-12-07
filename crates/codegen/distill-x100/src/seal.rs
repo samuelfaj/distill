@@ -151,8 +151,10 @@ pub fn seal_file(global: &Path, file: &Path) -> Result<(), Fail> {
             global.display()
         )));
     };
-    let content = fs::read(file)?;
-    fs::write(seal_path(file), format!("{}\n", sign(&content, &key)))?;
+    let content = fs::read(file).map_err(|error| Fail::at(file, error))?;
+    let seal = seal_path(file);
+    fs::write(&seal, format!("{}\n", sign(&content, &key)))
+        .map_err(|error| Fail::at(&seal, error))?;
     Ok(())
 }
 
@@ -282,6 +284,43 @@ mod tests {
         assert_eq!(
             fs::read_to_string(seal_path(&file)).expect("read"),
             format!("{}\n", sign(b"{}", ""))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_seal_failure_names_the_file_it_could_not_touch() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let file = temp.path().join("matrix.json");
+        fs::write(&file, "{}").expect("write");
+        signing_key(&global, true).expect("key").expect("a key was made");
+
+        let seal = seal_path(&file);
+        fs::write(&seal, "x").expect("seal");
+        fs::set_permissions(&seal, fs::Permissions::from_mode(0o444)).expect("chmod");
+        let error = seal_file(&global, &file).expect_err("read-only seal");
+        fs::set_permissions(&seal, fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(
+            error
+                .message
+                .contains(seal.to_str().expect("seal path is utf8")),
+            "{}",
+            error.message
+        );
+
+        let unreadable = temp.path().join("other.json");
+        fs::write(&unreadable, "{}").expect("write");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let error = seal_file(&global, &unreadable).expect_err("unreadable file");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(
+            error
+                .message
+                .contains(unreadable.to_str().expect("file path is utf8")),
+            "{}",
+            error.message
         );
     }
 

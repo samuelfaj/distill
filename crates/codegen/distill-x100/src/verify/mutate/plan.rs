@@ -194,7 +194,9 @@ pub fn read_edits(root: &Path, cwd: &Path, row: &Row, edits_file: &str) -> Edits
             "this account may not read it"
         }
         _ => {
-            let text = match fs::read_to_string(&path) {
+            let text = match fs::read(&path)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            {
                 Ok(text) => text,
                 Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                     return Edits {
@@ -429,6 +431,65 @@ mod tests {
         assert_eq!(edits.errors, Vec::<String>::new());
         assert_eq!(edits.sites.len(), 1, "{:?}", edits.sites);
         assert_eq!(edits.sites[0].line, 1);
+    }
+
+    #[test]
+    fn an_edits_file_with_invalid_utf8_is_read_lossily() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a.js"), "if (a === b) {}\n").expect("write");
+        fs::write(
+            root.join("edits.json"),
+            b"[{\"file\":\"src/a.js\",\"find\":\"===\",\"replace\":\"!==\xFF\"}]",
+        )
+        .expect("write");
+        let mut row = Row::new();
+        row.insert("id".to_owned(), "a".to_owned());
+        row.insert("covers".to_owned(), "src/a.js".to_owned());
+        let edits = read_edits(root, root, &row, "edits.json");
+        assert_eq!(edits.errors, Vec::<String>::new());
+        assert_eq!(edits.sites.len(), 1, "{:?}", edits.sites);
+        assert_eq!(edits.sites[0].to, "!==\u{FFFD}");
+    }
+
+    #[test]
+    fn covered_files_sorts_by_utf16_code_unit_as_upstream_does() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/a\u{e000}.js"), "").expect("write");
+        fs::write(root.join("src/a\u{1f600}.js"), "").expect("write");
+        let mut row = Row::new();
+        row.insert("covers".to_owned(), "src".to_owned());
+        assert_eq!(
+            covered_files(root, &row),
+            vec![
+                "src/a\u{1f600}.js".to_owned(),
+                "src/a\u{e000}.js".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_signed_or_underscored_number_is_read_as_javascript_reads_it() {
+        let refused = |words: &[&str]| read_options(&parsed(words)).unwrap_err().message;
+        assert_eq!(
+            refused(&["--max", "+0x10"]),
+            "--max must be a whole number from 1. Got \"+0x10\"."
+        );
+        assert_eq!(
+            refused(&["--max", "0x1_0"]),
+            "--max must be a whole number from 1. Got \"0x1_0\"."
+        );
+        assert_eq!(
+            refused(&["--seed", "+ 5"]),
+            "--seed must be a whole number from 0. Got \"+ 5\"."
+        );
+        assert_eq!(
+            read_options(&parsed(&["--max", "0x10"])).expect("hex").max,
+            16
+        );
     }
 
     #[test]

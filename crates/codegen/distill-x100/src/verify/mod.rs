@@ -296,11 +296,11 @@ pub fn read_history(root: &Path) -> Vec<Row> {
     read_rows(&history_file(root), HISTORY_COLUMNS).unwrap_or_default()
 }
 
-pub fn write_ledger(root: &Path, rows: &[Row]) -> std::io::Result<()> {
+pub fn write_ledger(root: &Path, rows: &[Row]) -> Result<(), crate::Fail> {
     tsv::write(&ledger_file(root), LEDGER_COLUMNS, rows)
 }
 
-pub fn append_history(root: &Path, fields: &Row, now: DateTime<Utc>) -> std::io::Result<()> {
+pub fn append_history(root: &Path, fields: &Row, now: DateTime<Utc>) -> Result<(), crate::Fail> {
     let mut row = Row::new();
     row.insert("ts".to_owned(), tsv::timestamp(now));
     for key in ["id", "event", "commit", "hash", "note", "result"] {

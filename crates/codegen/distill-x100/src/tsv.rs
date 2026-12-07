@@ -66,9 +66,9 @@ fn line(columns: &[&str], row: &Row) -> String {
 }
 
 /// Writes the header and every row, replacing the file.
-pub fn write(path: &Path, columns: &[&str], rows: &[Row]) -> std::io::Result<()> {
+pub fn write(path: &Path, columns: &[&str], rows: &[Row]) -> Result<(), crate::Fail> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(|error| crate::Fail::at(path, error))?;
     }
     let mut text = columns.join("\t");
     text.push('\n');
@@ -76,13 +76,13 @@ pub fn write(path: &Path, columns: &[&str], rows: &[Row]) -> std::io::Result<()>
         text.push_str(&line(columns, row));
         text.push('\n');
     }
-    fs::write(path, text)
+    fs::write(path, text).map_err(|error| crate::Fail::at(path, error))
 }
 
 /// Appends one row, writing the header first when the file is new or empty.
-pub fn append(path: &Path, columns: &[&str], row: &Row) -> std::io::Result<String> {
+pub fn append(path: &Path, columns: &[&str], row: &Row) -> Result<String, crate::Fail> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(|error| crate::Fail::at(path, error))?;
     }
     let fresh = fs::metadata(path).map_or(true, |meta| meta.len() == 0);
     let text = line(columns, row);
@@ -96,8 +96,10 @@ pub fn append(path: &Path, columns: &[&str], row: &Row) -> std::io::Result<Strin
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)?;
-    file.write_all(whole.as_bytes())?;
+        .open(path)
+        .map_err(|error| crate::Fail::at(path, error))?;
+    file.write_all(whole.as_bytes())
+        .map_err(|error| crate::Fail::at(path, error))?;
     Ok(text)
 }
 

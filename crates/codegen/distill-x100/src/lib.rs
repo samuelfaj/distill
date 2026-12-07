@@ -59,19 +59,37 @@ impl Fail {
     }
 }
 
+impl Fail {
+    /// A file operation failure that names the file, as upstream's fs errors do.
+    pub fn at(path: &std::path::Path, error: std::io::Error) -> Self {
+        Self::new(plain_message(error.kind(), Some(path), &error))
+    }
+}
+
+fn plain_message(
+    kind: std::io::ErrorKind,
+    path: Option<&std::path::Path>,
+    error: &std::io::Error,
+) -> String {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            let target = path.map_or_else(|| "here".to_owned(), |path| path.display().to_string());
+            format!(
+                "cannot write {target}. It is read-only for you. Work in a folder you can write to, or change who may write there."
+            )
+        }
+        ErrorKind::StorageFull => {
+            "the disk is full, so nothing can be saved. Free some space and run it again."
+                .to_owned()
+        }
+        _ => error.to_string(),
+    }
+}
+
 impl From<std::io::Error> for Fail {
     fn from(error: std::io::Error) -> Self {
-        use std::io::ErrorKind;
-        let message = match error.kind() {
-            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
-                "cannot write here. It is read-only for you. Work in a folder you can write to, or change who may write there.".to_owned()
-            }
-            ErrorKind::StorageFull => {
-                "the disk is full, so nothing can be saved. Free some space and run it again.".to_owned()
-            }
-            _ => error.to_string(),
-        };
-        Self::new(message)
+        Self::new(plain_message(error.kind(), None, &error))
     }
 }
 

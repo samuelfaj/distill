@@ -1093,7 +1093,7 @@ pub fn build_pairs(dir: &Path, global: &Path, options: BuildOptions<'_>) -> Resu
             second: if swap { arm_a.clone() } else { arm_b.clone() },
         });
     }
-    let planted = next.next() < 0.5;
+    let planted = next.next_f64() < 0.5;
     items.push(Item {
         kind: "planted".to_owned(),
         brief: planted_from.0.clone(),

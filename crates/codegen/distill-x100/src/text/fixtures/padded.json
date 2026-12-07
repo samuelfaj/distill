@@ -1,0 +1,141 @@
+{
+  "file": "padded.demo",
+  "format": "prose",
+  "profile": "docs",
+  "profileInferred": false,
+  "level": "standard",
+  "english": true,
+  "leftOut": 0,
+  "metrics": {
+    "words": 87,
+    "sentences": 6,
+    "meanSentence": 14.2,
+    "stdevSentence": 7.3,
+    "burstiness": 0.51,
+    "grade": 7.2,
+    "ease": 69.6
+  },
+  "scores": {
+    "slop": 28.3,
+    "slopBand": "severe",
+    "clarity": 5,
+    "clarityBand": "clear"
+  },
+  "totals": {
+    "slopWeight": 8.5,
+    "clarityWeight": 1.5,
+    "findings": 9
+  },
+  "byRule": [
+    {
+      "rule": "stock-vocabulary",
+      "kind": "slop",
+      "count": 5,
+      "weight": 7
+    },
+    {
+      "rule": "staged-runup",
+      "kind": "slop",
+      "count": 1,
+      "weight": 1.5
+    },
+    {
+      "rule": "plain-word",
+      "kind": "clarity",
+      "count": 2,
+      "weight": 1
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "count": 1,
+      "weight": 0.5
+    }
+  ],
+  "findings": [
+    {
+      "rule": "staged-runup",
+      "kind": "slop",
+      "group": "staging",
+      "line": 3,
+      "quote": "It's worth noting that our platform seamlessly leverages a robust rate limiting mechanism to ensure a smooth experience for all users.",
+      "weight": 1.5,
+      "match": "It's worth noting that"
+    },
+    {
+      "rule": "stock-vocabulary",
+      "kind": "slop",
+      "group": "inflation",
+      "line": 3,
+      "quote": "It's worth noting that our platform seamlessly leverages a robust rate limiting mechanism to ensure a smooth experience for all users.",
+      "weight": 2,
+      "match": "seamlessly"
+    },
+    {
+      "rule": "stock-vocabulary",
+      "kind": "slop",
+      "group": "inflation",
+      "line": 3,
+      "quote": "This is a testament to our unwavering commitment to reliability.",
+      "weight": 2,
+      "match": "testament"
+    },
+    {
+      "rule": "stock-vocabulary",
+      "kind": "slop",
+      "group": "inflation",
+      "line": 3,
+      "quote": "It's worth noting that our platform seamlessly leverages a robust rate limiting mechanism to ensure a smooth experience for all users.",
+      "weight": 1,
+      "match": "leverages"
+    },
+    {
+      "rule": "stock-vocabulary",
+      "kind": "slop",
+      "group": "inflation",
+      "line": 3,
+      "quote": "It's worth noting that our platform seamlessly leverages a robust rate limiting mechanism to ensure a smooth experience for all users.",
+      "weight": 1,
+      "match": "robust"
+    },
+    {
+      "rule": "stock-vocabulary",
+      "kind": "slop",
+      "group": "inflation",
+      "line": 3,
+      "quote": "This is a testament to our unwavering commitment to reliability.",
+      "weight": 1,
+      "match": "unwavering"
+    },
+    {
+      "rule": "plain-word",
+      "kind": "clarity",
+      "group": "words",
+      "line": 3,
+      "quote": "It's worth noting that our platform seamlessly leverages a robust rate limiting mechanism to ensure a smooth experience for all users.",
+      "weight": 0.5,
+      "note": "use: uses"
+    },
+    {
+      "rule": "plain-word",
+      "kind": "clarity",
+      "group": "words",
+      "line": 3,
+      "quote": "In the event that you exceed this limit, the server will respond with a CODE status code, and you should not retry for at least 90 seconds.",
+      "weight": 0.5,
+      "shown": "In the event that you exceed this limit, the server will respond with a `429` status code, and you should not retry for at least 90 seconds.",
+      "note": "use: if"
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 3,
+      "quote": "Keys that keep retrying are blocked for 15 minutes.",
+      "weight": 0.5
+    }
+  ],
+  "worst": [],
+  "sourceKind": null,
+  "guessedUi": null
+}

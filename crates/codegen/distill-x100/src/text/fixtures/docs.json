@@ -1,0 +1,232 @@
+{
+  "file": "docs.md",
+  "format": "prose",
+  "profile": "docs",
+  "profileInferred": false,
+  "level": "standard",
+  "english": true,
+  "leftOut": 0,
+  "metrics": {
+    "words": 2931,
+    "sentences": 202,
+    "meanSentence": 14.3,
+    "stdevSentence": 10.5,
+    "burstiness": 0.73,
+    "grade": 5.6,
+    "ease": 81
+  },
+  "scores": {
+    "slop": 0,
+    "slopBand": "clean",
+    "clarity": 3.8,
+    "clarityBand": "clear"
+  },
+  "totals": {
+    "slopWeight": 0,
+    "clarityWeight": 11,
+    "findings": 21
+  },
+  "byRule": [
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "count": 19,
+      "weight": 9.5
+    },
+    {
+      "rule": "long-sentence",
+      "kind": "clarity",
+      "count": 2,
+      "weight": 1.5
+    }
+  ],
+  "findings": [
+    {
+      "rule": "long-sentence",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 18,
+      "quote": "The sentence line counts prose sentences, the same way in CODE, CODE and CODE: headings, code, tables and list numbers are not sentences, so CODE, which reads every bl…",
+      "weight": 0.5,
+      "shown": "The sentence line counts prose sentences, the same way in `check`, `claims` and `diff`: headings, code, tables and list numbers are not sentences, so `lint`, which rea…",
+      "note": "31 words, limit 27"
+    },
+    {
+      "rule": "long-sentence",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 18,
+      "quote": "On the rewrite side, \"short or split-off\" are the sentences that no single original sentence accounts for, and a cut sentence with a sentence of the rewrite beside it …",
+      "weight": 1,
+      "note": "35 words, limit 27"
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 24,
+      "quote": "CODE  ·  A code block differs, or one was added or removed.",
+      "weight": 0.5,
+      "shown": "`code-changed`  ·  A code block differs, or one was added or removed."
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 28,
+      "quote": "This includes a reference link, CODE, whose label was renamed or whose use was dropped.",
+      "weight": 0.5,
+      "shown": "This includes a reference link, `[text][label]`, whose label was renamed or whose use was dropped."
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 28,
+      "quote": "This includes a reference link, CODE, whose label was renamed or whose use was dropped.",
+      "weight": 0.5,
+      "shown": "This includes a reference link, `[text][label]`, whose label was renamed or whose use was dropped."
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 29,
+      "quote": "CODE  ·  An image was added, removed or retargeted  ·  Restore it",
+      "weight": 0.5,
+      "shown": "`image-changed`  ·  An image was added, removed or retargeted  ·  Restore it"
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 33,
+      "quote": "The bare numeral CODE is not tracked, because \"1 file\" turns into \"one file\" or \"a file\" in a plain rewrite, so a changed CODE shows only as the number it became.",
+      "weight": 0.5,
+      "shown": "The bare numeral `1` is not tracked, because \"1 file\" turns into \"one file\" or \"a file\" in a plain rewrite, so a changed `1` shows only as the number it became."
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 33,
+      "quote": "A CODE written with a decimal or a leading zero (CODE, CODE) is a value and is tracked  ·  Restore it",
+      "weight": 0.5,
+      "shown": "A `1` written with a decimal or a leading zero (`1.0`, `01:30`) is a value and is tracked  ·  Restore it"
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 35,
+      "quote": "Or two of them swap order inside a sentence that was kept word for word.",
+      "weight": 0.5
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 36,
+      "quote": "A sentence written under two headings is not read as moved  ·  Put the sentence back.",
+      "weight": 0.5
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 42,
+      "quote": "Every word of the rewrite is new, so no fact can be compared  ·  Point CODE at the real original, or use CODE on text you wrote from scratch",
+      "weight": 0.5,
+      "shown": "Every word of the rewrite is new, so no fact can be compared  ·  Point `check` at the real original, or use `lint` on text you wrote from scratch"
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 61,
+      "quote": "\"cannot be reversed\" to \"cannot undo\" is fine.",
+      "weight": 0.5
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 62,
+      "quote": "CODE  ·  A word that limits when a rule holds was dropped: CODE, CODE (and CODE, CODE, CODE, CODE, CODE), CODE, CODE, CODE, CODE, CODE, CODE.",
+      "weight": 0.5,
+      "shown": "`conditions-removed`  ·  A word that limits when a rule holds was dropped: `unless`, `only if` (and `only when`, `after`, `before`, `once`, `while`), `as long as`, `so…"
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 62,
+      "quote": "Words such as CODE, CODE and CODE alone are not tracked  ·  Restore the limit.",
+      "weight": 0.5,
+      "shown": "Words such as `until`, `when` and `before` alone are not tracked  ·  Restore the limit."
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 63,
+      "quote": "CODE  ·  \"may\", \"might\", \"usually\" and similar words were dropped  ·  Restore them if the source was unsure.",
+      "weight": 0.5,
+      "shown": "`hedges-removed`  ·  \"may\", \"might\", \"usually\" and similar words were dropped  ·  Restore them if the source was unsure."
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 64,
+      "quote": "Steps, causes that come before effects, and rules that build on one another break when they are read in another order  ·  Check that the order still reads right.",
+      "weight": 0.5
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 66,
+      "quote": "A sentence that already uses both sides (\"enabled or disabled\") is not read  ·  Put the original word back, or check that the sentence still means what it meant",
+      "weight": 0.5
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 71,
+      "quote": "CODE, CODE  ·  A third of the sentences or more (at least four) were joined into longer ones, or split into shorter ones  ·  The rhythm and the author's phrasing may b…",
+      "weight": 0.5,
+      "shown": "`sentences-joined`, `sentences-split`  ·  A third of the sentences or more (at least four) were joined into longer ones, or split into shorter ones  ·  The rhythm and …"
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 77,
+      "quote": "A step or point was dropped, merged or moved into a paragraph, or a list changed between bullets and numbers.",
+      "weight": 0.5
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 78,
+      "quote": "CODE  ·  A CODE or CODE box was added, removed or flipped  ·  Restore each box as it was",
+      "weight": 0.5,
+      "shown": "`task-boxes`  ·  A `[ ]` or `[x]` box was added, removed or flipped  ·  Restore each box as it was"
+    },
+    {
+      "rule": "passive-voice",
+      "kind": "clarity",
+      "group": "structure",
+      "line": 82,
+      "quote": "CODE  ·  Comment lines in a properties or strings file changed, or an HTML comment in a Markdown file or an XML comment in a CODE was edited, dropped or added  ·  Rest…",
+      "weight": 0.5,
+      "shown": "`comments-changed`  ·  Comment lines in a properties or strings file changed, or an HTML comment in a Markdown file or an XML comment in a `strings.xml` was edited, dr…"
+    }
+  ],
+  "worst": [],
+  "sourceKind": null,
+  "guessedUi": null
+}

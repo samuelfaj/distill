@@ -931,6 +931,10 @@ pub struct Captured {
 
 /// The screenshots the pairs carry, through the same DevTools driver as
 /// `100x shots` (the upstream used Playwright).
+fn page_url(path: &Path) -> String {
+    crate::gallery::page::file_url(path)
+}
+
 pub fn capture(folder: &Path, out_dir: &Path) -> Result<Captured, Fail> {
     let Some(browser_path) = crate::shots::find_browser() else {
         return Err(Fail::new(format!(
@@ -945,7 +949,7 @@ pub fn capture(folder: &Path, out_dir: &Path) -> Result<Captured, Fail> {
         &crate::shots::LaunchOptions { sound: false },
     )?;
     let entry = folder.join("index.html");
-    let url = format!("file://{}", entry.display());
+    let url = page_url(&entry);
     let mut screens = Vec::new();
     let mut rendered = Vec::new();
     for (name, width, height, density) in
@@ -1442,6 +1446,18 @@ mod tests {
             true,
         );
         assert!(!allowed.iter().any(|entry| entry.word == "mockup"));
+    }
+
+    #[test]
+    fn a_page_url_encodes_a_hash_and_a_question_mark() {
+        assert_eq!(
+            page_url(Path::new("/tmp/run#1/index.html")),
+            "file:///tmp/run%231/index.html"
+        );
+        assert_eq!(
+            page_url(Path::new("/tmp/run?1/index.html")),
+            "file:///tmp/run%3F1/index.html"
+        );
     }
 
     #[test]

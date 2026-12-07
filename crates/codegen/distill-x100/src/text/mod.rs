@@ -904,18 +904,6 @@ fn number_flag(value: &str, name: &str, min: f64) -> Result<f64, Fail> {
 
 const SKIP_DIRS: &[&str] = &["node_modules", ".git", ".unslop", "out", "dist", "build"];
 const PROSE_EXTENSIONS: &[&str] = &["md", "mdx", "markdown", "txt", "rst", "adoc"];
-const STRUCTURED_EXTENSIONS: &[&str] = &[
-    "json",
-    "jsonc",
-    "arb",
-    "xcstrings",
-    "csv",
-    "tsv",
-    "xml",
-    "strings",
-    "properties",
-    "icu",
-];
 
 fn prose_path(path: &Path) -> bool {
     path.extension()

@@ -123,8 +123,12 @@ pub async fn list_skills_with_plugins(
         &config.bundled_skill_dirs,
         SkillScope::Bundled,
     ));
-    // The 100x skills, extracted from the binary at start-up (`distill_x100`).
-    let x100_skills = distill_home.join("x100").join("skills");
+    // The 100x skills, extracted from the binary at start-up into the 100x
+    // folder (`$X100_HOME`, else `<distill home>/x100`, as `distill_x100`).
+    let x100_skills = std::env::var_os("X100_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| distill_home.join("x100"), std::path::PathBuf::from)
+        .join("skills");
     if x100_skills.is_dir() {
         skills.extend(collect_injected_skills(
             &[x100_skills.to_string_lossy().into_owned()],

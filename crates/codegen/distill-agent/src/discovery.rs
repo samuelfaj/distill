@@ -192,8 +192,12 @@ pub(crate) fn user_agent_dirs(
     }
     if let Some(g) = distill_home {
         dirs.push((g.join("bundled").join("agents"), AgentScope::Bundled));
-        // The 100x agents (x100-judge), extracted from the binary at start-up.
-        dirs.push((g.join("x100").join("agents"), AgentScope::Bundled));
+        // The 100x agents (x100-judge), extracted from the binary at start-up
+        // into the 100x folder (`$X100_HOME`, else `<distill home>/x100`).
+        let x100 = std::env::var_os("X100_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| g.join("x100"), std::path::PathBuf::from);
+        dirs.push((x100.join("agents"), AgentScope::Bundled));
     }
     if let Some(l) = &legacy_grok {
         dirs.push((l.join("bundled").join("agents"), AgentScope::Bundled));

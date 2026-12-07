@@ -224,8 +224,11 @@ fn read_record(root: &Path) -> ReadRecord {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ReadRecord::Missing,
         Err(error) => return ReadRecord::Unreadable(damaged(root, &error.to_string())),
     };
-    let Ok(Value::Object(record)) = serde_json::from_str::<Value>(&text) else {
+    let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
         return ReadRecord::Unreadable(damaged(root, "it is not valid JSON"));
+    };
+    let Value::Object(record) = parsed else {
+        return ReadRecord::Unreadable(damaged(root, "it has no start or deadline"));
     };
     let date = |key: &str| {
         record
@@ -787,18 +790,28 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
         project(root);
-        for damage in [
-            "{corrupt",
-            "",
-            "{}",
-            r#"{"setAt":"x","deadline":"y"}"#,
-            "[]",
+        for (damage, why) in [
+            ("{corrupt", "it is not valid JSON"),
+            ("", "it is not valid JSON"),
+            ("{}", "it has no start or deadline"),
+            (
+                r#"{"setAt":"x","deadline":"y"}"#,
+                "it has no start or deadline",
+            ),
+            ("[]", "it has no start or deadline"),
+            ("null", "it has no start or deadline"),
+            ("5", "it has no start or deadline"),
         ] {
             std::fs::write(clock_file(root), damage).expect("damage");
             let status = clock_status(root, at(9, 0));
             assert_eq!(status["state"], json!("unreadable"), "{damage}");
             assert!(
                 describe(&status).contains("The clock file .100x/clock.json cannot be read"),
+                "{damage}: {}",
+                describe(&status)
+            );
+            assert!(
+                describe(&status).contains(why),
                 "{damage}: {}",
                 describe(&status)
             );

@@ -765,14 +765,19 @@ impl<'a> Page<'a> {
     }
 
     /// Runs an expression and returns its value; a thrown exception is a failure.
+    /// Upstream `page.evaluate` has no timeout of its own: it waits until the
+    /// viewport cap stops the page.
     pub fn evaluate(&mut self, expression: &str) -> Result<Value, Fail> {
-        let response = self.call(
+        let timeout = evaluate_timeout(self.remaining())?;
+        let response = self.browser.call_with_timeout(
             "Runtime.evaluate",
             json!({
                 "expression": expression,
                 "awaitPromise": true,
                 "returnByValue": true,
             }),
+            Some(&self.session_id),
+            timeout,
         )?;
         if let Some(details) = response.get("exceptionDetails") {
             let description = details
@@ -1155,6 +1160,16 @@ impl Drop for Page<'_> {
             None,
             timeout,
         );
+    }
+}
+
+/// What an evaluate may wait: the rest of the viewport deadline, not the
+/// shorter command cap, because upstream's `page.evaluate` has no own timeout.
+fn evaluate_timeout(remaining: Option<Duration>) -> Result<Duration, Fail> {
+    match remaining {
+        Some(remaining) if remaining.is_zero() => Err(Fail::new(VIEWPORT_STOPPED)),
+        Some(remaining) => Ok(remaining),
+        None => Ok(CALL_TIMEOUT),
     }
 }
 
@@ -1806,6 +1821,19 @@ mod tests {
         let split = format!("{}😀", "a".repeat(159));
         assert_eq!(truncate_url(&split), "a".repeat(159));
         assert!(truncate_url(&split).encode_utf16().count() <= 160);
+    }
+
+    #[test]
+    fn evaluate_waits_for_the_rest_of_the_viewport_not_sixty_seconds() {
+        assert_eq!(
+            evaluate_timeout(Some(Duration::from_secs(70))).expect("wait"),
+            Duration::from_secs(70)
+        );
+        assert_eq!(evaluate_timeout(None).expect("wait"), CALL_TIMEOUT);
+        assert_eq!(
+            evaluate_timeout(Some(Duration::ZERO)).unwrap_err().message,
+            VIEWPORT_STOPPED
+        );
     }
 
     #[test]

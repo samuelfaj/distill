@@ -529,8 +529,8 @@ fn valid_parses(files: &[String], copy: &Path) -> HashMap<String, bool> {
     files
         .iter()
         .map(|file| {
-            let checked =
-                plan::is_syntax_checked(file) && syntax_problem(&crate::verify::inside(copy, file)).is_none();
+            let checked = plan::is_syntax_checked(file)
+                && syntax_problem(&crate::verify::inside(copy, file)).is_none();
             (file.clone(), checked)
         })
         .collect()
@@ -1182,7 +1182,11 @@ pub fn record(
         result.invalid,
         result.planted,
         if result.possible > result.planted {
-            format!(" of {} possible, seed {}", result.possible, js_number(result.seed))
+            format!(
+                " of {} possible, seed {}",
+                result.possible,
+                js_number(result.seed)
+            )
         } else {
             String::new()
         },

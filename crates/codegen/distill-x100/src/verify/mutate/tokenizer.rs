@@ -647,10 +647,7 @@ fn string_content(text: &str) -> &str {
         return "";
     };
     let start = first.len_utf8();
-    let end = text
-        .char_indices()
-        .last()
-        .map_or(start, |(at, _)| at);
+    let end = text.char_indices().last().map_or(start, |(at, _)| at);
     text.get(start..end).unwrap_or("")
 }
 

@@ -267,7 +267,8 @@ fn find(name: &str) -> Option<&'static Command> {
 }
 
 fn help(ctx: &mut Ctx<'_>, topic: Option<&str>, words: &[String]) -> CmdResult {
-    if let Some(topic) = topic {
+    // An empty name is no name, as upstream's `if (topic)` treats it.
+    if let Some(topic) = topic.filter(|topic| !topic.is_empty()) {
         let command = find(topic)
             .ok_or_else(|| Fail::new(format!("unknown command \"{topic}\". Run `100x help`.")))?;
         let page = match command.help {
@@ -322,6 +323,13 @@ fn dispatch(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let Some((name, rest)) = argv.split_first() else {
         return help(ctx, None, &[]);
     };
+    if name.is_empty() {
+        return help(
+            ctx,
+            rest.first().map(String::as_str),
+            rest.get(1..).unwrap_or_default(),
+        );
+    }
     match name.as_str() {
         "help" | "--help" | "-h" => {
             return help(
@@ -622,6 +630,17 @@ pub(crate) mod tests {
         }
         let listed: usize = HELP_GROUPS.iter().map(|(_, names)| names.len()).sum();
         assert_eq!(listed, COMMANDS.len());
+    }
+
+    #[test]
+    fn an_empty_command_name_prints_help() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (code, out, err) = run_in(temp.path(), temp.path(), &[""]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with("100x. One-thread prototype pipeline."));
+        let (code, out, err) = run_in(temp.path(), temp.path(), &["help", ""]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with("100x. One-thread prototype pipeline."));
     }
 
     #[test]

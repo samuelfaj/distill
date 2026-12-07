@@ -25,10 +25,31 @@ fn option_name(id: &str) -> String {
     format!("X100_OPT_{id}")
 }
 
+/// `String(value)` in JavaScript: numbers lose a trailing `.0`, arrays join and objects are opaque.
 fn option_text(value: &Value) -> String {
     match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
         Value::String(text) => text.clone(),
-        other => other.to_string(),
+        Value::Number(number) => {
+            let float = number.as_f64().unwrap_or(0.0);
+            if float == 0.0 {
+                return "0".to_owned();
+            }
+            if float.fract() == 0.0 && float.abs() < 1e21 {
+                return format!("{float:.0}");
+            }
+            number.to_string()
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                other => option_text(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
     }
 }
 
@@ -131,11 +152,26 @@ fn recorded_pid(record: &Value) -> Option<u32> {
         .and_then(|pid| u32::try_from(pid).ok())
 }
 
+/// The judge runs as this user, so a pid this user cannot signal is another process (upstream `alive`).
+#[cfg(unix)]
+fn can_signal(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 sends nothing; it only asks whether this process may signal the pid.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[cfg(not(unix))]
+fn can_signal(pid: u32) -> bool {
+    proc::process_alive(pid)
+}
+
 fn alive(record: &Value) -> bool {
     let Some(pid) = recorded_pid(record) else {
         return false;
     };
-    if !proc::process_alive(pid) {
+    if !can_signal(pid) {
         return false;
     }
     record
@@ -338,6 +374,15 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_pid_this_user_cannot_signal_is_not_the_judge() {
+        // pid 1 belongs to root, so a non-root test user gets EPERM from signal 0.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!alive(&json!({"pid": 1})));
+        }
+    }
+
     #[test]
     fn a_pid_too_large_for_u32_is_not_running() {
         assert!(!alive(&json!({"pid": 4_294_967_296u64})));
@@ -406,9 +451,12 @@ mod tests {
     }
 
     #[test]
-    fn a_null_option_is_string_null_like_javascript() {
+    fn option_values_stringify_like_javascript() {
         assert_eq!(option_text(&Value::Null), "null");
         assert_eq!(option_text(&json!(true)), "true");
+        assert_eq!(option_text(&json!(1.0)), "1");
+        assert_eq!(option_text(&json!([1, "a", null, true])), "1,a,,true");
+        assert_eq!(option_text(&json!({"a": 1})), "[object Object]");
     }
 
     #[test]

@@ -126,11 +126,7 @@ pub fn run_brief(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             return Ok(0);
         }
         let out = parsed.value("out").unwrap_or_default();
-        let file = if std::path::Path::new(out).is_absolute() {
-            std::path::PathBuf::from(out)
-        } else {
-            ctx.cwd.join(out)
-        };
+        let file = crate::night::resolve(&ctx.cwd, out);
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -945,6 +941,25 @@ mod tests {
     use serde_json::json;
 
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn brief_out_normalizes_a_parent_folder_like_path_resolve() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x")).expect("state");
+        fs::write(project.path().join(".100x/project.md"), "# Demo\n").expect("project");
+        let cwd = project.path().join("sub");
+        fs::create_dir_all(&cwd).expect("sub");
+        let (code, out, _) = run_in(&cwd, global.path(), &["brief", "--out", "../b.md"]);
+        assert_eq!(code, 0, "{out}");
+        let wanted = project.path().join("b.md");
+        assert!(wanted.exists(), "{out}");
+        assert!(
+            out.contains(&wanted.display().to_string()),
+            "expected {} in {out}",
+            wanted.display()
+        );
+    }
 
     #[test]
     fn review_verify_reads_distill_lines_and_exits_one_on_a_mismatch() {

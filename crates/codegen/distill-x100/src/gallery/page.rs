@@ -93,7 +93,9 @@ pub fn startable_address(address: &str) -> bool {
     is_local_host(host)
 }
 
-/// Node's `pathToFileURL(path).href` for the paths a run folder holds.
+/// Node's `pathToFileURL(path).href` for the paths a run folder holds. The bytes it
+/// leaves alone are the ones Node leaves alone: `@ ( ) + ,` and the rest stay, and
+/// `~` is encoded.
 pub(crate) fn file_url(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]
@@ -1037,10 +1039,18 @@ mod tests {
     }
 
     #[test]
-    fn a_file_url_encodes_what_a_browser_would() {
+    fn a_file_url_encodes_what_node_path_to_file_url_encodes() {
         assert_eq!(
             file_url(Path::new("/tmp/a b#c%.png")),
             "file:///tmp/a%20b%23c%25.png"
+        );
+        assert_eq!(
+            file_url(Path::new("/tmp/a(@)+,;=!$&*'~.png")),
+            "file:///tmp/a(@)+,;=!$&*'%7E.png"
+        );
+        assert_eq!(
+            file_url(Path::new("/tmp/a?[]{}|^`\"<>:\\x.png")),
+            "file:///tmp/a%3F%5B%5D%7B%7D%7C%5E%60%22%3C%3E:%5Cx.png"
         );
         assert_eq!(file_url(Path::new("/tmp/ü.png")), "file:///tmp/%C3%BC.png");
         assert_eq!(

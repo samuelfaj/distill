@@ -29,13 +29,9 @@ fn needs_cmd(command: &str) -> bool {
             || matches!(command.to_ascii_lowercase().as_str(), "npm" | "npx"))
 }
 
-fn invocation(command: &str, args: &[&str]) -> (String, Vec<String>) {
-    if !needs_cmd(command) {
-        return (
-            command.to_owned(),
-            args.iter().map(|arg| (*arg).to_owned()).collect(),
-        );
-    }
+/// The one line cmd.exe runs, quoted as upstream's `spawnSync` with
+/// `windowsVerbatimArguments` hands it over.
+fn cmd_line(command: &str, args: &[&str]) -> String {
     let head = if command
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
@@ -44,18 +40,54 @@ fn invocation(command: &str, args: &[&str]) -> (String, Vec<String>) {
     } else {
         cmd_quote(command)
     };
-    let line = format!(
+    format!(
         "\"{}\"",
         std::iter::once(head)
             .chain(args.iter().map(|arg| cmd_quote(arg)))
             .collect::<Vec<_>>()
             .join(" ")
-    );
+    )
+}
+
+fn invocation(command: &str, args: &[&str]) -> (String, Vec<String>) {
+    if !needs_cmd(command) {
+        return (
+            command.to_owned(),
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
+        );
+    }
     let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
     (
         comspec,
-        vec!["/d".to_owned(), "/s".to_owned(), "/c".to_owned(), line],
+        vec![
+            "/d".to_owned(),
+            "/s".to_owned(),
+            "/c".to_owned(),
+            cmd_line(command, args),
+        ],
     )
+}
+
+/// Adds the arguments as Node's `windowsVerbatimArguments` does: cmd.exe gets the
+/// command line it was given, with its own quotes, not a re-quoted one.
+fn apply_argv(command: &mut Command, file: &str, argv: &[String]) {
+    #[cfg(windows)]
+    if is_cmd(file) {
+        if let Some((line, rest)) = argv.split_last() {
+            command.args(rest);
+            use std::os::windows::process::CommandExt;
+            command.raw_arg(line);
+            return;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = file;
+    command.args(argv);
+}
+
+#[cfg(windows)]
+fn is_cmd(file: &str) -> bool {
+    file.eq_ignore_ascii_case(&std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned()))
 }
 
 /// Runs a program and waits for it, the way `spawnSync` does.
@@ -65,8 +97,8 @@ fn invocation(command: &str, args: &[&str]) -> (String, Vec<String>) {
 )]
 pub fn run_program(command: &str, args: &[&str], cwd: Option<&Path>) -> std::io::Result<Output> {
     let (file, argv) = invocation(command, args);
-    let mut process = Command::new(file);
-    process.args(&argv);
+    let mut process = Command::new(&file);
+    apply_argv(&mut process, &file, &argv);
     if let Some(cwd) = cwd {
         process.current_dir(cwd);
     }
@@ -198,7 +230,7 @@ pub fn spawn_shell(script: &str, options: ShellOptions) -> Result<Child, Fail> {
         }
     }
     let mut command = Command::new(&file);
-    command.args(&args);
+    apply_argv(&mut command, &file, &args);
     if let Some(cwd) = &options.cwd {
         command.current_dir(cwd);
     }
@@ -443,6 +475,15 @@ mod tests {
         let (file, args) = shell_invocation("echo hi", false).expect("shell");
         assert!(file == "sh" || file.ends_with("sh.exe") || file.ends_with("sh"));
         assert_eq!(args, ["-c", "echo hi"]);
+    }
+
+    #[test]
+    fn the_cmd_line_carries_its_own_quotes_to_cmd_exe() {
+        assert_eq!(cmd_line("npm", &["run", "dev"]), "\"npm \"run\" \"dev\"\"");
+        assert_eq!(
+            cmd_line("C:\\a b\\tool.cmd", &["x"]),
+            "\"\"C:\\a b\\tool.cmd\" \"x\"\""
+        );
     }
 
     #[test]

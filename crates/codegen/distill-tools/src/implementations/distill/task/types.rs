@@ -21,10 +21,10 @@
 
 use std::sync::Arc;
 
+use distill_tool_types::{SubagentCapabilityMode, SubagentIsolationMode, WaitMode};
 use educe::Educe;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use distill_tool_types::{SubagentCapabilityMode, SubagentIsolationMode, WaitMode};
 
 use crate::register_resource;
 
@@ -291,8 +291,8 @@ impl ExecutionPolicy {
             SubagentDepth::Default => self.off_max_depth,
             SubagentDepth::One => self.max_depth.min(self.off_max_depth).min(1),
             SubagentDepth::Max => self.max_depth,
-            // A 100x night's children start their own judges.
-            SubagentDepth::Two => self.max_depth.max(2),
+            // A 100x night's children start their own judges, up to the user's ceiling.
+            SubagentDepth::Two => self.max_depth.min(2),
             SubagentDepth::None => return 0,
         };
         self.explicit_nesting_ceiling
@@ -1181,11 +1181,7 @@ impl std::fmt::Debug for SubagentForegroundWait {
     }
 }
 
-register_resource!(
-    "distill",
-    "SubagentForegroundWait",
-    SubagentForegroundWait
-);
+register_resource!("distill", "SubagentForegroundWait", SubagentForegroundWait);
 
 /// Carries the current parent prompt/turn ID for TaskTool subagent scoping. Set by distill-shell
 /// immediately before a prompt turn begins executing so subagents launched during that turn can be
@@ -1331,6 +1327,29 @@ mod tests {
         );
     }
 
+    /// 100x asks for two levels, but `max_depth` is the user's ceiling: a
+    /// lower value stays. An explicit user ask still lifts it afterwards.
+    #[test]
+    fn two_levels_never_raise_the_users_depth_ceiling() {
+        use super::ExecutionPolicy;
+        use distill_tool_types::{AtomicExecutionMode, ExecutionMode, V2Modes};
+        let depth = |max_depth, ceiling| {
+            ExecutionPolicy {
+                mode: std::sync::Arc::new(AtomicExecutionMode::new(ExecutionMode::X100)),
+                max_depth,
+                off_max_depth: max_depth,
+                v2: V2Modes::default(),
+                explicit_nesting_ceiling: ceiling,
+                capability_ceiling: None,
+                allowed_subagent_types: None,
+            }
+            .effective_max_depth()
+        };
+        assert_eq!(depth(1, None), 1, "a user ceiling of one stays one");
+        assert_eq!(depth(2, None), 2);
+        assert_eq!(depth(1, Some(2)), 2, "an explicit ask still lifts the cap");
+    }
+
     #[test]
     fn read_only_filter_prunes_orphaned_background_task_tools() {
         let mut config = ToolServerConfig {
@@ -1350,11 +1369,7 @@ mod tests {
         let ids: Vec<&str> = config.tools.iter().map(|tc| tc.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec![
-                "Distill:read_file",
-                "Distill:list_dir",
-                "Distill:grep",
-            ]
+            vec!["Distill:read_file", "Distill:list_dir", "Distill:grep",]
         );
     }
 

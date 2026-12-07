@@ -22,6 +22,9 @@ sha2 = { workspace = true }
 signal-hook = { workspace = true }
 tungstenite = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }

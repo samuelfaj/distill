@@ -5197,6 +5197,7 @@ dependencies = [
  "dunce",
  "hmac",
  "image",
+ "libc",
  "pretty_assertions",
  "rand 0.9.5",
  "regex",

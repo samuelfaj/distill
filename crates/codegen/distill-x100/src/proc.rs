@@ -323,7 +323,8 @@ pub fn kill_tree(pid: u32) -> bool {
 }
 
 /// Whether a process with this pid exists, as upstream's `process.kill(pid, 0)`
-/// answers: `kill -0` on Unix, the process table on Windows.
+/// answers: `kill(pid, 0)` on Unix, the process table on Windows. A `kill` that
+/// fails with EPERM still found the process, so it is alive.
 #[allow(
     clippy::disallowed_methods,
     reason = "the process table is queried; no child outlives the query"
@@ -341,13 +342,31 @@ pub fn process_alive(pid: u32) -> bool {
         return output.status.success()
             && String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""));
     }
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    #[cfg(unix)]
+    {
+        // A pid that does not fit `pid_t` is not a process; -1 would mean every process.
+        if pid > libc::pid_t::MAX as u32 {
+            return false;
+        }
+        let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        let errno = (result != 0).then(|| std::io::Error::last_os_error().raw_os_error());
+        return alive_from(result, errno.flatten());
+    }
+    #[cfg(not(unix))]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+#[cfg(unix)]
+fn alive_from(result: i32, errno: Option<i32>) -> bool {
+    result == 0 || errno == Some(libc::EPERM)
 }
 
 #[allow(
@@ -526,6 +545,14 @@ mod tests {
         let pid = child.id();
         let _ = child.wait();
         assert!(!process_alive(pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_permission_error_from_kill_still_means_the_process_exists() {
+        assert!(alive_from(-1, Some(libc::EPERM)));
+        assert!(!alive_from(-1, Some(libc::ESRCH)));
+        assert!(alive_from(0, None));
     }
 
     #[test]

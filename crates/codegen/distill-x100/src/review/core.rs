@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
+use serde::ser::{SerializeMap, Serializer};
 use serde_json::{Map, Value, json};
 
 use super::rounds::{self, TriageOutcome, TriageSummary};
@@ -58,15 +59,41 @@ static CHECKABLE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("checkable")
 });
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub id: String,
     pub severity: String,
     pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#where: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
+    detail_order: Vec<String>,
+}
+
+impl Serialize for Finding {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("id", &self.id)?;
+        map.serialize_entry("severity", &self.severity)?;
+        map.serialize_entry("title", &self.title)?;
+        for key in &self.detail_order {
+            match key.as_str() {
+                "where" => {
+                    if let Some(value) = &self.r#where {
+                        map.serialize_entry("where", value)?;
+                    }
+                }
+                _ => {
+                    if let Some(value) = &self.evidence {
+                        map.serialize_entry("evidence", value)?;
+                    }
+                }
+            }
+        }
+        map.end()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -112,28 +139,33 @@ pub fn parse_findings(text: &str) -> ParsedFindings {
                     let said = detail[2].trim_start_matches([' ', '\t', '*']).trim();
                     waiting = None;
                     let finding = &mut parsed.findings[index];
-                    let slot = if key == "where" {
-                        &mut finding.r#where
+                    let missing = if key == "where" {
+                        finding.r#where.is_none()
                     } else {
-                        &mut finding.evidence
+                        finding.evidence.is_none()
                     };
-                    if slot.is_none() {
+                    if missing {
                         if said.is_empty() {
                             waiting = Some(key);
                         } else {
-                            *slot = Some(said.to_owned());
+                            if key == "where" {
+                                finding.r#where = Some(said.to_owned());
+                            } else {
+                                finding.evidence = Some(said.to_owned());
+                            }
+                            finding.detail_order.push(key);
                         }
                     }
                 } else if waiting.is_some() && !line.trim().is_empty() {
                     if !FIX_LINE.is_match(line) {
                         let key = waiting.clone().unwrap_or_default();
                         let finding = &mut parsed.findings[index];
-                        let slot = if key == "where" {
-                            &mut finding.r#where
+                        if key == "where" {
+                            finding.r#where = Some(line.trim().to_owned());
                         } else {
-                            &mut finding.evidence
-                        };
-                        *slot = Some(line.trim().to_owned());
+                            finding.evidence = Some(line.trim().to_owned());
+                        }
+                        finding.detail_order.push(key);
                     }
                     waiting = None;
                 }
@@ -183,6 +215,7 @@ pub fn parse_findings(text: &str) -> ParsedFindings {
             },
             r#where: None,
             evidence: None,
+            detail_order: Vec::new(),
         });
         current = Some(parsed.findings.len() - 1);
     }
@@ -274,17 +307,45 @@ pub fn parse_triage(text: &str) -> ParsedTriage {
     parsed
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriageRow {
     pub id: String,
     pub severity: String,
     pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#where: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
     pub decision: Option<String>,
     pub reason: String,
+    detail_order: Vec<String>,
+}
+
+impl Serialize for TriageRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("id", &self.id)?;
+        map.serialize_entry("severity", &self.severity)?;
+        map.serialize_entry("title", &self.title)?;
+        for key in &self.detail_order {
+            match key.as_str() {
+                "where" => {
+                    if let Some(value) = &self.r#where {
+                        map.serialize_entry("where", value)?;
+                    }
+                }
+                _ => {
+                    if let Some(value) = &self.evidence {
+                        map.serialize_entry("evidence", value)?;
+                    }
+                }
+            }
+        }
+        map.serialize_entry("decision", &self.decision)?;
+        map.serialize_entry("reason", &self.reason)?;
+        map.end()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -374,6 +435,7 @@ pub fn check_triage(root: &Path) -> TriageCheck {
             evidence: finding.evidence.clone(),
             decision: entry.map(|entry| entry.decision.clone()),
             reason: entry.map(|entry| entry.reason.clone()).unwrap_or_default(),
+            detail_order: finding.detail_order.clone(),
         });
     }
     let untriaged: Vec<String> = rows
@@ -938,6 +1000,22 @@ mod tests {
             ),
             (2, 1, 1, 0)
         );
+    }
+
+    #[test]
+    fn triage_json_keeps_the_detail_order_the_reviewer_wrote() {
+        let boxed = project(&[
+            (
+                "findings.md",
+                "## F1 [major] One\nEvidence: saw it\nWhere: the menu\n",
+            ),
+            ("triage.md", "F1 accept. fixed in a1b2c3d\n"),
+        ]);
+        let check = check_triage(boxed.path());
+        let row = serde_json::to_string(&check.rows[0]).expect("row");
+        let evidence = row.find("\"evidence\"").expect("evidence");
+        let at = row.find("\"where\"").expect("where");
+        assert!(evidence < at, "{row}");
     }
 
     #[test]

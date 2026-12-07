@@ -36,13 +36,13 @@ pub(crate) fn voice_of(text: &str) -> Voice {
         .count()
         + regex(
             &S_CONTRACTION,
-            r"\b(?:it|that|there|here|what|who|let|he|she)['’]s\b",
+            r"(?-u:\b)(?:it|that|there|here|what|who|let|he|she)['’]s(?-u:\b)",
         )
         .find_iter(text)
         .count();
     let first_person = regex(
         &FIRST,
-        r"\b(?:I|I['’](?:m|ve|ll|d)|[Mm]e|[Mm]y|[Mm]ine|[Mm]yself|[Ww]e|[Ww]e['’](?:re|ve|ll|d)|[Oo]ur|[Oo]urs|[Oo]urselves|[Uu]s)\b",
+        r"(?-u:\b)(?:I|I['’](?:m|ve|ll|d)|[Mm]e|[Mm]y|[Mm]ine|[Mm]yself|[Ww]e|[Ww]e['’](?:re|ve|ll|d)|[Oo]ur|[Oo]urs|[Oo]urselves|[Uu]s)(?-u:\b)",
     )
     .find_iter(text)
     .count();

@@ -125,28 +125,28 @@ fn mask_for_audit(value: &str) -> String {
     let patterns = PATTERNS.get_or_init(|| {
         [
             (
-                r"(?:^|[^\p{L}\p{N}_])__[A-Za-z0-9][\w-]*(?:__[\w-]+)*__(?:$|[^\p{L}\p{N}_])",
+                r"(?:^|[^\p{L}\p{N}_])__[A-Za-z0-9][A-Za-z0-9_-]*(?:__[A-Za-z0-9_-]+)*__(?:$|[^\p{L}\p{N}_])",
                 " ",
             ),
             (r"%[A-Za-z_][A-Za-z0-9_]*%", "X"),
-            (r"%\d{1,2}(?:![^!\s]+!)?", "X"),
+            (r"%(?-u:\d){1,2}(?:![^!\s]+!)?", "X"),
             (r"\$[A-Z][A-Z0-9_]*\$", "X"),
-            (r"\\[VNPvnp]\[\d+\]", "X"),
+            (r"\\[VNPvnp]\[(?-u:\d)+\]", "X"),
             (r"\\[Gg](?:[^A-Za-z]|$)", "X"),
             (r"\$t\([^()\n]*\)", "X"),
-            (r"%\([A-Za-z_][\w.]*\)[-+0#]*\d*(?:\.\d+)?[sdifuxXeEgGcr]", "X"),
-            (r"%<[A-Za-z_][\w.]*>[-+0#]*\d*(?:\.\d+)?[sdifuxXeEgGcpn]", "X"),
-            (r"%\{[A-Za-z_][\w.]*\}", "X"),
+            (r"%\([A-Za-z_][A-Za-z0-9_.]*\)[-+0#]*(?-u:\d)*(?:\.(?-u:\d)+)?[sdifuxXeEgGcr]", "X"),
+            (r"%<[A-Za-z_][A-Za-z0-9_.]*>[-+0#]*(?-u:\d)*(?:\.(?-u:\d)+)?[sdifuxXeEgGcpn]", "X"),
+            (r"%\{[A-Za-z_][A-Za-z0-9_.]*\}", "X"),
             (r"\$\{[^{}]*\}", "X"),
             (r"<%=?[^%>]*%>", "X"),
             (r"\[\[[^\[\]]+\]\]", "X"),
-            (r"%[-+0#]*\d*(?:\.\d+)?(?:[sdifuxXeEgGcpn@]|(?:hh|h|ll|l|L|q|j|z|t)[sdifuxXeEgGcpn])", "X"),
+            (r"%[-+0#]*(?-u:\d)*(?:\.(?-u:\d)+)?(?:[sdifuxXeEgGcpn@]|(?:hh|h|ll|l|L|q|j|z|t)[sdifuxXeEgGcpn])", "X"),
             (r"§[0-9A-Za-z!]", ""),
             (r"\|c[0-9A-Fa-f]{8}", ""),
             (r"\|[rnh](?:[^a-z]|$)", ""),
             (r"\|H[^|\n]*\|h", ""),
             (r"\|T[^|\n]*\|t", ""),
-            (r"\\[CIci]\[\d+\]", ""),
+            (r"\\[CIci]\[(?-u:\d)+\]", ""),
             (r"\\[.|!^<>{}$]", ""),
             (r"</?[A-Za-z][^<>]*>", ""),
             (r"(?i)\[/?(?:b|i|u|color[^\[\]]*)\]", ""),
@@ -167,7 +167,7 @@ fn prepare(key: &str, value: &str) -> Prepared {
     static SPACE: OnceLock<Regex> = OnceLock::new();
     static SENTENCE_END: OnceLock<Regex> = OnceLock::new();
     let color = COLOR.get_or_init(|| {
-        Regex::new(r"\[(?:\/?[a-z][\w-]*(?:[= ][^\]\n]*)?|#[0-9A-Fa-f]{3,8})?\]").unwrap()
+        Regex::new(r"\[(?:\/?[a-z][A-Za-z0-9_-]*(?:[= ][^\]\n]*)?|#[0-9A-Fa-f]{3,8})?\]").unwrap()
     });
     let space = SPACE.get_or_init(|| Regex::new(r"\s+").unwrap());
     let text = clean_inline(&mask_for_audit(value));
@@ -225,7 +225,7 @@ fn all_x_word_digit(word: &str) -> bool {
 fn acronym_shape(word: &str) -> bool {
     static SHAPE: OnceLock<Regex> = OnceLock::new();
     SHAPE
-        .get_or_init(|| Regex::new(r"^[A-Z0-9]{2,}\W*$").unwrap())
+        .get_or_init(|| Regex::new(r"^[A-Z0-9]{2,}[^A-Za-z0-9_]*$").unwrap())
         .is_match(word)
 }
 
@@ -668,7 +668,7 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
             });
         }
 
-        let please = PLEASE.get_or_init(|| Regex::new(r"(?i)\bplease\b").unwrap());
+        let please = PLEASE.get_or_init(|| Regex::new(r"(?i)(?-u:\b)please(?-u:\b)").unwrap());
         let polite: Vec<usize> = messages
             .iter()
             .copied()
@@ -792,7 +792,7 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
     }
 
     static STRAIGHT: OnceLock<Regex> = OnceLock::new();
-    let straight_re = STRAIGHT.get_or_init(|| Regex::new(r"\w'\w").unwrap());
+    let straight_re = STRAIGHT.get_or_init(|| Regex::new(r"(?-u:\w)'(?-u:\w)").unwrap());
     let straight: Vec<usize> = all
         .iter()
         .copied()
@@ -869,8 +869,8 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
     findings.extend(terminology_findings(&prepared));
 
     if !prose {
-        let we = WE.get_or_init(|| Regex::new(r"(?i)\b(?:we|our|us|we're|we've)\b").unwrap());
-        let you = YOU.get_or_init(|| Regex::new(r"(?i)\b(?:you|your|you're|you've)\b").unwrap());
+        let we = WE.get_or_init(|| Regex::new(r"(?i)(?-u:\b)(?:we|our|us|we're|we've)(?-u:\b)").unwrap());
+        let you = YOU.get_or_init(|| Regex::new(r"(?i)(?-u:\b)(?:you|your|you're|you've)(?-u:\b)").unwrap());
         let we_count = prepared
             .iter()
             .filter(|entry| we.is_match(&entry.text))
@@ -885,7 +885,7 @@ fn audit_entries(entries: &[(String, String)], prose: bool) -> Report {
         });
         if we_count >= 3 && you_count >= 3 {
             static MIXED: OnceLock<Regex> = OnceLock::new();
-            let mixed_re = MIXED.get_or_init(|| Regex::new(r"(?i)\bwe\b|\bour\b").unwrap());
+            let mixed_re = MIXED.get_or_init(|| Regex::new(r"(?i)(?-u:\b)we(?-u:\b)|(?-u:\b)our(?-u:\b)").unwrap());
             let mixed: Vec<usize> = all
                 .iter()
                 .copied()

@@ -136,10 +136,10 @@ const LANDSCAPE_WORDS: &[&str] = &[
     "layout",
     "format",
     "view",
-    "photo\\w*",
-    "paint\\w*",
-    "architect\\w*",
-    "design\\w*",
+    "photo(?-u:\\w*)",
+    "paint(?-u:\\w*)",
+    "architect(?-u:\\w*)",
+    "design(?-u:\\w*)",
 ];
 const FOSTER_WORDS: &[&str] = &[
     "care", "child", "children", "home", "homes", "parent", "parents", "family", "mother",
@@ -221,9 +221,9 @@ const VOCAB: &[Entry] = &[
     forbid("medium", r"foster(?:s|ed|ing)?", FOSTER_WORDS),
     not_preceded(r"harness(?:es|ed|ing)?", HARNESS_WORDS),
     entry("medium", r"prioriti[sz](?:e|es|ed|ing)"),
-    skipped("medium", r"unlock(?:s|ed|ing)? (?:the |your |its |their |new |full |hidden )?(?:potential|power|value|insights?|possibilities|opportunit\w+|secrets?|growth|creativity|success|benefits|capabilit\w+)", &["ui", "narrative"]),
-    skipped("medium", r"elevat(?:e|es|ed|ing) (?:your|the|our|their|its|his|her) (?:\w+ )?(?:experience|game|brand|workflow|productivity|content|business|skills?|performance|presence|strategy|understanding|standards?|quality|efforts?|work)", &["narrative"]),
-    skipped("medium", r"navigat(?:e|es|ed|ing) (?:the |this |these |those |your |through )?(?:complex\w*|challeng\w*|landscape|world|waters|maze|nuances?|intricac\w+|ever|changing|uncertain\w*|difficult\w*|journey|terrain|labyrinth)", &["ui"]),
+    skipped("medium", r"unlock(?:s|ed|ing)? (?:the |your |its |their |new |full |hidden )?(?:potential|power|value|insights?|possibilities|opportunit(?-u:\w)+|secrets?|growth|creativity|success|benefits|capabilit(?-u:\w)+)", &["ui", "narrative"]),
+    skipped("medium", r"elevat(?:e|es|ed|ing) (?:your|the|our|their|its|his|her) (?:(?-u:\w)+ )?(?:experience|game|brand|workflow|productivity|content|business|skills?|performance|presence|strategy|understanding|standards?|quality|efforts?|work)", &["narrative"]),
+    skipped("medium", r"navigat(?:e|es|ed|ing) (?:the |this |these |those |your |through )?(?:complex(?-u:\w)*|challeng(?-u:\w)*|landscape|world|waters|maze|nuances?|intricac(?-u:\w)+|ever|changing|uncertain(?-u:\w)*|difficult(?-u:\w)*|journey|terrain|labyrinth)", &["ui"]),
     entry("soft", r"practical"),
     entry("soft", r"steady"),
     entry("soft", r"clearer"),
@@ -258,7 +258,7 @@ fn compile_vocab(profile: &str) -> Vec<Compiled> {
         if entry.skip.contains(&profile) {
             continue;
         }
-        let source = format!(r"\b{}\b", entry.pattern);
+        let source = format!(r"(?-u:\b){}(?-u:\b)", entry.pattern);
         let pattern = RegexBuilder::new(&source)
             .case_insensitive(true)
             .build()
@@ -266,7 +266,7 @@ fn compile_vocab(profile: &str) -> Vec<Compiled> {
         let follow = match entry.follow {
             Follow::Any => FollowCompiled::Any,
             Follow::Required(words) => {
-                FollowCompiled::Required(format!("^ (?:{})\\b", words.join("|")))
+                FollowCompiled::Required(format!("^ (?:{})(?-u:\\b)", words.join("|")))
             }
             Follow::Forbidden(words) => {
                 FollowCompiled::Forbidden(format!("^ (?:{})", words.join("|")))
@@ -553,7 +553,7 @@ pub fn nominalization(noun: &str) -> Option<&'static str> {
 pub fn nominalization_pattern() -> String {
     let keys: Vec<&str> = NOMINALIZATIONS.iter().map(|(key, _)| *key).collect();
     format!(
-        r"\b(?:make|makes|made|making|take|takes|took|taking|give|gives|gave|giving|perform|performs|performed|performing|conduct|conducts|conducted|conducting|carry out|carries out|carried out|carrying out|undertake|undertakes|undertook|provide|provides|provided|providing|offer|offers|offered|offering|reach|reaches|reached|reaching|come to|comes to|came to|have|has|had|having)\s+(?:a|an|the)\s+(?:\w+\s+)?({})\b",
+        r"(?-u:\b)(?:make|makes|made|making|take|takes|took|taking|give|gives|gave|giving|perform|performs|performed|performing|conduct|conducts|conducted|conducting|carry out|carries out|carried out|carrying out|undertake|undertakes|undertook|provide|provides|provided|providing|offer|offers|offered|offering|reach|reaches|reached|reaching|come to|comes to|came to|have|has|had|having)\s+(?:a|an|the)\s+(?:(?-u:\w)+\s+)?({})(?-u:\b)",
         keys.join("|")
     )
 }

@@ -49,14 +49,14 @@ pub(crate) fn prose_sentences(source: &str, file: Option<&str>) -> Vec<Sentence>
     static URL_TOKEN: OnceLock<Regex> = OnceLock::new();
     static LIST_MARKER: OnceLock<Regex> = OnceLock::new();
     static LETTER: OnceLock<Regex> = OnceLock::new();
-    let code_mark = regex(&CODE_MARK, r"\bCODE\b");
-    let url_mark = regex(&URL_MARK, r"\bURL\b");
-    let mark = regex(&MARK, r"\bCODE\b|\bURL\b");
+    let code_mark = regex(&CODE_MARK, r"(?-u:\b)CODE(?-u:\b)");
+    let url_mark = regex(&URL_MARK, r"(?-u:\b)URL(?-u:\b)");
+    let mark = regex(&MARK, r"(?-u:\b)CODE(?-u:\b)|(?-u:\b)URL(?-u:\b)");
     let url_token = regex(
         &URL_TOKEN,
-        r"<(?:https?|mailto):[^<>]+>|https?://[^\s)\]>]+|\bURL\b",
+        r"<(?:https?|mailto):[^<>]+>|https?://[^\s)\]>]+|(?-u:\b)URL(?-u:\b)",
     );
-    let list_marker = regex(&LIST_MARKER, r"^\d{1,3}[.)]$");
+    let list_marker = regex(&LIST_MARKER, r"^(?-u:\d){1,3}[.)]$");
     let letter = regex(&LETTER, r"\p{L}");
     let line_paragraphs = !prose_file(file) && super::markdown::lines_are_paragraphs(source);
     let blocks = parse_document(source, line_paragraphs);
@@ -195,7 +195,7 @@ fn instruction_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         RegexBuilder::new(&format!(
-            r"^(?:(?:please|then|also|first|next|finally)[, ]+)?(?:{})\b",
+            r"^(?:(?:please|then|also|first|next|finally)[, ]+)?(?:{})(?-u:\b)",
             INSTRUCTION_VERBS.join("|")
         ))
         .case_insensitive(true)
@@ -212,12 +212,12 @@ pub(crate) fn claim_tags(sentence: &str) -> Vec<&'static str> {
     static COMPARISON: OnceLock<Regex> = OnceLock::new();
     static NAME: OnceLock<Regex> = OnceLock::new();
     let mut tags = Vec::new();
-    if regex(&NUMBER, r"\d").is_match(sentence) {
+    if regex(&NUMBER, r"(?-u:\d)").is_match(sentence) {
         tags.push("number");
     }
     if insensitive(
         &CAUSE,
-        r"\b(?:because|since|so that|therefore|thus|hence|due to|as a result|leads? to|results? in|caused? by|which means|that means)\b",
+        r"(?-u:\b)(?:because|since|so that|therefore|thus|hence|due to|as a result|leads? to|results? in|caused? by|which means|that means)(?-u:\b)",
     )
     .is_match(sentence)
     {
@@ -225,7 +225,7 @@ pub(crate) fn claim_tags(sentence: &str) -> Vec<&'static str> {
     }
     if insensitive(
         &CONDITION,
-        r"\b(?:if|unless|provided that|as long as|whenever|until|only when|only after|only if)\b",
+        r"(?-u:\b)(?:if|unless|provided that|as long as|whenever|until|only when|only after|only if)(?-u:\b)",
     )
     .is_match(sentence)
     {
@@ -233,14 +233,14 @@ pub(crate) fn claim_tags(sentence: &str) -> Vec<&'static str> {
     }
     let obligation = insensitive(
         &OBLIGATION,
-        r"\b(?:must|required?|requires?|should|needs? to|have to|has to|never|always|do not|don['’]t|cannot|forbidden|mandatory)\b",
+        r"(?-u:\b)(?:must|required?|requires?|should|needs? to|have to|has to|never|always|do not|don['’]t|cannot|forbidden|mandatory)(?-u:\b)",
     );
     if obligation.is_match(sentence) || instruction_regex().is_match(sentence) {
         tags.push("obligation");
     }
     if insensitive(
         &COMPARISON,
-        r"\b(?:more|less|fewer|faster|slower|better|worse|smaller|larger|bigger|cheaper|lighter|higher|lower|than|compared (?:to|with)|unlike|best|worst|fastest|slowest|lightest|smallest|largest|cheapest)\b",
+        r"(?-u:\b)(?:more|less|fewer|faster|slower|better|worse|smaller|larger|bigger|cheaper|lighter|higher|lower|than|compared (?:to|with)|unlike|best|worst|fastest|slowest|lightest|smallest|largest|cheapest)(?-u:\b)",
     )
     .is_match(sentence)
     {

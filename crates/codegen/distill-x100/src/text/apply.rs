@@ -110,7 +110,7 @@ fn apply_edits(
         return apply_structured(source, format, edits, column);
     }
     static LINE: OnceLock<Regex> = OnceLock::new();
-    let pattern = LINE.get_or_init(|| Regex::new(r"^line (\d+)$").unwrap());
+    let pattern = LINE.get_or_init(|| Regex::new(r"^line ((?-u:\d)+)$").unwrap());
     let mut lines: Vec<String> = source.split('\n').map(str::to_owned).collect();
     for (key, value) in edits {
         let index = pattern

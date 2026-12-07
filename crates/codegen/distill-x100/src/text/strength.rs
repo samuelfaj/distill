@@ -12,20 +12,20 @@ use super::voice::Collector;
 const CLASSES: [(&str, &str); 5] = [
     (
         "forbidden",
-        r"\b(?:must|shall|may)\s+not\b|\bmustn['’]t\b|\bshan['’]t\b|\b(?:is|are)\s+not\s+(?:allowed|permitted)\s+to\b|\bcannot\b|\bcan\s+not\b|\bcan['’]t\b",
+        r"(?-u:\b)(?:must|shall|may)\s+not(?-u:\b)|(?-u:\b)mustn['’]t(?-u:\b)|(?-u:\b)shan['’]t(?-u:\b)|(?-u:\b)(?:is|are)\s+not\s+(?:allowed|permitted)\s+to(?-u:\b)|(?-u:\b)cannot(?-u:\b)|(?-u:\b)can\s+not(?-u:\b)|(?-u:\b)can['’]t(?-u:\b)",
     ),
     (
         "discouraged",
-        r"\bshould\s+not\b|\bshouldn['’]t\b|\bought\s+not\s+to\b",
+        r"(?-u:\b)should\s+not(?-u:\b)|(?-u:\b)shouldn['’]t(?-u:\b)|(?-u:\b)ought\s+not\s+to(?-u:\b)",
     ),
     (
         "required",
-        r"\bmust\b|\bshall\b|\b(?:have|has|had)\s+to\b|\bneeds?\s+to\b|\brequired\s+to\b",
+        r"(?-u:\b)must(?-u:\b)|(?-u:\b)shall(?-u:\b)|(?-u:\b)(?:have|has|had)\s+to(?-u:\b)|(?-u:\b)needs?\s+to(?-u:\b)|(?-u:\b)required\s+to(?-u:\b)",
     ),
-    ("recommended", r"\bshould\b|\bought\s+to\b|\bhad\s+better\b"),
+    ("recommended", r"(?-u:\b)should(?-u:\b)|(?-u:\b)ought\s+to(?-u:\b)|(?-u:\b)had\s+better(?-u:\b)"),
     (
         "permitted",
-        r"\bmay\b|\bcan\b|\b(?:allowed|permitted)\s+to\b",
+        r"(?-u:\b)may(?-u:\b)|(?-u:\b)can(?-u:\b)|(?-u:\b)(?:allowed|permitted)\s+to(?-u:\b)",
     ),
 ];
 
@@ -112,14 +112,14 @@ fn phrase_regexes() -> &'static [(Regex, &'static str)] {
     static RE: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     RE.get_or_init(|| {
         [
-            (r"\bat\s+least\b", "atleast"),
-            (r"\bat\s+most\b", "atmost"),
+            (r"(?-u:\b)at\s+least(?-u:\b)", "atleast"),
+            (r"(?-u:\b)at\s+most(?-u:\b)", "atmost"),
             (
-                r"\b(?:turn|turns|turned|turning|switch|switches|switched|switching)\s+on\b",
+                r"(?-u:\b)(?:turn|turns|turned|turning|switch|switches|switched|switching)\s+on(?-u:\b)",
                 "turnon",
             ),
             (
-                r"\b(?:turn|turns|turned|turning|switch|switches|switched|switching)\s+off\b",
+                r"(?-u:\b)(?:turn|turns|turned|turning|switch|switches|switched|switching)\s+off(?-u:\b)",
                 "turnoff",
             ),
         ]
@@ -223,7 +223,7 @@ fn is_month(text: &str, start: usize, word: &str) -> bool {
     static BEFORE: OnceLock<Regex> = OnceLock::new();
     let before_re = BEFORE.get_or_init(|| {
         RegexBuilder::new(
-            r"\b(?:in|on|of|since|until|by|from|during|last|next|early|late|mid|through|every)\s+$",
+            r"(?-u:\b)(?:in|on|of|since|until|by|from|during|last|next|early|late|mid|through|every)\s+$",
         )
         .case_insensitive(true)
         .build()

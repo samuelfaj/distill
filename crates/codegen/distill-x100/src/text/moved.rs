@@ -117,10 +117,10 @@ fn units_of(text: &str) -> Vec<String> {
     if !text.contains(|c: char| c.is_ascii_digit()) {
         return Vec::new();
     }
-    let after = regex(&AFTER, r"\d(?:[\d,.]*\d)?[ \t]?(°?[A-Za-z]+)");
+    let after = regex(&AFTER, r"(?-u:\d)(?:[0-9,.]*(?-u:\d))?[ \t]?(°?[A-Za-z]+)");
     let rate = regex(
         &RATE,
-        r"(?i)(?:\bper|\beach|\bevery|\ba|\ban|/)[ \t]?([A-Za-z]+)",
+        r"(?i)(?:(?-u:\b)per|(?-u:\b)each|(?-u:\b)every|(?-u:\b)a|(?-u:\b)an|/)[ \t]?([A-Za-z]+)",
     );
     let mut found = Vec::new();
     for caps in after.captures_iter(text) {
@@ -178,7 +178,7 @@ fn facts_of(text: &str, lower: &HashSet<String>) -> Vec<String> {
     static EMAIL: OnceLock<Regex> = OnceLock::new();
     static BRACES: OnceLock<Regex> = OnceLock::new();
     let url_re = regex(&URL, r#"https?://[^\s)\]>"'|]+"#);
-    let email_re = regex(&EMAIL, r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+");
+    let email_re = regex(&EMAIL, r"[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+");
     let urls: Vec<String> = url_re
         .find_iter(text)
         .map(|m| {
@@ -204,7 +204,7 @@ fn facts_of(text: &str, lower: &HashSet<String>) -> Vec<String> {
         }
         out
     };
-    let plain = regex(&BRACES, r"\{[^{}\n]*\}|%\d*\$?[sdif@]").replace_all(&plain, " ");
+    let plain = regex(&BRACES, r"\{[^{}\n]*\}|%(?-u:\d)*\$?[sdif@]").replace_all(&plain, " ");
     let mut names = Vec::new();
     for m in name_regex().find_iter(&plain) {
         let before = plain[..m.start()].chars().next_back();
@@ -357,7 +357,7 @@ fn in_order(sentence: &str) -> Vec<String> {
     static VALUE: OnceLock<Regex> = OnceLock::new();
     regex(
         &VALUE,
-        r"`[^`\n]*`|\{[^{}\n]*\}|%\d*\$?[sdif@]|\d+(?:[.,]\d+)*",
+        r"`[^`\n]*`|\{[^{}\n]*\}|%(?-u:\d)*\$?[sdif@]|(?-u:\d)+(?:[.,](?-u:\d)+)*",
     )
     .find_iter(sentence)
     .map(|m| m.as_str().replace(',', ""))

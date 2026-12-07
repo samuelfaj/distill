@@ -67,12 +67,12 @@ impl Stems {
 
 fn word_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\d+(?:[.,]\d+)+|[\p{L}\p{N}]+(?:['’][\p{L}]+)?").unwrap())
+    RE.get_or_init(|| Regex::new(r"(?-u:\d)+(?:[.,](?-u:\d)+)+|[\p{L}\p{N}]+(?:['’][\p{L}]+)?").unwrap())
 }
 
 fn code_mark() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\bCODE\b").unwrap())
+    RE.get_or_init(|| Regex::new(r"(?-u:\b)CODE(?-u:\b)").unwrap())
 }
 
 /// The words that carry a sentence, cut to five letters and stripped of function words.

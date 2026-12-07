@@ -292,7 +292,7 @@ impl<'a> Parser<'a> {
     fn read_literal(&mut self) -> Result<(), String> {
         static LITERAL: OnceLock<Regex> = OnceLock::new();
         let re = LITERAL.get_or_init(|| {
-            Regex::new(r"^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)").unwrap()
+            Regex::new(r"^(?:-?(?-u:\d)+(?:\.(?-u:\d)+)?(?:[eE][+-]?(?-u:\d)+)?|true|false|null)").unwrap()
         });
         let window: String = self.source[self.pos..].chars().take(40).collect();
         let Some(found) = re.find(&window) else {
@@ -441,8 +441,8 @@ fn non_prose(value: &str) -> bool {
     let patterns = PATTERNS.get_or_init(|| {
         [
             r"(?i)^https?://",
-            r"^[#@][\w-]+$",
-            r"(?i)^[\w-]+\.(?:png|jpe?g|gif|webp|svg|ogg|wav|mp3|mp4|ttf|otf|json|ya?ml|txt|prefab|asset|tscn|glb|fbx)$",
+            r"^[#@][A-Za-z0-9_-]+$",
+            r"(?i)^[A-Za-z0-9_-]+\.(?:png|jpe?g|gif|webp|svg|ogg|wav|mp3|mp4|ttf|otf|json|ya?ml|txt|prefab|asset|tscn|glb|fbx)$",
             r"^[a-z0-9]+(?:[._/-][a-z0-9]+)+$",
             r"^[a-z0-9_]+$",
             r"^[A-Z0-9_]{3,}$",

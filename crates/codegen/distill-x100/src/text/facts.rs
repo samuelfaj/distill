@@ -148,7 +148,7 @@ fn normalize_number(token: &str) -> String {
 
 fn version_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    regex(&RE, r"\bv?\d+(?:\.\d+){2,}[\w.-]*\b")
+    regex(&RE, r"(?-u:\b)v?(?-u:\d)+(?:\.(?-u:\d)+){2,}[A-Za-z0-9_.-]*(?-u:\b)")
 }
 
 fn number_word_regex() -> &'static Regex {
@@ -159,7 +159,7 @@ fn number_word_regex() -> &'static Regex {
             .map(|(word, _)| *word)
             .collect::<Vec<_>>()
             .join("|");
-        RegexBuilder::new(&format!(r"\b({words})\b"))
+        RegexBuilder::new(&format!(r"(?-u:\b)({words})(?-u:\b)"))
             .case_insensitive(true)
             .build()
             .unwrap()
@@ -245,7 +245,7 @@ fn number_matches(text: &str) -> Vec<(usize, usize)> {
 pub fn numbers_of(text: &str, words: bool) -> Vec<String> {
     static PERCENT: OnceLock<Regex> = OnceLock::new();
     let without_versions = version_regex().replace_all(text, " ");
-    let percent = regex(&PERCENT, r"(?i)(\d)\s*(?:percent|per\s+cent)\b");
+    let percent = regex(&PERCENT, r"(?i)((?-u:\d))\s*(?:percent|per\s+cent)(?-u:\b)");
     let without_versions = percent.replace_all(&without_versions, "$1%").into_owned();
     let mut found = Vec::new();
     for (start, end) in number_matches(&without_versions) {
@@ -604,7 +604,7 @@ fn alternatives() -> &'static Alternatives {
                 percent_named_end,
                 percent_numbered_end,
                 dollar_named_end,
-                |text, start| simple_regex_end(text, start, regex(&RPG_VAR, r"\\[VNPvnp]\[\d+\]")),
+                |text, start| simple_regex_end(text, start, regex(&RPG_VAR, r"\\[VNPvnp]\[(?-u:\d)+\]")),
                 |text, start| {
                     let rest = text[start..].strip_prefix("\\")?;
                     let c = rest.chars().next()?;
@@ -724,11 +724,11 @@ pub fn strip_placeholders(text: &str, strings: bool) -> String {
 }
 
 pub(crate) fn string_markup_source() -> &'static str {
-    r"§[0-9A-Za-z!]|\|c[0-9A-Fa-f]{8}|\|[rnh]|\|H[^|\n]*\|h|\|T[^|\n]*\|t|\\[CIci]\[\d+\]|\\[.|!^<>{}$]"
+    r"§[0-9A-Za-z!]|\|c[0-9A-Fa-f]{8}|\|[rnh]|\|H[^|\n]*\|h|\|T[^|\n]*\|t|\\[CIci]\[(?-u:\d)+\]|\\[.|!^<>{}$]"
 }
 
 pub(crate) fn bracket_markup_source() -> &'static str {
-    r"\[(?:\/?[A-Za-z][\w.!-]*(?:[= ][^\[\]\n]*)?|#[0-9A-Fa-f]{3,8})?\]"
+    r"\[(?:\/?[A-Za-z][A-Za-z0-9_.!-]*(?:[= ][^\[\]\n]*)?|#[0-9A-Fa-f]{3,8})?\]"
 }
 
 pub fn tags_of(text: &str, strings: bool) -> Vec<String> {
@@ -773,14 +773,14 @@ fn identifier_regexes() -> &'static Vec<Regex> {
     static RE: OnceLock<Vec<Regex>> = OnceLock::new();
     RE.get_or_init(|| {
         [
-            r"\b[\w-]{0,100}_[\w-]{0,100}\b",
-            r"\b[\w-]{1,100}(?:\.[A-Za-z][\w-]{0,100})+\b",
-            r"\b[\w.-]{1,100}@[\w-]{1,100}(?:\.[\w-]{1,100})+\b",
-            r"\b[\w.-]{0,100}/[\w./-]{0,100}[._][\w./-]{0,100}\b",
-            r"\b[\w-]{0,100}[a-z][A-Z][\w-]{0,100}\b",
-            r"\b[A-Z]{2,}-\d+\b",
-            r"#[0-9A-Fa-f]{3,8}\b",
-            r"\b[A-Z]\d+[A-Za-z0-9]*\b",
+            r"(?-u:\b)[A-Za-z0-9_-]{0,100}_[A-Za-z0-9_-]{0,100}(?-u:\b)",
+            r"(?-u:\b)[A-Za-z0-9_-]{1,100}(?:\.[A-Za-z][A-Za-z0-9_-]{0,100})+(?-u:\b)",
+            r"(?-u:\b)[A-Za-z0-9_.-]{1,100}@[A-Za-z0-9_-]{1,100}(?:\.[A-Za-z0-9_-]{1,100})+(?-u:\b)",
+            r"(?-u:\b)[A-Za-z0-9_.-]{0,100}/[A-Za-z0-9_./-]{0,100}[._][A-Za-z0-9_./-]{0,100}(?-u:\b)",
+            r"(?-u:\b)[A-Za-z0-9_-]{0,100}[a-z][A-Z][A-Za-z0-9_-]{0,100}(?-u:\b)",
+            r"(?-u:\b)[A-Z]{2,}-(?-u:\d)+(?-u:\b)",
+            r"#[0-9A-Fa-f]{3,8}(?-u:\b)",
+            r"(?-u:\b)[A-Z](?-u:\d)+[A-Za-z0-9]*(?-u:\b)",
         ]
         .iter()
         .map(|source| {
@@ -853,7 +853,7 @@ pub fn identifiers_of(text: &str, strings: bool) -> Vec<String> {
     let mut found: Vec<String> = seen
         .into_iter()
         .filter(|token| {
-            !Regex::new(r"^\d+(?:\.\d+)?$").unwrap().is_match(token) && !abbreviation(token)
+            !Regex::new(r"^(?-u:\d)+(?:\.(?-u:\d)+)?$").unwrap().is_match(token) && !abbreviation(token)
         })
         .collect();
     found.sort();
@@ -888,7 +888,7 @@ fn looks_title_cased(text: &str, min_words: usize) -> bool {
 fn prose_parts(line: &str) -> Vec<String> {
     static LIST: OnceLock<Regex> = OnceLock::new();
     static LABEL: OnceLock<Regex> = OnceLock::new();
-    let list = regex(&LIST, r"^\s*(?:[•◦▪▸►‣⁃·*+-]|\d{1,3}[.)])\s+");
+    let list = regex(&LIST, r"^\s*(?:[•◦▪▸►‣⁃·*+-]|(?-u:\d){1,3}[.)])\s+");
     let label = regex(&LABEL, r":\s|\s[–—-]\s");
     let trimmed = list.replace(line, "");
     let parts: Vec<String> = label.split(&trimmed).map(str::to_owned).collect();
@@ -1041,7 +1041,7 @@ fn negation_targets(text: &str) -> Vec<String> {
     static TARGET: OnceLock<Regex> = OnceLock::new();
     let target = regex(
         &TARGET,
-        r#"(?i)\b(?:(?:not|no|never|cannot|without|neither|nor|\w+n['’]t)\s+((?:\(?(?:a|an|the|that|this|to|be|been|just|only|yet|always|ever|really|need|want|even|any|your|our|their|its|in|on|at|of|for|with|from|by|about|into|than)\)?\s+){0,3})|(?:unable|fail(?:s|ed|ing)?|refus(?:e|es|ed|ing))\s+to\s+(?:be\s+)?)\(?([\p{L}\p{N}][\p{L}\p{N}'’-]*)"#,
+        r#"(?i)(?-u:\b)(?:(?:not|no|never|cannot|without|neither|nor|(?-u:\w)+n['’]t)\s+((?:\(?(?:a|an|the|that|this|to|be|been|just|only|yet|always|ever|really|need|want|even|any|your|our|their|its|in|on|at|of|for|with|from|by|about|into|than)\)?\s+){0,3})|(?:unable|fail(?:s|ed|ing)?|refus(?:e|es|ed|ing))\s+to\s+(?:be\s+)?)\(?([\p{L}\p{N}][\p{L}\p{N}'’-]*)"#,
     );
     const FILLER: &[&str] = &[
         "a", "an", "the", "to", "be", "been", "just", "only", "yet", "always", "ever", "really",
@@ -1050,7 +1050,7 @@ fn negation_targets(text: &str) -> Vec<String> {
         "i",
     ];
     static NEED: OnceLock<Regex> = OnceLock::new();
-    let need = regex(&NEED, r"(?i)\b(need|want)\b");
+    let need = regex(&NEED, r"(?i)(?-u:\b)(need|want)(?-u:\b)");
     let mut targets = Vec::new();
     for caps in target.captures_iter(text) {
         let word = caps[2].to_lowercase();
@@ -1085,11 +1085,11 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
     static POSSIBILITY: OnceLock<Regex> = OnceLock::new();
     let idioms = IDIOMS.get_or_init(|| {
         [
-            r"\b(?:do\s+not|don['’]t|never)\s+hesitate\s+to\b",
-            r"\b(?:this|that|it)\s+(?:may|might)\s+have\s+caused\b",
-            r"\bcan(?:not|['’]t)\s+wait\s+to\b",
-            r"\bnot\s+(?:just|only|merely|simply)\b",
-            r"\bor\s+not\b",
+            r"(?-u:\b)(?:do\s+not|don['’]t|never)\s+hesitate\s+to(?-u:\b)",
+            r"(?-u:\b)(?:this|that|it)\s+(?:may|might)\s+have\s+caused(?-u:\b)",
+            r"(?-u:\b)can(?:not|['’]t)\s+wait\s+to(?-u:\b)",
+            r"(?-u:\b)not\s+(?:just|only|merely|simply)(?-u:\b)",
+            r"(?-u:\b)or\s+not(?-u:\b)",
         ]
         .iter()
         .map(|source| {
@@ -1104,40 +1104,40 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
     for idiom in idioms {
         text = idiom.replace_all(&text, " ").into_owned();
     }
-    let universals = regex(&UNIVERSALS, r"(?i)\b(?:every|each)\b");
-    let each_other = regex(&EACH_OTHER, r"(?i)\beach\s+other\b");
+    let universals = regex(&UNIVERSALS, r"(?i)(?-u:\b)(?:every|each)(?-u:\b)");
+    let each_other = regex(&EACH_OTHER, r"(?i)(?-u:\b)each\s+other(?-u:\b)");
     let universal_count = universals.find_iter(&text).count() - each_other.find_iter(&text).count();
     let absolutes = count_re(
         &text,
         regex(
             &ABSOLUTES,
-            r"(?i)\b(?:always|never|guarantee[sd]?|definitely|certainly|completely|entirely)\b",
+            r"(?i)(?-u:\b)(?:always|never|guarantee[sd]?|definitely|certainly|completely|entirely)(?-u:\b)",
         ),
     ) + universal_count;
     let examples = count_re(
         &text,
         regex(
             &EXAMPLES,
-            r"(?i)\b(?:for\s+(?:example|instance)|such\s+as|e\.g\.)",
+            r"(?i)(?-u:\b)(?:for\s+(?:example|instance)|such\s+as|e\.g\.)",
         ),
     );
     let explainers = count_re(
         &text,
         regex(
             &EXPLAINERS,
-            r"(?i)\b(?:which|this|that)\s+means\b|\bin\s+other\s+words\b|\bi\.e\.",
+            r"(?i)(?-u:\b)(?:which|this|that)\s+means(?-u:\b)|(?-u:\b)in\s+other\s+words(?-u:\b)|(?-u:\b)i\.e\.",
         ),
     );
     let hedges: Vec<String> = regex(
         &HEDGES,
-        r"(?i)\b(?:may|might|could|perhaps|possibly|probably|likely|usually|typically|often|sometimes|generally|roughly|approximately|nearly|almost|appears?\s+to|seems?\s+to|tends?\s+to|in\s+most\s+cases|in\s+some\s+cases)\b",
+        r"(?i)(?-u:\b)(?:may|might|could|perhaps|possibly|probably|likely|usually|typically|often|sometimes|generally|roughly|approximately|nearly|almost|appears?\s+to|seems?\s+to|tends?\s+to|in\s+most\s+cases|in\s+some\s+cases)(?-u:\b)",
     )
     .find_iter(&text)
     .map(|m| one_line(&m.as_str().to_lowercase()))
     .collect();
     let conditions: Vec<String> = regex(
         &CONDITIONS,
-        r"(?i)\b(?:unless|only\s+(?:if|when|after|before|once|while)|as\s+long\s+as|so\s+long\s+as|provided\s+that|otherwise|except\s+(?:when|if))\b",
+        r"(?i)(?-u:\b)(?:unless|only\s+(?:if|when|after|before|once|while)|as\s+long\s+as|so\s+long\s+as|provided\s+that|otherwise|except\s+(?:when|if))(?-u:\b)",
     )
     .find_iter(&text)
     .map(|m| one_line(&m.as_str().to_lowercase()))
@@ -1149,10 +1149,10 @@ pub(crate) fn tone_of(raw: &str) -> Tone {
         negated: negation_targets(&text),
         hedge_words: hedges,
         conditions,
-        modal_hedges: count_re(&text, regex(&MODALS, r"(?i)\b(?:may|might|could)\b")),
+        modal_hedges: count_re(&text, regex(&MODALS, r"(?i)(?-u:\b)(?:may|might|could)(?-u:\b)")),
         possibility: count_re(
             &text,
-            regex(&POSSIBILITY, r"(?i)\b(?:may|might|could|can)\b"),
+            regex(&POSSIBILITY, r"(?i)(?-u:\b)(?:may|might|could|can)(?-u:\b)"),
         ),
     }
 }
@@ -1702,7 +1702,7 @@ pub(crate) fn lists_of(source: &str) -> Lists {
     static TASK: OnceLock<Regex> = OnceLock::new();
     let list = regex(
         &LIST,
-        r"^[ \t]*(?:>[ \t]*)*(?:([-*+])|(\d{1,3})[.)])[ \t]+(\S.*)$",
+        r"^[ \t]*(?:>[ \t]*)*(?:([-*+])|((?-u:\d){1,3})[.)])[ \t]+(\S.*)$",
     );
     let thematic = regex(
         &THEMATIC,
@@ -1778,7 +1778,7 @@ fn lowercase_labels(text: &str) -> String {
     static BOLD: OnceLock<Regex> = OnceLock::new();
     let bold = regex(
         &BOLD,
-        r"^([ \t]*)((?:[-*+]|\d{1,3}[.)])[ \t]+)?(\[?)\*\*([^*\n]{3,60}?)\*\*",
+        r"^([ \t]*)((?:[-*+]|(?-u:\d){1,3}[.)])[ \t]+)?(\[?)\*\*([^*\n]{3,60}?)\*\*",
     );
     let mut out = String::new();
     let mut cursor = 0usize;
@@ -1820,9 +1820,9 @@ fn remove_list_markers(text: &str) -> String {
     static LABEL: OnceLock<Regex> = OnceLock::new();
     let item = regex(
         &ITEM,
-        r"^([ \t]*(?:>[ \t]*)*)([-*+](?:[ \t]+|$)|\d{1,3}[.)][ \t]+)",
+        r"^([ \t]*(?:>[ \t]*)*)([-*+](?:[ \t]+|$)|(?-u:\d){1,3}[.)][ \t]+)",
     );
-    let label = regex(&LABEL, r"^([ \t]*(?:>[ \t]*)*)\*\*\d{1,3}[.)][ \t]+");
+    let label = regex(&LABEL, r"^([ \t]*(?:>[ \t]*)*)\*\*(?-u:\d){1,3}[.)][ \t]+");
     let mut out = String::new();
     for line in text.split_inclusive('\n') {
         if let Some(caps) = label.captures(line) {
@@ -1963,7 +1963,7 @@ fn remove_underscore_emphasis(text: &str) -> String {
 
 fn remove_empty_numbered_items(text: &str) -> String {
     static EMPTY: OnceLock<Regex> = OnceLock::new();
-    let empty = regex(&EMPTY, r"^[ \t]*\d{1,3}[.)][ \t]*$");
+    let empty = regex(&EMPTY, r"^[ \t]*(?-u:\d){1,3}[.)][ \t]*$");
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     for (index, line) in lines.iter().enumerate() {

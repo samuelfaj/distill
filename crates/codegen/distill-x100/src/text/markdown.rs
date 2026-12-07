@@ -43,7 +43,7 @@ fn entity_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     re(
         &RE,
-        r"(?i)&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]{1,9}));",
+        r"(?i)&(?:#((?-u:\d){1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]{1,9}));",
     )
 }
 
@@ -338,7 +338,7 @@ fn parse_icu(inner: &str) -> Option<Icu> {
     static HEAD: OnceLock<Regex> = OnceLock::new();
     let head = re(
         &HEAD,
-        r"^\s*([\w.]+)\s*,\s*(plural|select|selectordinal|number|date|time)\b\s*(?:,\s*)?",
+        r"^\s*([A-Za-z0-9_.]+)\s*,\s*(plural|select|selectordinal|number|date|time)(?-u:\b)\s*(?:,\s*)?",
     );
     let caps = head.captures(inner)?;
     let name = caps.get(1)?.as_str().to_owned();
@@ -384,7 +384,7 @@ fn parse_branches(source: &str) -> Vec<(String, String)> {
 
 fn is_offset(selector: &str) -> bool {
     static OFFSET: OnceLock<Regex> = OnceLock::new();
-    re(&OFFSET, r"^offset:\d+$").is_match(selector)
+    re(&OFFSET, r"^offset:(?-u:\d)+$").is_match(selector)
 }
 
 fn closing_brace(text: &str) -> Option<usize> {
@@ -631,7 +631,7 @@ pub(crate) fn table_row_flags(lines: &[String]) -> Vec<bool> {
             r"^\s{0,3}#{1,6}\s",
             r"^\s{0,3}([-*_])(\s*[-*_]){2,}\s*$",
             r"^\s{0,3}>",
-            r"^\s*(?:[-*+]|\d{1,3}[.)])\s+",
+            r"^\s*(?:[-*+]|(?-u:\d){1,3}[.)])\s+",
         ]
         .iter()
         .map(|source| Regex::new(source).unwrap())
@@ -729,11 +729,11 @@ pub fn parse_document(source: &str, line_paragraphs: bool) -> Vec<Block> {
         &THEMATIC,
         r"^\s{0,3}(-)(\s*-){2,}\s*$|^\s{0,3}(\*)(\s*\*){2,}\s*$|^\s{0,3}(_)(\s*_){2,}\s*$",
     );
-    let list_re = re(&LIST, r"^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$");
+    let list_re = re(&LIST, r"^(\s*)([-*+]|(?-u:\d){1,3}[.)])\s+(.*)$");
     let quote_re = re(&QUOTE, r"^\s{0,3}>\s?(.*)$");
     let template = re(
         &TEMPLATE,
-        r#"^\s*(\{%.*%\}|\{\{[#/].*\}\}|import[ \t]+(?:[\w*${},\t ]+[ \t]from[ \t]+)?['"]|export[ \t]+(?:default\b|const\b|let\b|var\b|function\b|async\b|class\b|[{*]))"#,
+        r#"^\s*(\{%.*%\}|\{\{[#/].*\}\}|import[ \t]+(?:[A-Za-z0-9_*${},\t ]+[ \t]from[ \t]+)?['"]|export[ \t]+(?:default(?-u:\b)|const(?-u:\b)|let(?-u:\b)|var(?-u:\b)|function(?-u:\b)|async(?-u:\b)|class(?-u:\b)|[{*]))"#,
     );
     let link_def = re(
         &LINK_DEF,
@@ -1057,7 +1057,7 @@ pub(crate) fn regions(source: &str) -> Vec<Region> {
     static IGNORE_OFF: OnceLock<Regex> = OnceLock::new();
     static IGNORE_ON: OnceLock<Regex> = OnceLock::new();
     let front_end = re(&FRONT_END, r"^(---|\.\.\.)\s*$");
-    let list_item = re(&LIST_ITEM, r"^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$");
+    let list_item = re(&LIST_ITEM, r"^(\s*)([-*+]|(?-u:\d){1,3}[.)])\s+(.*)$");
     let ignore_off = re(&IGNORE_OFF, r"<!--\s*unslop:off\s*-->");
     let ignore_on = re(&IGNORE_ON, r"<!--\s*unslop:on\s*-->");
 

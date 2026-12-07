@@ -361,7 +361,7 @@ fn with_code<'a>(block: &Block, start: usize, text: &'a str) -> std::borrow::Cow
 fn is_instruction(sentence: &str) -> bool {
     static FIRST: OnceLock<Regex> = OnceLock::new();
     static VERBS: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    let re = FIRST.get_or_init(|| Regex::new(r"^\W*([A-Za-z]+)").unwrap());
+    let re = FIRST.get_or_init(|| Regex::new(r"^[^A-Za-z0-9_]*([A-Za-z]+)").unwrap());
     let verbs = VERBS.get_or_init(|| IMPERATIVE_VERBS.split(' ').collect());
     let Some(caps) = re.captures(sentence) else {
         return false;
@@ -374,13 +374,13 @@ const IMPERATIVE_VERBS: &str = "add apply ask attach avoid back be bring build c
 fn has_citation(text: &str) -> bool {
     static CITATION: OnceLock<Regex> = OnceLock::new();
     let re = CITATION
-        .get_or_init(|| Regex::new(r"\[\d+\]|\(\w+(?: et al\.)?,? \d{4}\)|\bURL\b").unwrap());
+        .get_or_init(|| Regex::new(r"\[(?-u:\d)+\]|\((?-u:\w)+(?: et al\.)?,? (?-u:\d){4}\)|(?-u:\b)URL(?-u:\b)").unwrap());
     re.is_match(text)
 }
 
 fn first_word(sentence: &str) -> Option<String> {
     static FIRST: OnceLock<Regex> = OnceLock::new();
-    let re = FIRST.get_or_init(|| Regex::new(r"^\W*([A-Za-z']+)").unwrap());
+    let re = FIRST.get_or_init(|| Regex::new(r"^[^A-Za-z0-9_]*([A-Za-z']+)").unwrap());
     re.captures(sentence)
         .and_then(|caps| caps.get(1))
         .map(|m| m.as_str().to_lowercase())
@@ -466,101 +466,101 @@ fn data() -> &'static Data {
 
 fn build_data() -> Data {
     Data {
-        just_but: ci(r"(?:\bnot|n['’]t) (?:just|only|merely|simply)\b"),
+        just_but: ci(r"(?:(?-u:\b)not|n['’]t) (?:just|only|merely|simply)(?-u:\b)"),
         just_but_terminator: ci(
-            r"\bbut\b|\bit['’]s\b|\bit is\b|\bthey['’]re\b|\bthey are\b|\balso\b|[;—–]|\s-{1,2}\s",
+            r"(?-u:\b)but(?-u:\b)|(?-u:\b)it['’]s(?-u:\b)|(?-u:\b)it is(?-u:\b)|(?-u:\b)they['’]re(?-u:\b)|(?-u:\b)they are(?-u:\b)|(?-u:\b)also(?-u:\b)|[;—–]|\s-{1,2}\s",
         ),
         not_x_its_y: ci(
-            r"\b(?:it|this|that|they|these|those)(?:['’]s|['’]re| is| are| was| were)?\s+(?:not|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:a |an |the |about |just |only )?[^.!?;,—–]{1,60}[,;:—–]\s*(?:it['’]s|it is|this is|that['’]s|they['’]re|they are)\b",
+            r"(?-u:\b)(?:it|this|that|they|these|those)(?:['’]s|['’]re| is| are| was| were)?\s+(?:not|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:a |an |the |about |just |only )?[^.!?;,—–]{1,60}[,;:—–]\s*(?:it['’]s|it is|this is|that['’]s|they['’]re|they are)(?-u:\b)",
         ),
-        no_no_just: ci(r"\bno [a-z]+(?: [a-z]+)?, no [a-z]+(?: [a-z]+)?,? (?:just|only|simply)\b"),
+        no_no_just: ci(r"(?-u:\b)no [a-z]+(?: [a-z]+)?, no [a-z]+(?: [a-z]+)?,? (?:just|only|simply)(?-u:\b)"),
         rather_than: weighted_ci(&[
-            (r"^rather than\b", 0.75),
-            (r"\b\w+ rather than (?:a|an|simply|just|merely)\b", 0.5),
+            (r"^rather than(?-u:\b)", 0.75),
+            (r"(?-u:\b)(?-u:\w)+ rather than (?:a|an|simply|just|merely)(?-u:\b)", 0.5),
         ]),
         prev_negates: ci(
-            r"^(?:this|that|it|these|those|they)\s+(?:doesn['’]t mean|does not mean|(?:isn['’]t|is not|wasn['’]t|was not|aren['’]t|are not|weren['’]t|were not) (?:just|only|merely|simply|about|a|an|the))\b",
+            r"^(?:this|that|it|these|those|they)\s+(?:doesn['’]t mean|does not mean|(?:isn['’]t|is not|wasn['’]t|was not|aren['’]t|are not|weren['’]t|were not) (?:just|only|merely|simply|about|a|an|the))(?-u:\b)",
         ),
         next_reveals: ci(
-            r"^(?:it|this|that|they)(?:['’]s|['’]re| is| are| means?| was)\b|^(?:instead|rather)\b",
+            r"^(?:it|this|that|they)(?:['’]s|['’]re| is| are| means?| was)(?-u:\b)|^(?:instead|rather)(?-u:\b)",
         ),
         closers: vec![
             ci(
-                r"^(?:and )?(?:that|this)(?:['’]s| is) (?:the )?(?:real|whole|entire|actual|true) (?:point|win|magic|beauty|power|difference|catch|secret|story|takeaway|lesson|kicker)\b",
+                r"^(?:and )?(?:that|this)(?:['’]s| is) (?:the )?(?:real|whole|entire|actual|true) (?:point|win|magic|beauty|power|difference|catch|secret|story|takeaway|lesson|kicker)(?-u:\b)",
             ),
             ci(
-                r"^(?:and )?(?:that|this)(?:['’]s| is) (?:the )?(?:magic|beauty|power|win|kicker)\b[^.!?]{0,30}[.!]$",
+                r"^(?:and )?(?:that|this)(?:['’]s| is) (?:the )?(?:magic|beauty|power|win|kicker)(?-u:\b)[^.!?]{0,30}[.!]$",
             ),
-            ci(r"^let that sink in\b"),
-            ci(r"^read that again\b"),
-            ci(r"^think about that\b"),
-            ci(r"^(?:simple|easy) as that\b"),
+            ci(r"^let that sink in(?-u:\b)"),
+            ci(r"^read that again(?-u:\b)"),
+            ci(r"^think about that(?-u:\b)"),
+            ci(r"^(?:simple|easy) as that(?-u:\b)"),
             ci(r"^(?:full stop|period|end of story)[.!]?$"),
             ci(r"^that['’]s (?:it|all)[.!]?$"),
             ci(
-                r"^no (?:fluff|hype|magic|nonsense|catch|gimmicks|surprises|exceptions|excuses|compromises|guesswork|guessing|setup|config|configuration|boilerplate|bloat)\b[^.!?]{0,20}[.!]$",
+                r"^no (?:fluff|hype|magic|nonsense|catch|gimmicks|surprises|exceptions|excuses|compromises|guesswork|guessing|setup|config|configuration|boilerplate|bloat)(?-u:\b)[^.!?]{0,20}[.!]$",
             ),
         ],
-        every_single: ci(r"\b(?:every|each|one)\. (?:single|more|last)\. \w+"),
+        every_single: ci(r"(?-u:\b)(?:every|each|one)\. (?:single|more|last)\. (?-u:\w)+"),
         sayings: vec![
-            ci(r"\bat (?:its|the) (?:core|heart)\b"),
+            ci(r"(?-u:\b)at (?:its|the) (?:core|heart)(?-u:\b)"),
             ci(
-                r"\bthe (?:real|true|actual) (?:question|challenge|problem|issue|magic|power|win|beauty|difference|secret) (?:is|isn['’]t|lies)\b",
+                r"(?-u:\b)the (?:real|true|actual) (?:question|challenge|problem|issue|magic|power|win|beauty|difference|secret) (?:is|isn['’]t|lies)(?-u:\b)",
             ),
             ci(
-                r"\bin today['’]s (?:fast[- ]paced|digital|modern|ever[- ]changing|rapidly (?:evolving|changing)|interconnected|competitive)\b",
+                r"(?-u:\b)in today['’]s (?:fast[- ]paced|digital|modern|ever[- ]changing|rapidly (?:evolving|changing)|interconnected|competitive)(?-u:\b)",
             ),
             ci(
-                r"\bin (?:an|the) (?:ever[- ](?:evolving|changing|shifting)|increasingly \w+) (?:world|landscape|era|age|environment)\b",
+                r"(?-u:\b)in (?:an|the) (?:ever[- ](?:evolving|changing|shifting)|increasingly (?-u:\w)+) (?:world|landscape|era|age|environment)(?-u:\b)",
             ),
-            ci(r"\bin (?:a|an|the) (?:world|era|age|time|landscape) (?:where|of rapid)\b"),
-            ci(r"\bthe (?:truth|reality) is\b"),
-            ci(r"\bhere['’]s the (?:thing|catch|kicker|truth|deal)\b"),
-            ci(r"\bthe (?:beauty|magic) of\b"),
+            ci(r"(?-u:\b)in (?:a|an|the) (?:world|era|age|time|landscape) (?:where|of rapid)(?-u:\b)"),
+            ci(r"(?-u:\b)the (?:truth|reality) is(?-u:\b)"),
+            ci(r"(?-u:\b)here['’]s the (?:thing|catch|kicker|truth|deal)(?-u:\b)"),
+            ci(r"(?-u:\b)the (?:beauty|magic) of(?-u:\b)"),
         ],
         runups: weighted_ci(&[
             (
-                r"\blet['’]s (?:dive|delve|unpack|break (?:it|this|that) down|jump (?:in|right in))\b",
+                r"(?-u:\b)let['’]s (?:dive|delve|unpack|break (?:it|this|that) down|jump (?:in|right in))(?-u:\b)",
                 2.0,
             ),
-            (r"\bdive right in\b", 2.0),
+            (r"(?-u:\b)dive right in(?-u:\b)", 2.0),
             (
-                r"\bhere['’]s (?:what|everything|all) (?:you|we) (?:need|should|want) to know\b",
+                r"(?-u:\b)here['’]s (?:what|everything|all) (?:you|we) (?:need|should|want) to know(?-u:\b)",
                 2.0,
             ),
-            (r"\bwithout further ado\b", 2.0),
-            (r"\bbuckle up\b", 2.0),
+            (r"(?-u:\b)without further ado(?-u:\b)", 2.0),
+            (r"(?-u:\b)buckle up(?-u:\b)", 2.0),
             (
-                r"\bwhether you['’]re (?:a|an) (?:beginner|newcomer|novice|seasoned|veteran|expert|developer|pro|professional|small|large|first-time|casual|hardcore)[^.!?]{0,60}\bor\b",
+                r"(?-u:\b)whether you['’]re (?:a|an) (?:beginner|newcomer|novice|seasoned|veteran|expert|developer|pro|professional|small|large|first-time|casual|hardcore)[^.!?]{0,60}(?-u:\b)or(?-u:\b)",
                 2.0,
             ),
-            (r"\bever wondered\b", 2.0),
+            (r"(?-u:\b)ever wondered(?-u:\b)", 2.0),
             (
-                r"\bit(?:['’]s| is) (?:(?:important|crucial|essential|vital) to (?:note|mention|remember|recognize|understand)|worth (?:noting|mentioning|remembering|pointing out|emphasi[sz]ing)) that\b",
+                r"(?-u:\b)it(?:['’]s| is) (?:(?:important|crucial|essential|vital) to (?:note|mention|remember|recognize|understand)|worth (?:noting|mentioning|remembering|pointing out|emphasi[sz]ing)) that(?-u:\b)",
                 1.5,
             ),
-            (r"\blet['’]s (?:explore|take a (?:closer )?look)\b", 0.5),
+            (r"(?-u:\b)let['’]s (?:explore|take a (?:closer )?look)(?-u:\b)", 0.5),
             (
-                r"\bin this (?:article|post|guide|tutorial|blog|section|chapter|document|readme),? (?:we(?:['’]ll| will)|i(?:['’]ll| will)|you(?:['’]ll| will)) (?:explore|discuss|dive|delve|unpack|examine|look)\b",
+                r"(?-u:\b)in this (?:article|post|guide|tutorial|blog|section|chapter|document|readme),? (?:we(?:['’]ll| will)|i(?:['’]ll| will)|you(?:['’]ll| will)) (?:explore|discuss|dive|delve|unpack|examine|look)(?-u:\b)",
                 0.5,
             ),
         ]),
         runup_sentences: vec![
             ci(r"^(?:honestly|truthfully|frankly)\?"),
-            ci(r"^imagine (?:a world|if|waking up|having|being|a future)\b"),
+            ci(r"^imagine (?:a world|if|waking up|having|being|a future)(?-u:\b)"),
         ],
         defences: vec![
-            ci(r"\bto be (?:clear|fair|honest|frank|precise)\b"),
-            ci(r"\bmake no mistake\b"),
-            ci(r"\blet me be (?:clear|direct|honest|blunt|frank)\b"),
-            ci(r"\bi['’]m not saying\b"),
-            ci(r"\bit['’]s (?:tempting|easy) to (?:think|assume|believe|say|dismiss|treat|see)\b"),
-            ci(r"\byou might (?:think|assume|expect|wonder|ask)\b"),
-            ci(r"\bsome (?:might|may|will) (?:argue|say|think|object)\b"),
-            ci(r"\bcontrary to (?:popular|common) (?:belief|opinion|wisdom)\b"),
-            ci(r"\bit['’]s a common (?:misconception|myth)\b"),
+            ci(r"(?-u:\b)to be (?:clear|fair|honest|frank|precise)(?-u:\b)"),
+            ci(r"(?-u:\b)make no mistake(?-u:\b)"),
+            ci(r"(?-u:\b)let me be (?:clear|direct|honest|blunt|frank)(?-u:\b)"),
+            ci(r"(?-u:\b)i['’]m not saying(?-u:\b)"),
+            ci(r"(?-u:\b)it['’]s (?:tempting|easy) to (?:think|assume|believe|say|dismiss|treat|see)(?-u:\b)"),
+            ci(r"(?-u:\b)you might (?:think|assume|expect|wonder|ask)(?-u:\b)"),
+            ci(r"(?-u:\b)some (?:might|may|will) (?:argue|say|think|object)(?-u:\b)"),
+            ci(r"(?-u:\b)contrary to (?:popular|common) (?:belief|opinion|wisdom)(?-u:\b)"),
+            ci(r"(?-u:\b)it['’]s a common (?:misconception|myth)(?-u:\b)"),
         ],
-        triad: ci(r"\b([a-z][a-z-]{2,40}), ([a-z][a-z-]{2,40}),? (?:and|or) ([a-z][a-z-]{2,40})\b"),
+        triad: ci(r"(?-u:\b)([a-z][a-z-]{2,40}), ([a-z][a-z-]{2,40}),? (?:and|or) ([a-z][a-z-]{2,40})(?-u:\b)"),
         adjective_end: cs(r"(?:ive|ble|ful|ous|ic|ish|less|ary|ory|ent|ant)$"),
         abstract_end: cs(r"(?:ity|ness|ment|tion|sion|ance|ence|ship|ism)$"),
         em_dash: cs("—"),
@@ -569,59 +569,59 @@ fn build_data() -> Data {
         lone_dash: cs(r"^[-–—]{1,2}$"),
         hedges: vec![
             ci(
-                r"\b(?:could|might|may|can|would)\s+(?:potentially|possibly|perhaps|arguably|conceivably)\b",
+                r"(?-u:\b)(?:could|might|may|can|would)\s+(?:potentially|possibly|perhaps|arguably|conceivably)(?-u:\b)",
             ),
-            ci(r"\b(?:potentially|possibly|arguably|perhaps)\s+(?:could|might|may|can)\b"),
-            ci(r"\b(?:generally|typically|usually|often|normally)\s+tends?\s+to\b"),
-            ci(r"\btends?\s+to\s+(?:generally|typically|usually|often|normally)\b"),
+            ci(r"(?-u:\b)(?:potentially|possibly|arguably|perhaps)\s+(?:could|might|may|can)(?-u:\b)"),
+            ci(r"(?-u:\b)(?:generally|typically|usually|often|normally)\s+tends?\s+to(?-u:\b)"),
+            ci(r"(?-u:\b)tends?\s+to\s+(?:generally|typically|usually|often|normally)(?-u:\b)"),
             ci(
-                r"\bit (?:may|might|could) be (?:possible|worth noting|argued|said|suggested) that\b",
+                r"(?-u:\b)it (?:may|might|could) be (?:possible|worth noting|argued|said|suggested) that(?-u:\b)",
             ),
             ci(
-                r"\bit (?:is|can be) (?:possible|argued|said|suggested) that (?:it |this |they |there )?(?:may|might|could)\b",
+                r"(?-u:\b)it (?:is|can be) (?:possible|argued|said|suggested) that (?:it |this |they |there )?(?:may|might|could)(?-u:\b)",
             ),
         ],
         residue: weighted_ci(&[
             (
-                r"\bas an? (?:ai|large language model|language model|llm)\b",
+                r"(?-u:\b)as an? (?:ai|large language model|language model|llm)(?-u:\b)",
                 3.0,
             ),
-            (r"\bgreat (?:question|point|catch|idea)!", 3.0),
+            (r"(?-u:\b)great (?:question|point|catch|idea)!", 3.0),
             (
-                r"\b(?:excellent|fantastic|wonderful|fascinating|insightful) (?:question|point|observation)\b",
+                r"(?-u:\b)(?:excellent|fantastic|wonderful|fascinating|insightful) (?:question|point|observation)(?-u:\b)",
                 3.0,
             ),
-            (r"\bi hope (?:this|that) helps\b", 3.0),
+            (r"(?-u:\b)i hope (?:this|that) helps(?-u:\b)", 3.0),
             (
-                r"\bi['’]d be happy to (?:help|assist|explain|clarify)\b",
+                r"(?-u:\b)i['’]d be happy to (?:help|assist|explain|clarify)(?-u:\b)",
                 3.0,
             ),
-            (r"\bi['’]m happy to help\b", 3.0),
-            (r"\bsure[!,] (?:here|let me|i can)\b", 3.0),
+            (r"(?-u:\b)i['’]m happy to help(?-u:\b)", 3.0),
+            (r"(?-u:\b)sure[!,] (?:here|let me|i can)(?-u:\b)", 3.0),
             (
-                r"\bhere(?:['’]s| is| are) (?:a|an|the) (?:breakdown|summary|overview|comprehensive|detailed|quick|concise|simplified|rewritten|revised|improved|updated)\b",
+                r"(?-u:\b)here(?:['’]s| is| are) (?:a|an|the) (?:breakdown|summary|overview|comprehensive|detailed|quick|concise|simplified|rewritten|revised|improved|updated)(?-u:\b)",
                 3.0,
             ),
             (
-                r"\bbelow is (?:a|an|the) (?:detailed |comprehensive |quick |concise )?(?:overview|summary|breakdown|list|guide|explanation|version)\b",
+                r"(?-u:\b)below is (?:a|an|the) (?:detailed |comprehensive |quick |concise )?(?:overview|summary|breakdown|list|guide|explanation|version)(?-u:\b)",
                 3.0,
             ),
-            (r"\bis there anything else\b", 3.0),
+            (r"(?-u:\b)is there anything else(?-u:\b)", 3.0),
             (
-                r"\bthank you for (?:your question|asking|reaching out|bringing)\b",
+                r"(?-u:\b)thank you for (?:your question|asking|reaching out|bringing)(?-u:\b)",
                 3.0,
             ),
-            (r"\byou['’]re absolutely right\b", 3.0),
-            (r"\bsorry for the confusion\b", 3.0),
-            (r"\bi apologi[sz]e for\b", 3.0),
+            (r"(?-u:\b)you['’]re absolutely right(?-u:\b)", 3.0),
+            (r"(?-u:\b)sorry for the confusion(?-u:\b)", 3.0),
+            (r"(?-u:\b)i apologi[sz]e for(?-u:\b)", 3.0),
             (
-                r"\bfeel free to (?:reach out|ask|let me know|contact|share|adjust|modify|customi[sz]e)\b",
+                r"(?-u:\b)feel free to (?:reach out|ask|let me know|contact|share|adjust|modify|customi[sz]e)(?-u:\b)",
                 1.0,
             ),
-            (r"\blet me know if (?:you|there)\b", 1.0),
-            (r"\b(?:do not|don['’]t) hesitate to\b", 1.0),
-            (r"\bwould you like (?:me )?to\b", 1.0),
-            (r"\bhappy to help\b", 1.0),
+            (r"(?-u:\b)let me know if (?:you|there)(?-u:\b)", 1.0),
+            (r"(?-u:\b)(?:do not|don['’]t) hesitate to(?-u:\b)", 1.0),
+            (r"(?-u:\b)would you like (?:me )?to(?-u:\b)", 1.0),
+            (r"(?-u:\b)happy to help(?-u:\b)", 1.0),
         ]),
         residue_exclude: ci(
             r"^ (?:any|the|this) (?:inconvenience|confusion|frustration|trouble|disruption)",
@@ -629,432 +629,432 @@ fn build_data() -> Data {
         residue_openers: vec![ci(r"^(?:certainly|absolutely|of course)[!.]")],
         knowledge_limits: vec![
             ci(
-                r"\bas of my (?:last|latest|most recent) (?:knowledge |training )?(?:update|training|cutoff|knowledge)\b",
+                r"(?-u:\b)as of my (?:last|latest|most recent) (?:knowledge |training )?(?:update|training|cutoff|knowledge)(?-u:\b)",
             ),
-            ci(r"\bmy (?:knowledge|training) (?:cutoff|cut-off|data)\b"),
-            ci(r"\bup to my last (?:training|knowledge)\b"),
-            ci(r"\bi (?:don['’]t|do not) have (?:access to|specific information|real-time)\b"),
+            ci(r"(?-u:\b)my (?:knowledge|training) (?:cutoff|cut-off|data)(?-u:\b)"),
+            ci(r"(?-u:\b)up to my last (?:training|knowledge)(?-u:\b)"),
+            ci(r"(?-u:\b)i (?:don['’]t|do not) have (?:access to|specific information|real-time)(?-u:\b)"),
             ci(
-                r"\b(?:specific )?(?:details|information|data) (?:about [^.!?]{1,60} )?(?:are|is|remain|remains) (?:limited|scarce|unclear|unavailable|sparse)\b",
-            ),
-            ci(
-                r"\b(?:is|are) not (?:widely|publicly|extensively|well|readily) (?:documented|available|known|disclosed|reported)\b",
+                r"(?-u:\b)(?:specific )?(?:details|information|data) (?:about [^.!?]{1,60} )?(?:are|is|remain|remains) (?:limited|scarce|unclear|unavailable|sparse)(?-u:\b)",
             ),
             ci(
-                r"\bin the (?:provided|available|given|cited) (?:sources|search results|information|context|text|materials)\b",
+                r"(?-u:\b)(?:is|are) not (?:widely|publicly|extensively|well|readily) (?:documented|available|known|disclosed|reported)(?-u:\b)",
             ),
             ci(
-                r"\bbased on (?:the )?(?:available|provided|given|public) (?:information|sources|context|data|text)\b",
+                r"(?-u:\b)in the (?:provided|available|given|cited) (?:sources|search results|information|context|text|materials)(?-u:\b)",
+            ),
+            ci(
+                r"(?-u:\b)based on (?:the )?(?:available|provided|given|public) (?:information|sources|context|data|text)(?-u:\b)",
             ),
         ],
         corrective: weighted_ci(&[
             (
-                r"\bshould (?:be )?(?:treated|viewed|seen|read|understood|regarded|interpreted|approached) as\b[^.!?]{0,100}?\brather than\b",
+                r"(?-u:\b)should (?:be )?(?:treated|viewed|seen|read|understood|regarded|interpreted|approached) as(?-u:\b)[^.!?]{0,100}?(?-u:\b)rather than(?-u:\b)",
                 3.0,
             ),
             (
-                r"\b(?:does not|doesn['’]t|do not|don['’]t) (?:by itself|in itself|on its own|alone) (?:establish|prove|confirm|demonstrate)\b",
+                r"(?-u:\b)(?:does not|doesn['’]t|do not|don['’]t) (?:by itself|in itself|on its own|alone) (?:establish|prove|confirm|demonstrate)(?-u:\b)",
                 2.0,
             ),
-            (r"\bshould not be confused with\b", 1.0),
+            (r"(?-u:\b)should not be confused with(?-u:\b)", 1.0),
         ]),
         templates: vec![
             cs(r"\[(?:your|insert)\s[^\]]{0,40}\]"),
-            cs(r"\blorem ipsum\b"),
+            cs(r"(?-u:\b)lorem ipsum(?-u:\b)"),
             cs(r"<insert [^>]+>"),
-            cs(r"\bINSERT_(?:NAME|HERE|DESCRIPTION)\b"),
+            cs(r"(?-u:\b)INSERT_(?:NAME|HERE|DESCRIPTION)(?-u:\b)"),
         ],
         meta: vec![
             ci(
-                r"\bthis (?:article|document|guide|section|post|page|readme|tutorial|chapter|report) (?:will|aims to|provides?|explores?|covers?|outlines?|discusses?|offers?|serves?|presents?|examines?)\b",
+                r"(?-u:\b)this (?:article|document|guide|section|post|page|readme|tutorial|chapter|report) (?:will|aims to|provides?|explores?|covers?|outlines?|discusses?|offers?|serves?|presents?|examines?)(?-u:\b)",
             ),
             ci(
-                r"\bthe (?:table|list|following|section|chart|figure|diagram) (?:below|above) (?:shows?|compares?|lists?|outlines?|summari[sz]es?|provides?|illustrates?)\b",
+                r"(?-u:\b)the (?:table|list|following|section|chart|figure|diagram) (?:below|above) (?:shows?|compares?|lists?|outlines?|summari[sz]es?|provides?|illustrates?)(?-u:\b)",
             ),
-            ci(r"\bas (?:mentioned|discussed|noted|stated) (?:earlier|above|previously|before)\b"),
+            ci(r"(?-u:\b)as (?:mentioned|discussed|noted|stated) (?:earlier|above|previously|before)(?-u:\b)"),
             ci(
-                r"\bthe following (?:section|sections|table|list|steps|paragraphs?) (?:outline|outlines|provides?|describes?|shows?|covers?|explains?)\b",
+                r"(?-u:\b)the following (?:section|sections|table|list|steps|paragraphs?) (?:outline|outlines|provides?|describes?|shows?|covers?|explains?)(?-u:\b)",
             ),
-            ci(r"\bin (?:this|the following) (?:section|chapter),? (?:we|i|you)\b"),
+            ci(r"(?-u:\b)in (?:this|the following) (?:section|chapter),? (?:we|i|you)(?-u:\b)"),
         ],
         endings: vec![
             cs(
-                r"^(?:in conclusion|in summary|to summari[sz]e|to sum up|in closing|all in all|the bottom line is|in essence)\b",
+                r"^(?:in conclusion|in summary|to summari[sz]e|to sum up|in closing|all in all|the bottom line is|in essence)(?-u:\b)",
             ),
             cs(r"^(?:overall|ultimately|in short|in the end|at the end of the day),"),
         ],
         significance: weighted_ci(&[
             (
-                r"\b(?:marks?|marked|marking)\s+(?:a|an|the)\s+(?:pivotal|significant|major|important|turning|defining|key|crucial|notable)\s+(?:moment|point|milestone|step|shift|chapter|era)\b",
+                r"(?-u:\b)(?:marks?|marked|marking)\s+(?:a|an|the)\s+(?:pivotal|significant|major|important|turning|defining|key|crucial|notable)\s+(?:moment|point|milestone|step|shift|chapter|era)(?-u:\b)",
                 2.0,
             ),
             (
-                r"\b(?:stands?|serves?|remains?) as an? (?:testament|beacon|reminder|symbol|catalyst|cornerstone)\b",
+                r"(?-u:\b)(?:stands?|serves?|remains?) as an? (?:testament|beacon|reminder|symbol|catalyst|cornerstone)(?-u:\b)",
                 2.0,
             ),
             (
-                r"\bplays? an? (?:vital|crucial|pivotal|key|significant|major|central|essential|critical|integral) role\b",
+                r"(?-u:\b)plays? an? (?:vital|crucial|pivotal|key|significant|major|central|essential|critical|integral) role(?-u:\b)",
                 1.5,
             ),
             (
-                r"\b(?:rich|vibrant|diverse) (?:tapestry|array|heritage|landscape) of\b",
+                r"(?-u:\b)(?:rich|vibrant|diverse) (?:tapestry|array|heritage|landscape) of(?-u:\b)",
                 2.0,
             ),
             (
-                r"\bleaves? an? (?:lasting|indelible|enduring|profound) (?:mark|impact|legacy|impression)\b",
+                r"(?-u:\b)leaves? an? (?:lasting|indelible|enduring|profound) (?:mark|impact|legacy|impression)(?-u:\b)",
                 2.0,
             ),
-            (r"\breflects? a broader\b", 2.0),
+            (r"(?-u:\b)reflects? a broader(?-u:\b)", 2.0),
             (
-                r"\b(?:highlights?|underscores?) the (?:importance|need|significance|value|role) of\b",
+                r"(?-u:\b)(?:highlights?|underscores?) the (?:importance|need|significance|value|role) of(?-u:\b)",
                 2.0,
             ),
-            (r"\bpav(?:es|ed|ing) the way (?:for|to)\b", 1.5),
-            (r"\bshaping the future of\b", 2.0),
-            (r"\bthe future (?:looks|is) (?:bright|promising)\b", 2.0),
-            (r"\bcontinues? to (?:inspire|captivate|resonate)\b", 1.5),
-            (r"\bsetting the stage for\b", 1.5),
-            (r"\ba (?:watershed|defining) moment\b", 2.0),
-            (r"\bhas become increasingly\b", 1.0),
+            (r"(?-u:\b)pav(?:es|ed|ing) the way (?:for|to)(?-u:\b)", 1.5),
+            (r"(?-u:\b)shaping the future of(?-u:\b)", 2.0),
+            (r"(?-u:\b)the future (?:looks|is) (?:bright|promising)(?-u:\b)", 2.0),
+            (r"(?-u:\b)continues? to (?:inspire|captivate|resonate)(?-u:\b)", 1.5),
+            (r"(?-u:\b)setting the stage for(?-u:\b)", 1.5),
+            (r"(?-u:\b)a (?:watershed|defining) moment(?-u:\b)", 2.0),
+            (r"(?-u:\b)has become increasingly(?-u:\b)", 1.0),
             (
-                r"\bgrowing (?:recognition|awareness|importance|demand) (?:of|for|that)\b",
+                r"(?-u:\b)growing (?:recognition|awareness|importance|demand) (?:of|for|that)(?-u:\b)",
                 1.0,
             ),
-            (r"\b(?:broader|wider) (?:implications|significance)\b", 1.0),
-            (r"\bin the realm of\b", 1.0),
-            (r"\bcontribut(?:e|es|ing) meaningfully to\b", 1.5),
-            (r"\bthe advancement of\b", 0.75),
+            (r"(?-u:\b)(?:broader|wider) (?:implications|significance)(?-u:\b)", 1.0),
+            (r"(?-u:\b)in the realm of(?-u:\b)", 1.0),
+            (r"(?-u:\b)contribut(?:e|es|ing) meaningfully to(?-u:\b)", 1.5),
+            (r"(?-u:\b)the advancement of(?-u:\b)", 0.75),
         ]),
         association: vec![
             ci(
-                r"\b(?:deeply|intricately|inextricably|intimately|intrinsically) (?:linked|tied|connected|associated|intertwined|rooted|woven|bound)\b",
+                r"(?-u:\b)(?:deeply|intricately|inextricably|intimately|intrinsically) (?:linked|tied|connected|associated|intertwined|rooted|woven|bound)(?-u:\b)",
             ),
-            ci(r"\binterplay (?:between|of)\b"),
-            ci(r"\bintertwined\b"),
-            ci(r"\binextricabl[ey]\b"),
+            ci(r"(?-u:\b)interplay (?:between|of)(?-u:\b)"),
+            ci(r"(?-u:\b)intertwined(?-u:\b)"),
+            ci(r"(?-u:\b)inextricabl[ey](?-u:\b)"),
         ],
         riders: weighted_ci(&[
             (
-                r",\s+(?:highlighting|underscoring|emphasi[sz]ing|showcasing|reflecting|fostering|cementing|solidifying|symboli[sz]ing|signall?ing|reinforcing|illustrating)\s+(?:the|its|their|a|an|how|that|his|her|our|your|this|these|why|what|both)\b",
+                r",\s+(?:highlighting|underscoring|emphasi[sz]ing|showcasing|reflecting|fostering|cementing|solidifying|symboli[sz]ing|signall?ing|reinforcing|illustrating)\s+(?:the|its|their|a|an|how|that|his|her|our|your|this|these|why|what|both)(?-u:\b)",
                 2.0,
             ),
             (
-                r",\s+(?:ensuring|demonstrating|enabling|enhancing|contributing to|paving|shaping|driving|empowering|facilitating|promoting|cultivating|representing)\s+(?:that|the|its|their|a|an|how|his|her|our|your|this|these|better|greater)\b",
+                r",\s+(?:ensuring|demonstrating|enabling|enhancing|contributing to|paving|shaping|driving|empowering|facilitating|promoting|cultivating|representing)\s+(?:that|the|its|their|a|an|how|his|her|our|your|this|these|better|greater)(?-u:\b)",
                 0.5,
             ),
         ]),
         sales: vec![
-            ci(r"\bnestled (?:in|within|among|between|at)\b"),
-            ci(r"\bin the heart of\b"),
-            ci(r"\bbreathtaking\b"),
-            ci(r"\bstunning(?:ly)?\b"),
-            ci(r"\bunparalleled\b"),
-            ci(r"\bunrivall?ed\b"),
-            ci(r"\bsecond[- ]to[- ]none\b"),
+            ci(r"(?-u:\b)nestled (?:in|within|among|between|at)(?-u:\b)"),
+            ci(r"(?-u:\b)in the heart of(?-u:\b)"),
+            ci(r"(?-u:\b)breathtaking(?-u:\b)"),
+            ci(r"(?-u:\b)stunning(?:ly)?(?-u:\b)"),
+            ci(r"(?-u:\b)unparalleled(?-u:\b)"),
+            ci(r"(?-u:\b)unrivall?ed(?-u:\b)"),
+            ci(r"(?-u:\b)second[- ]to[- ]none(?-u:\b)"),
             ci(
-                r"\b(?:top[- ]notch|industry[- ]leading|next[- ]generation|mission[- ]critical|one[- ]stop[- ]shop)\b",
+                r"(?-u:\b)(?:top[- ]notch|industry[- ]leading|next[- ]generation|mission[- ]critical|one[- ]stop[- ]shop)(?-u:\b)",
             ),
             ci(
-                r"\bnext[- ]level (?:experience|performance|power|quality|speed|results|solutions?|tools?|technology|productivity)\b",
+                r"(?-u:\b)next[- ]level (?:experience|performance|power|quality|speed|results|solutions?|tools?|technology|productivity)(?-u:\b)",
             ),
-            ci(r"\btake (?:your|the|it|things) [^.!?]{0,25}to the next level\b"),
-            ci(r"\bat your fingertips\b"),
-            ci(r"\blook no further\b"),
-            ci(r"\bunlock the full potential\b"),
-            ci(r"\btailored to (?:your|their|the) (?:needs|requirements|goals)\b"),
-            ci(r"\bso you can focus on what (?:really )?matters\b"),
-            ci(r"\bperfect for (?:anyone|everyone|those)\b"),
-            ci(r"\bwhether you['’]re looking (?:to|for)\b"),
+            ci(r"(?-u:\b)take (?:your|the|it|things) [^.!?]{0,25}to the next level(?-u:\b)"),
+            ci(r"(?-u:\b)at your fingertips(?-u:\b)"),
+            ci(r"(?-u:\b)look no further(?-u:\b)"),
+            ci(r"(?-u:\b)unlock the full potential(?-u:\b)"),
+            ci(r"(?-u:\b)tailored to (?:your|their|the) (?:needs|requirements|goals)(?-u:\b)"),
+            ci(r"(?-u:\b)so you can focus on what (?:really )?matters(?-u:\b)"),
+            ci(r"(?-u:\b)perfect for (?:anyone|everyone|those)(?-u:\b)"),
+            ci(r"(?-u:\b)whether you['’]re looking (?:to|for)(?-u:\b)"),
             ci(
-                r"\bwe(?:['’]re| are) (?:thrilled|excited|delighted|proud|pleased) to (?:announce|introduce|share|present|unveil)\b",
+                r"(?-u:\b)we(?:['’]re| are) (?:thrilled|excited|delighted|proud|pleased) to (?:announce|introduce|share|present|unveil)(?-u:\b)",
             ),
             ci(
-                r"\b(?:powerful (?:and|yet) (?:intuitive|simple|flexible|easy)|intuitive (?:and|yet) powerful)\b",
+                r"(?-u:\b)(?:powerful (?:and|yet) (?:intuitive|simple|flexible|easy)|intuitive (?:and|yet) powerful)(?-u:\b)",
             ),
         ],
         authority: vec![
             ci(
-                r"\b(?:experts|researchers|analysts|scholars|observers|critics|commentators|industry (?:leaders|experts|observers)) (?:argue|say|agree|believe|note|suggest|have noted|have argued|warn|point out|consider)\b",
+                r"(?-u:\b)(?:experts|researchers|analysts|scholars|observers|critics|commentators|industry (?:leaders|experts|observers)) (?:argue|say|agree|believe|note|suggest|have noted|have argued|warn|point out|consider)(?-u:\b)",
             ),
             ci(
-                r"\b(?:studies|research|surveys|reports) (?:show|shows|suggest|suggests|indicate|indicates|reveal|reveals|demonstrate|demonstrates|have shown|has shown)\b",
+                r"(?-u:\b)(?:studies|research|surveys|reports) (?:show|shows|suggest|suggests|indicate|indicates|reveal|reveals|demonstrate|demonstrates|have shown|has shown)(?-u:\b)",
             ),
-            ci(r"\b(?:industry|market|analyst) reports\b"),
-            ci(r"\bmany (?:believe|argue|consider|say|experts)\b"),
+            ci(r"(?-u:\b)(?:industry|market|analyst) reports(?-u:\b)"),
+            ci(r"(?-u:\b)many (?:believe|argue|consider|say|experts)(?-u:\b)"),
             ci(
-                r"\bit is (?:widely|generally|commonly) (?:believed|known|recognized|recognised|regarded|acknowledged|accepted|considered)\b",
+                r"(?-u:\b)it is (?:widely|generally|commonly) (?:believed|known|recognized|recognised|regarded|acknowledged|accepted|considered)(?-u:\b)",
             ),
             ci(
-                r"\bis (?:widely|generally|commonly) (?:regarded|considered|recognized|recognised|seen|viewed|acknowledged) as\b",
+                r"(?-u:\b)is (?:widely|generally|commonly) (?:regarded|considered|recognized|recognised|seen|viewed|acknowledged) as(?-u:\b)",
             ),
-            ci(r"\baccording to (?:some|many|experts|industry|observers|critics|analysts)\b"),
-            ci(r"\bhas been (?:described|called|hailed|praised|lauded) as\b"),
-            ci(r"\bis (?:often|frequently) (?:described|called|hailed|seen|viewed) as\b"),
+            ci(r"(?-u:\b)according to (?:some|many|experts|industry|observers|critics|analysts)(?-u:\b)"),
+            ci(r"(?-u:\b)has been (?:described|called|hailed|praised|lauded) as(?-u:\b)"),
+            ci(r"(?-u:\b)is (?:often|frequently) (?:described|called|hailed|seen|viewed) as(?-u:\b)"),
         ],
         copula: weighted_ci(&[
-            (r"\b(?:serves|stands) as (?:a|an|the)\b", 1.5),
-            (r"\bboasts? (?:a|an|the|over|more)\b", 1.5),
+            (r"(?-u:\b)(?:serves|stands) as (?:a|an|the)(?-u:\b)", 1.5),
+            (r"(?-u:\b)boasts? (?:a|an|the|over|more)(?-u:\b)", 1.5),
             (
-                r"\b(?:embarks?|embarked|ventured?|ventures) (?:on|into)\b",
+                r"(?-u:\b)(?:embarks?|embarked|ventured?|ventures) (?:on|into)(?-u:\b)",
                 1.5,
             ),
-            (r"\bis home to\b", 1.0),
-            (r"\bplays host to\b", 1.5),
+            (r"(?-u:\b)is home to(?-u:\b)", 1.0),
+            (r"(?-u:\b)plays host to(?-u:\b)", 1.5),
             (
-                r"\b(?:features?|offers?|provides?) (?:a|an) (?:wide|rich|robust|comprehensive|range|variety|array|suite|host|selection)\b",
+                r"(?-u:\b)(?:features?|offers?|provides?) (?:a|an) (?:wide|rich|robust|comprehensive|range|variety|array|suite|host|selection)(?-u:\b)",
                 0.5,
             ),
-            (r"\b(?:acts?|functions?) as (?:a|an|the)\b", 0.5),
+            (r"(?-u:\b)(?:acts?|functions?) as (?:a|an|the)(?-u:\b)", 0.5),
         ]),
         generic_heading: ci(
-            r"^(?:conclusion|final thoughts|key takeaways|takeaways|wrapping up|in summary|the bottom line|why it matters|looking ahead|the road ahead|what['’]s next|closing thoughts)\b",
+            r"^(?:conclusion|final thoughts|key takeaways|takeaways|wrapping up|in summary|the bottom line|why it matters|looking ahead|the road ahead|what['’]s next|closing thoughts)(?-u:\b)",
         ),
         ui_fluff: weighted_ci(&[
             (
-                r"\b(?:embark on|begin|start|continue|customi[sz]e|enhance|elevate|personali[sz]e|fine-tune|enjoy|unleash|discover) your (?:\w+ )?(?:journey|adventure|experience|story|quest|masterpiece|potential)\b",
+                r"(?-u:\b)(?:embark on|begin|start|continue|customi[sz]e|enhance|elevate|personali[sz]e|fine-tune|enjoy|unleash|discover) your (?:(?-u:\w)+ )?(?:journey|adventure|experience|story|quest|masterpiece|potential)(?-u:\b)",
                 1.5,
             ),
-            (r"\bon your (?:\w+ )?journey\b", 1.5),
-            (r"\bunlock the (?:power|potential|magic|secrets?) of\b", 1.5),
+            (r"(?-u:\b)on your (?:(?-u:\w)+ )?journey(?-u:\b)", 1.5),
+            (r"(?-u:\b)unlock the (?:power|potential|magic|secrets?) of(?-u:\b)", 1.5),
             (
-                r"\ba world of (?:possibilit(?:y|ies)|opportunit(?:y|ies)|wonders?|adventures?)\b",
+                r"(?-u:\b)a world of (?:possibilit(?:y|ies)|opportunit(?:y|ies)|wonders?|adventures?)(?-u:\b)",
                 1.5,
             ),
-            (r"\btake your \w+ to the next level\b", 1.5),
-            (r"\bplease wait while we\b", 1.0),
-            (r"\bawaits?\b", 1.0),
-            (r"\bimmersive\b", 1.0),
-            (r"\bmasterpiece\b", 1.0),
-            (r"\bcurated\b", 1.0),
-            (r"\bsuccessfully\b", 1.0),
-            (r"\bit (?:looks|seems) like\b", 1.0),
-            (r"\btruly\b", 0.75),
+            (r"(?-u:\b)take your (?-u:\w)+ to the next level(?-u:\b)", 1.5),
+            (r"(?-u:\b)please wait while we(?-u:\b)", 1.0),
+            (r"(?-u:\b)awaits?(?-u:\b)", 1.0),
+            (r"(?-u:\b)immersive(?-u:\b)", 1.0),
+            (r"(?-u:\b)masterpiece(?-u:\b)", 1.0),
+            (r"(?-u:\b)curated(?-u:\b)", 1.0),
+            (r"(?-u:\b)successfully(?-u:\b)", 1.0),
+            (r"(?-u:\b)it (?:looks|seems) like(?-u:\b)", 1.0),
+            (r"(?-u:\b)truly(?-u:\b)", 0.75),
             (
-                r"\b(?:meet the (?:talented|amazing|incredible|passionate|dedicated)|(?:talented|passionate|dedicated) team)\b",
+                r"(?-u:\b)(?:meet the (?:talented|amazing|incredible|passionate|dedicated)|(?:talented|passionate|dedicated) team)(?-u:\b)",
                 1.0,
             ),
-            (r"\bplease note that\b", 0.75),
-            (r"\bwe encountered\b", 1.0),
-            (r"\birreversible and cannot be undone\b", 1.0),
-            (r"\boptimal performance\b", 1.0),
+            (r"(?-u:\b)please note that(?-u:\b)", 0.75),
+            (r"(?-u:\b)we encountered(?-u:\b)", 1.0),
+            (r"(?-u:\b)irreversible and cannot be undone(?-u:\b)", 1.0),
+            (r"(?-u:\b)optimal performance(?-u:\b)", 1.0),
         ]),
         stock_names: cs(
-            r"\b(?:Elara(?: Voss)?|Kael(?:en)?|Seraphina|Elowen|Eldoria|Eldermere|Whispering (?:Woods|Forest))\b",
+            r"(?-u:\b)(?:Elara(?: Voss)?|Kael(?:en)?|Seraphina|Elowen|Eldoria|Eldermere|Whispering (?:Woods|Forest))(?-u:\b)",
         ),
         fiction_cliches: weighted_ci(&[
-            (r"\bwhispering (?:woods|forest|trees|winds?|shadows)\b", 1.0),
+            (r"(?-u:\b)whispering (?:woods|forest|trees|winds?|shadows)(?-u:\b)", 1.0),
             (
-                r"\bdance of (?:light|shadows?|light and (?:shadows?|dark(?:ness)?))\b",
+                r"(?-u:\b)dance of (?:light|shadows?|light and (?:shadows?|dark(?:ness)?))(?-u:\b)",
                 1.0,
             ),
-            (r"\bthe air (?:was|hung) thick with\b", 1.0),
+            (r"(?-u:\b)the air (?:was|hung) thick with(?-u:\b)", 1.0),
             (
-                r"\bshivers? (?:ran|crept|raced|went) down (?:her|his|their) spine\b",
+                r"(?-u:\b)shivers? (?:ran|crept|raced|went) down (?:her|his|their) spine(?-u:\b)",
                 1.0,
             ),
-            (r"\blittle did (?:she|he|they) know\b", 1.0),
+            (r"(?-u:\b)little did (?:she|he|they) know(?-u:\b)", 1.0),
             (
-                r"\bbreath (?:she|he|they) (?:didn['’]t|hadn['’]t) (?:know|realized)\b",
+                r"(?-u:\b)breath (?:she|he|they) (?:didn['’]t|hadn['’]t) (?:know|realized)(?-u:\b)",
                 1.0,
             ),
-            (r"\bancient (?:magic|secrets|evil|power)\b", 1.0),
-            (r"\bforgotten secrets\b", 1.0),
-            (r"\bcountless (?:ages|generations|years|centuries)\b", 1.0),
+            (r"(?-u:\b)ancient (?:magic|secrets|evil|power)(?-u:\b)", 1.0),
+            (r"(?-u:\b)forgotten secrets(?-u:\b)", 1.0),
+            (r"(?-u:\b)countless (?:ages|generations|years|centuries)(?-u:\b)", 1.0),
             (
-                r"\b(?:this|that) (?:was|is) (?:only|just) the beginning\b",
+                r"(?-u:\b)(?:this|that) (?:was|is) (?:only|just) the beginning(?-u:\b)",
                 1.0,
             ),
-            (r"\bonly (?:just )?the beginning\b", 1.0),
+            (r"(?-u:\b)only (?:just )?the beginning(?-u:\b)", 1.0),
         ]),
         semicolon: vec![cs(";")],
         wordy: vocab::WORDY_PHRASES
             .iter()
-            .map(|(source, swap)| (ci(&format!(r"\b{source}\b")), (*swap).to_owned()))
+            .map(|(source, swap)| (ci(&format!(r"(?-u:\b){source}(?-u:\b)")), (*swap).to_owned()))
             .collect(),
         plain: vocab::PLAIN_WORDS
             .iter()
-            .map(|(source, swap)| (ci(&format!(r"\b{source}\b")), (*swap).to_owned()))
+            .map(|(source, swap)| (ci(&format!(r"(?-u:\b){source}(?-u:\b)")), (*swap).to_owned()))
             .collect(),
         idioms: vocab::IDIOMS
             .iter()
-            .map(|source| ci(&format!(r"\b{source}\b")))
+            .map(|source| ci(&format!(r"(?-u:\b){source}(?-u:\b)")))
             .collect(),
         nominalization: ci(&vocab::nominalization_pattern()),
         passive: ci(
-            r"\b(?:is|are|was|were|be|been|being)\s+(?:(?:also|then|already|always|never|often|usually|automatically|manually|currently|first|not|n't|still|only)\s+)*([a-z]{3,}ed|built|made|shown|given|run|set|sent|kept|held|read|written|taken|known|seen|found|chosen|spoken|broken|hidden|stolen|struck|lost|left|paid|put|told|thought|understood|begun|drawn|driven|grown|led|met|spent|won|forgotten|eaten|beaten|fallen|frozen|shaken|torn|worn)\b(?:\s+by\b)?",
+            r"(?-u:\b)(?:is|are|was|were|be|been|being)\s+(?:(?:also|then|already|always|never|often|usually|automatically|manually|currently|first|not|n't|still|only)\s+)*([a-z]{3,}ed|built|made|shown|given|run|set|sent|kept|held|read|written|taken|known|seen|found|chosen|spoken|broken|hidden|stolen|struck|lost|left|paid|put|told|thought|understood|begun|drawn|driven|grown|led|met|spent|won|forgotten|eaten|beaten|fallen|frozen|shaken|torn|worn)(?-u:\b)(?:\s+by(?-u:\b))?",
         ),
-        modal: vec![ci(r"\b(?:should|may|might|could|would)\b")],
+        modal: vec![ci(r"(?-u:\b)(?:should|may|might|could|would)(?-u:\b)")],
         vague_errors: vec![
-            ci(r"\bsomething went wrong\b"),
-            ci(r"\ban? (?:unexpected |unknown )?error (?:has )?occurred\b"),
-            ci(r"^(?:oops|whoops|uh[- ]oh)\b"),
-            ci(r"\bplease try again later\b"),
+            ci(r"(?-u:\b)something went wrong(?-u:\b)"),
+            ci(r"(?-u:\b)an? (?:unexpected |unknown )?error (?:has )?occurred(?-u:\b)"),
+            ci(r"^(?:oops|whoops|uh[- ]oh)(?-u:\b)"),
+            ci(r"(?-u:\b)please try again later(?-u:\b)"),
         ],
-        click_here: vec![ci(r"\bclick here\b"), ci(r"\bread more here\b")],
+        click_here: vec![ci(r"(?-u:\b)click here(?-u:\b)"), ci(r"(?-u:\b)read more here(?-u:\b)")],
         courtesy: weighted_ci(&[
             (
-                r"\bthank(?:s| you) (?:so|very) much for (?:reaching out|contacting (?:us|me)|getting in touch|your (?:email|message|inquiry|enquiry|interest|feedback|report))\b",
+                r"(?-u:\b)thank(?:s| you) (?:so|very) much for (?:reaching out|contacting (?:us|me)|getting in touch|your (?:email|message|inquiry|enquiry|interest|feedback|report))(?-u:\b)",
                 1.0,
             ),
             (
-                r"\bthank(?:s| you) (?:again )?for your (?:patience|understanding|cooperation|support)(?: and (?:patience|understanding|cooperation|support))?\b",
+                r"(?-u:\b)thank(?:s| you) (?:again )?for your (?:patience|understanding|cooperation|support)(?: and (?:patience|understanding|cooperation|support))?(?-u:\b)",
                 1.0,
             ),
             (
-                r"\bthank you for taking the time to (?:consider|review|read|reach out|share|write|contact|respond)\b",
+                r"(?-u:\b)thank you for taking the time to (?:consider|review|read|reach out|share|write|contact|respond)(?-u:\b)",
                 1.0,
             ),
             (
-                r"\b(?:(?:i|we)(?: (?:truly|sincerely|deeply|really|do))? )?apologi[sz]e for (?:any|the|this) (?:inconvenience|confusion|frustration|trouble|disruption)(?: (?:this|that|it) (?:may have|might have|has) caused| caused)?\b",
+                r"(?-u:\b)(?:(?:i|we)(?: (?:truly|sincerely|deeply|really|do))? )?apologi[sz]e for (?:any|the|this) (?:inconvenience|confusion|frustration|trouble|disruption)(?: (?:this|that|it) (?:may have|might have|has) caused| caused)?(?-u:\b)",
                 2.0,
             ),
             (
-                r"\b(?:sorry|apologies) for (?:any|the) (?:inconvenience|frustration|trouble)\b",
+                r"(?-u:\b)(?:sorry|apologies) for (?:any|the) (?:inconvenience|frustration|trouble)(?-u:\b)",
                 1.5,
             ),
             (
-                r"\bi (?:completely|totally|fully|truly|really|can certainly|can definitely) understand how (?:frustrating|disappointing|confusing|stressful|annoying|upsetting|difficult|inconvenient|worrying)\b",
+                r"(?-u:\b)i (?:completely|totally|fully|truly|really|can certainly|can definitely) understand how (?:frustrating|disappointing|confusing|stressful|annoying|upsetting|difficult|inconvenient|worrying)(?-u:\b)",
                 2.0,
             ),
             (
-                r"\bi (?:completely |totally |fully |truly |really )?understand (?:your|the) (?:frustration|concern|disappointment|confusion)s?\b",
+                r"(?-u:\b)i (?:completely |totally |fully |truly |really )?understand (?:your|the) (?:frustration|concern|disappointment|confusion)s?(?-u:\b)",
                 1.5,
             ),
             (
-                r"\bi can (?:only )?imagine how (?:frustrating|difficult|stressful|upsetting|disappointing)\b",
+                r"(?-u:\b)i can (?:only )?imagine how (?:frustrating|difficult|stressful|upsetting|disappointing)(?-u:\b)",
                 1.5,
             ),
-            (r"\brest assured\b", 1.5),
+            (r"(?-u:\b)rest assured(?-u:\b)", 1.5),
             (
-                r"\bi (?:want|would like|wanted) to (?:assure|reassure) you\b",
-                1.5,
-            ),
-            (
-                r"\bwe take (?:this|your|the) (?:\w+ ){0,3}?(?:very |extremely |incredibly )?seriously\b",
+                r"(?-u:\b)i (?:want|would like|wanted) to (?:assure|reassure) you(?-u:\b)",
                 1.5,
             ),
             (
-                r"\bwe (?:truly |really |deeply |greatly |highly |sincerely )?(?:value|appreciate) your (?:business|feedback|patience|input|loyalty|support|understanding)\b",
+                r"(?-u:\b)we take (?:this|your|the) (?:(?-u:\w)+ ){0,3}?(?:very |extremely |incredibly )?seriously(?-u:\b)",
                 1.5,
             ),
             (
-                r"\b(?:we(?:['’]re| are)|i(?:['’]m| am)) (?:fully |always |deeply |truly |strongly )?committed to (?:providing|delivering|ensuring|offering)(?: you(?: with)?)? (?:the best|an? (?:seamless|great|world-class|positive|better|high-quality|excellent|exceptional|outstanding)|excellent|exceptional|high[- ]quality)\b",
+                r"(?-u:\b)we (?:truly |really |deeply |greatly |highly |sincerely )?(?:value|appreciate) your (?:business|feedback|patience|input|loyalty|support|understanding)(?-u:\b)",
+                1.5,
+            ),
+            (
+                r"(?-u:\b)(?:we(?:['’]re| are)|i(?:['’]m| am)) (?:fully |always |deeply |truly |strongly )?committed to (?:providing|delivering|ensuring|offering)(?: you(?: with)?)? (?:the best|an? (?:seamless|great|world-class|positive|better|high-quality|excellent|exceptional|outstanding)|excellent|exceptional|high[- ]quality)(?-u:\b)",
                 2.0,
             ),
             (
-                r"\byour (?:satisfaction|feedback|experience|privacy|security|success) (?:is|are) (?:our|of) (?:top|utmost|highest|paramount) (?:priority|importance)\b",
+                r"(?-u:\b)your (?:satisfaction|feedback|experience|privacy|security|success) (?:is|are) (?:our|of) (?:top|utmost|highest|paramount) (?:priority|importance)(?-u:\b)",
                 2.0,
             ),
             (
-                r"\bthe best possible (?:experience|service|support|solution|outcome)\b",
+                r"(?-u:\b)the best possible (?:experience|service|support|solution|outcome)(?-u:\b)",
                 1.5,
             ),
             (
-                r"\b(?:if|should|in case) you (?:have|need|require) any (?:further|additional|other|more) (?:questions|concerns|queries|issues|assistance|help)(?: or (?:questions|concerns|comments|feedback))?\b",
+                r"(?-u:\b)(?:if|should|in case) you (?:have|need|require) any (?:further|additional|other|more) (?:questions|concerns|queries|issues|assistance|help)(?: or (?:questions|concerns|comments|feedback))?(?-u:\b)",
                 1.5,
             ),
             (
-                r"\bwe look forward to (?:hearing from you|serving you|assisting you|helping you|working with you|welcoming you)\b",
+                r"(?-u:\b)we look forward to (?:hearing from you|serving you|assisting you|helping you|working with you|welcoming you)(?-u:\b)",
                 1.0,
             ),
             (
-                r"\bi hope (?:this (?:email|message|note) finds you(?: well)?|you(?:['’]re| are) (?:doing|having) (?:well|a (?:great|wonderful|good)))\b",
+                r"(?-u:\b)i hope (?:this (?:email|message|note) finds you(?: well)?|you(?:['’]re| are) (?:doing|having) (?:well|a (?:great|wonderful|good)))(?-u:\b)",
                 1.5,
             ),
-            (r"\bi (?:am|['’]m) writing to express\b", 1.5),
+            (r"(?-u:\b)i (?:am|['’]m) writing to express(?-u:\b)", 1.5),
             (
-                r"\bi (?:am|['’]m) writing to (?:inquire|enquire|follow up|let you know|inform you|reach out)\b",
+                r"(?-u:\b)i (?:am|['’]m) writing to (?:inquire|enquire|follow up|let you know|inform you|reach out)(?-u:\b)",
                 0.75,
             ),
-            (r"\bi wanted to (?:reach out|touch base|circle back)\b", 1.0),
+            (r"(?-u:\b)i wanted to (?:reach out|touch base|circle back)(?-u:\b)", 1.0),
             (
-                r"\bi wanted to (?:provide|share|give) (?:you |everyone |the team )?(?:with )?(?:an? )?(?:quick |brief |short )?(?:update|overview|summary)\b",
+                r"(?-u:\b)i wanted to (?:provide|share|give) (?:you |everyone |the team )?(?:with )?(?:an? )?(?:quick |brief |short )?(?:update|overview|summary)(?-u:\b)",
                 1.25,
             ),
             (
-                r"\bi(?:['’]m| am) (?:so |really |truly |very |incredibly )?excited to (?:share|announce|introduce|present)\b",
+                r"(?-u:\b)i(?:['’]m| am) (?:so |really |truly |very |incredibly )?excited to (?:share|announce|introduce|present)(?-u:\b)",
                 1.25,
             ),
             (
-                r"\bthanks? (?:for|to) (?:all )?(?:your|everyone['’]s|the team['’]s) (?:hard work|dedication|efforts|support)(?: and (?:hard work|dedication|efforts|support))?\b",
+                r"(?-u:\b)thanks? (?:for|to) (?:all )?(?:your|everyone['’]s|the team['’]s) (?:hard work|dedication|efforts|support)(?: and (?:hard work|dedication|efforts|support))?(?-u:\b)",
                 1.25,
             ),
-            (r"\b(?:it['’]s|is) truly appreciated\b", 1.0),
-            (r"\bany questions or concerns\b", 1.0),
+            (r"(?-u:\b)(?:it['’]s|is) truly appreciated(?-u:\b)", 1.0),
+            (r"(?-u:\b)any questions or concerns(?-u:\b)", 1.0),
             (
-                r"\bi(?:['’]m| am) (?:so |really |truly |very )?sorry to hear (?:that|about)\b",
+                r"(?-u:\b)i(?:['’]m| am) (?:so |really |truly |very )?sorry to hear (?:that|about)(?-u:\b)",
                 0.75,
             ),
             (
-                r"\b(?:that|this|it) (?:must|has to|can) be (?:really |so |very |incredibly |extremely )?(?:frustrating|disappointing|stressful|upsetting|confusing|annoying)\b",
+                r"(?-u:\b)(?:that|this|it) (?:must|has to|can) be (?:really |so |very |incredibly |extremely )?(?:frustrating|disappointing|stressful|upsetting|confusing|annoying)(?-u:\b)",
                 1.5,
             ),
-            (r"\bwe['’]re here to help\b", 1.0),
+            (r"(?-u:\b)we['’]re here to help(?-u:\b)", 1.0),
         ]),
         self_promotion: weighted_ci(&[
             (
-                r"\b(?:proven|demonstrated|consistent|strong|solid|impressive|extensive) track record\b",
+                r"(?-u:\b)(?:proven|demonstrated|consistent|strong|solid|impressive|extensive) track record(?-u:\b)",
                 1.5,
             ),
             (
-                r"\b(?:results|detail|goal|customer)[- ](?:driven|oriented|focused)\b",
+                r"(?-u:\b)(?:results|detail|goal|customer)[- ](?:driven|oriented|focused)(?-u:\b)",
                 1.25,
             ),
             (
-                r"\b(?:strong|excellent|exceptional|outstanding|effective) (?:communicator|communication skills|interpersonal skills|work ethic|problem[- ]solving skills|leadership skills|organi[sz]ational skills|analytical skills)\b",
+                r"(?-u:\b)(?:strong|excellent|exceptional|outstanding|effective) (?:communicator|communication skills|interpersonal skills|work ethic|problem[- ]solving skills|leadership skills|organi[sz]ational skills|analytical skills)(?-u:\b)",
                 1.5,
             ),
-            (r"\b(?:collaborative )?team player\b", 1.5),
+            (r"(?-u:\b)(?:collaborative )?team player(?-u:\b)", 1.5),
             (
-                r"\b(?:thrives?|thriving|excel(?:s)?|flourish(?:es)?) in (?:an? )?(?:fast[- ]paced|dynamic|high[- ]pressure|collaborative|ever[- ]changing)(?: and (?:fast[- ]paced|dynamic|collaborative))? (?:environments?|settings?|workplaces?|teams?)\b",
+                r"(?-u:\b)(?:thrives?|thriving|excel(?:s)?|flourish(?:es)?) in (?:an? )?(?:fast[- ]paced|dynamic|high[- ]pressure|collaborative|ever[- ]changing)(?: and (?:fast[- ]paced|dynamic|collaborative))? (?:environments?|settings?|workplaces?|teams?)(?-u:\b)",
                 1.5,
             ),
             (
-                r"\b(?:passion|passionate|enthusiasm) (?:for|about) (?:solving|driving|building|delivering|creating|innovation|technology|helping|making|learning)\b",
+                r"(?-u:\b)(?:passion|passionate|enthusiasm) (?:for|about) (?:solving|driving|building|delivering|creating|innovation|technology|helping|making|learning)(?-u:\b)",
                 1.25,
             ),
             (
-                r"\b(?:driving|driven|drive|create|creating|deliver(?:ing)?|make|making|have|having) an? (?:meaningful|lasting|positive|significant|tangible) impact\b",
+                r"(?-u:\b)(?:driving|driven|drive|create|creating|deliver(?:ing)?|make|making|have|having) an? (?:meaningful|lasting|positive|significant|tangible) impact(?-u:\b)",
                 1.5,
             ),
             (
-                r"\bdriving (?:meaningful|lasting|positive|significant|tangible) impact\b",
+                r"(?-u:\b)driving (?:meaningful|lasting|positive|significant|tangible) impact(?-u:\b)",
                 1.5,
             ),
             (
-                r"\b(?:valuable|strong|great|excellent) (?:addition|asset|fit) (?:to|for) (?:your|the|any) (?:team|organi[sz]ation|company)\b",
+                r"(?-u:\b)(?:valuable|strong|great|excellent) (?:addition|asset|fit) (?:to|for) (?:your|the|any) (?:team|organi[sz]ation|company)(?-u:\b)",
                 1.5,
             ),
             (
-                r"\b(?:my|the) (?:skills|experience|background|qualifications|expertise)(?: and (?:skills|experience|background|qualifications|expertise))? (?:align|aligns|match|matches) (?:perfectly|well|closely|seamlessly) with\b",
+                r"(?-u:\b)(?:my|the) (?:skills|experience|background|qualifications|expertise)(?: and (?:skills|experience|background|qualifications|expertise))? (?:align|aligns|match|matches) (?:perfectly|well|closely|seamlessly) with(?-u:\b)",
                 1.5,
             ),
-            (r"\bi am (?:confident|certain|sure) that (?:i|my)\b", 1.0),
+            (r"(?-u:\b)i am (?:confident|certain|sure) that (?:i|my)(?-u:\b)", 1.0),
             (
-                r"\bmy (?:enthusiastic|keen|strong|sincere|genuine|deep) (?:interest|enthusiasm|excitement)\b",
+                r"(?-u:\b)my (?:enthusiastic|keen|strong|sincere|genuine|deep) (?:interest|enthusiasm|excitement)(?-u:\b)",
                 2.0,
             ),
-            (r"\beager to contribute (?:to|my)\b", 1.0),
-            (r"\bcontinued success\b", 1.0),
+            (r"(?-u:\b)eager to contribute (?:to|my)(?-u:\b)", 1.0),
+            (r"(?-u:\b)continued success(?-u:\b)", 1.0),
             (
-                r"\b(?:i (?:would|['’]d) (?:welcome|love|appreciate)|i look forward to|looking forward to) the (?:opportunity|chance) to\b",
+                r"(?-u:\b)(?:i (?:would|['’]d) (?:welcome|love|appreciate)|i look forward to|looking forward to) the (?:opportunity|chance) to(?-u:\b)",
                 1.0,
             ),
             (
-                r"\b(?:make|making|made) an? (?:meaningful|valuable|significant|positive|lasting) contribution\b",
+                r"(?-u:\b)(?:make|making|made) an? (?:meaningful|valuable|significant|positive|lasting) contribution(?-u:\b)",
                 1.5,
             ),
-            (r"\bbridge the gap (?:between|from)\b", 1.0),
+            (r"(?-u:\b)bridge the gap (?:between|from)(?-u:\b)", 1.0),
             (
-                r"\bcontribute to (?:your|the) (?:team|company|organi[sz]ation)['’]s (?:success|growth|mission|goals)\b",
+                r"(?-u:\b)contribute to (?:your|the) (?:team|company|organi[sz]ation)['’]s (?:success|growth|mission|goals)(?-u:\b)",
                 1.25,
             ),
             (
-                r"\bbring (?:my|our) (?:skills|experience|expertise|passion)(?: and (?:skills|experience|expertise|passion))? to\b",
+                r"(?-u:\b)bring (?:my|our) (?:skills|experience|expertise|passion)(?: and (?:skills|experience|expertise|passion))? to(?-u:\b)",
                 1.25,
             ),
             (
-                r"\b(?:commitment|dedication) to (?:innovation|excellence|quality|sustainability|customer (?:satisfaction|success))\b",
+                r"(?-u:\b)(?:commitment|dedication) to (?:innovation|excellence|quality|sustainability|customer (?:satisfaction|success))(?-u:\b)",
                 1.25,
             ),
         ]),
@@ -1519,7 +1519,7 @@ fn heading_echo(ctx: &RuleCtx<'_>) -> Vec<Hit> {
         }
         let escaped: Vec<String> = words.iter().map(|word| escape_regex(word)).collect();
         let source = format!(
-            r"^{}\s+(?:is|are)\s+(?:an?\s+)?(?:very\s+|extremely\s+|really\s+)?(?:important|crucial|essential|vital|critical|key|fundamental)\b",
+            r"^{}\s+(?:is|are)\s+(?:an?\s+)?(?:very\s+|extremely\s+|really\s+)?(?:important|crucial|essential|vital|critical|key|fundamental)(?-u:\b)",
             escaped.join(r"\s+")
         );
         let Ok(echo) = RegexBuilder::new(&source).case_insensitive(true).build() else {

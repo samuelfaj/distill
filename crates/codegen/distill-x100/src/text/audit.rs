@@ -219,7 +219,7 @@ fn trim_unit(word: &str) -> String {
 
 fn all_x_word_digit(word: &str) -> bool {
     word.chars()
-        .all(|c| c == 'X' || c.is_ascii_digit() || c == '_' || !c.is_alphanumeric())
+        .all(|c| c == 'X' || c.is_ascii_digit() || c == '_' || !c.is_ascii_alphanumeric())
 }
 
 fn acronym_shape(word: &str) -> bool {
@@ -1064,6 +1064,12 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn capitalization_treats_non_ascii_letters_as_non_words() {
+        let words = ["Open".to_owned(), "Настройки".to_owned()];
+        assert_eq!(capitalization(&words), Some("single"));
     }
 
     #[test]

@@ -65,8 +65,14 @@ fn watchdog_reminder(text: &str) -> String {
         Ok(watchdog) if !watchdog.is_null() => {
             let task = watchdog
                 .get("scheduledTaskId")
-                .and_then(Value::as_str)
-                .filter(|task| !task.is_empty())
+                .and_then(|id| match id {
+                    Value::String(text) if !text.is_empty() => Some(text.clone()),
+                    Value::Number(number) => {
+                        (number.as_f64() != Some(0.0)).then(|| number.to_string())
+                    }
+                    Value::Bool(true) => Some("true".to_owned()),
+                    _ => None,
+                })
                 .map(|task| format!(" as {task}"))
                 .unwrap_or_default();
             format!(
@@ -585,6 +591,18 @@ mod tests {
         assert_eq!(
             watchdog_reminder(r#"{"scheduledTaskId":"task-1"}"#),
             "A watchdog is armed as task-1. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
+        );
+    }
+
+    #[test]
+    fn a_numeric_watchdog_task_id_is_named() {
+        assert_eq!(
+            watchdog_reminder(r#"{"scheduledTaskId":42}"#),
+            "A watchdog is armed as 42. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
+        );
+        assert_eq!(
+            watchdog_reminder(r#"{"scheduledTaskId":0}"#),
+            "A watchdog is armed. Delete that scheduled task with your app's own tool, then run `100x watchdog clear`."
         );
     }
 

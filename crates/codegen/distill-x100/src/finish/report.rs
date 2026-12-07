@@ -92,6 +92,22 @@ fn review_counts(review: &Value) -> String {
     )
 }
 
+/// `(minutes / 60).toFixed(1)` for a non-negative count: round the exact double to one
+/// decimal, a tie to the larger digit, then drop a trailing `.0`.
+fn hours_one_decimal(minutes: i64) -> String {
+    let hours = minutes as f64 / 60.0;
+    let exact = format!("{hours:.40}");
+    let (whole, fraction) = exact.split_once('.').expect("decimal point");
+    let digits = fraction.as_bytes();
+    let mut tenths =
+        whole.parse::<i128>().expect("whole hours") * 10 + i128::from(digits[0] - b'0');
+    if digits.get(1).is_some_and(|digit| *digit >= b'5') {
+        tenths += 1;
+    }
+    let hours = format!("{}.{}", tenths / 10, tenths % 10);
+    hours.strip_suffix(".0").unwrap_or(&hours).to_owned()
+}
+
 fn work_text(work: &Value) -> String {
     let minutes = work.get("minutes").and_then(Value::as_i64).unwrap_or(0);
     let total = work
@@ -100,9 +116,7 @@ fn work_text(work: &Value) -> String {
         .unwrap_or(0);
     let rounds = work.get("rounds").and_then(Value::as_i64).unwrap_or(0);
     let span = if minutes >= 90 {
-        let tenths = (minutes * 10 + 30) / 60;
-        let hours = format!("{}.{}", tenths / 10, tenths % 10);
-        format!("{} h", hours.strip_suffix(".0").unwrap_or(&hours))
+        format!("{} h", hours_one_decimal(minutes))
     } else {
         format!("{minutes} min")
     };
@@ -1073,4 +1087,39 @@ pub fn chat_summary(entry: &Value, global: &Path) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn work(minutes: i64) -> Value {
+        json!({ "minutes": minutes, "totalMinutes": 0, "rounds": 1 })
+    }
+
+    #[test]
+    fn work_hours_round_like_javascript() {
+        assert_eq!(work_text(&work(99)), "1.6 h of 0 min asked for, 1 round");
+        assert_eq!(work_text(&work(117)), "1.9 h of 0 min asked for, 1 round");
+        assert_eq!(work_text(&work(123)), "2 h of 0 min asked for, 1 round");
+        assert_eq!(work_text(&work(129)), "2.1 h of 0 min asked for, 1 round");
+    }
+
+    #[test]
+    fn hours_match_javascript_to_fixed() {
+        for (minutes, hours) in [
+            (15, "0.3"),
+            (45, "0.8"),
+            (90, "1.5"),
+            (99, "1.6"),
+            (105, "1.8"),
+            (117, "1.9"),
+            (123, "2"),
+            (129, "2.1"),
+            (135, "2.3"),
+        ] {
+            assert_eq!(hours_one_decimal(minutes), hours, "{minutes} minutes");
+        }
+    }
 }

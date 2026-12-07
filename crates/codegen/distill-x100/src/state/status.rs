@@ -490,7 +490,13 @@ pub fn format_status(status: &Value, now_ms: i64) -> String {
         lines.push(label("Run", "NOT FINISHED"));
     }
     let watchdog = status.get("watchdog").cloned().unwrap_or(Value::Null);
-    if let Some(id) = text(&watchdog, "scheduledTaskId").filter(|id| !id.is_empty()) {
+    let task = watchdog.get("scheduledTaskId").and_then(|id| match id {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Number(number) => (number.as_f64() != Some(0.0)).then(|| number.to_string()),
+        Value::Bool(true) => Some("true".to_owned()),
+        _ => None,
+    });
+    if let Some(id) = task {
         let ends_at = text(&watchdog, "endsAt");
         let ends = match ends_at.and_then(parse_ms) {
             None => String::new(),
@@ -660,5 +666,16 @@ mod tests {
         let parsed: Value = serde_json::from_str(&out).expect("json");
         assert_eq!(parsed["stage"], "3 Depth");
         assert_eq!(parsed["finished"], false);
+    }
+
+    #[test]
+    fn a_numeric_watchdog_task_id_is_shown() {
+        let shown = format_status(&json!({ "watchdog": { "scheduledTaskId": 42 } }), 0);
+        assert!(
+            shown.contains("Watchdog   42. Delete it at finish, or at its end."),
+            "{shown}"
+        );
+        let shown = format_status(&json!({ "watchdog": { "scheduledTaskId": 0 } }), 0);
+        assert!(!shown.contains("Watchdog"), "{shown}");
     }
 }

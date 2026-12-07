@@ -23,6 +23,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use crate::tsv::{self, Row};
+use crate::verify::mutate::tokenizer::js_space;
 use crate::{CmdResult, Ctx, Fail};
 
 pub const KINDS: &[&str] = &[
@@ -424,7 +425,10 @@ pub fn body_digest(text: &str) -> String {
 }
 
 fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split(js_space)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A sentence length as upstream measures it: `String.length` counts UTF-16
@@ -1987,6 +1991,13 @@ mod tests {
             vec!["src/a.mjs", "src/b", "/abs"]
         );
         assert!(split_covers("").is_empty());
+    }
+
+    #[test]
+    fn one_line_collapses_only_js_whitespace() {
+        assert_eq!(one_line("  a \t b  "), "a b");
+        assert_eq!(one_line("a\u{feff}b"), "a b");
+        assert_eq!(one_line("a\u{85}b"), "a\u{85}b");
     }
 
     #[test]

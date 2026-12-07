@@ -251,7 +251,7 @@ fn skip_regex(source: &str, at: usize) -> usize {
     at
 }
 
-pub(super) fn js_space(c: char) -> bool {
+pub(crate) fn js_space(c: char) -> bool {
     matches!(
         c,
         '\u{0009}'..='\u{000D}'

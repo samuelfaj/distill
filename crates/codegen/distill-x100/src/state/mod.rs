@@ -62,7 +62,9 @@ To continue: read project.md, decisions.tsv and this file, then `git log --oneli
 ";
 
 fn read_text(path: &Path) -> Option<String> {
-    fs::read_to_string(path).ok()
+    fs::read(path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn is_truthy(value: &Value) -> bool {
@@ -755,6 +757,14 @@ mod tests {
         }
         let status = git_with_config(&root, &["status", "--porcelain"]);
         assert!(!status.contains(".100x"), "{status}");
+    }
+
+    #[test]
+    fn a_package_file_with_invalid_utf8_still_makes_the_stack_node() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        std::fs::write(root.join("package.json"), b"{\"name\":\"a\"}\xFF").expect("package");
+        assert_eq!(detect(root)["kind"], json!("node"));
     }
 
     #[test]

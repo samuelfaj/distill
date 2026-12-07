@@ -2,7 +2,7 @@
 //! The counts, the verdict and the report of a bake-off (upstream
 //! `lib/eval/tally.mjs`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -59,6 +59,21 @@ fn number(value: Option<&Value>) -> Option<f64> {
 
 fn count(value: &Value) -> u64 {
     value.as_u64().unwrap_or(0)
+}
+
+/// Distinct values in first-seen order, as `new Set` keeps them.
+fn first_seen(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for value in values {
+        if !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    out
+}
+
+fn is_foreign_quote(sealed: Option<&str>, quoted: &str) -> bool {
+    sealed.is_some_and(|sealed| !sealed.is_empty() && sealed != quoted)
 }
 
 fn side_for(order: &str, winner: &str) -> String {
@@ -332,7 +347,7 @@ fn set_aside(
     pairs: &[Value],
     arms: &[String],
 ) -> Value {
-    let briefs: BTreeSet<String> = labelled.iter().map(|(brief, _)| brief.clone()).collect();
+    let briefs: Vec<String> = first_seen(labelled.iter().map(|(brief, _)| brief.clone()));
     let rest: Vec<&Value> = pairs
         .iter()
         .filter(|pair| !briefs.contains(&string(pair.get("brief"))))
@@ -357,7 +372,7 @@ fn set_aside(
         );
     }
     json!({
-        "briefs": briefs.into_iter().collect::<Vec<_>>(),
+        "briefs": briefs,
         "wins": wins,
         "decisive": decisive,
         "p": super::words::js_number(sign_test(count(&wins[&arms[0]]), count(&wins[&arms[1]]))),
@@ -513,7 +528,7 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
                 *slot = json!(count(slot) + 1);
                 if verdict.sealed.as_deref() == Some(quoted) {
                     // Written after the key was sealed.
-                } else if verdict.sealed.is_some() {
+                } else if is_foreign_quote(verdict.sealed.as_deref(), quoted) {
                     foreign_quote.push(format!("{id}-{}", ORDERS[index]));
                 } else if let Some(time) = verdict.mtime_ms {
                     unquoted_times.push(time);
@@ -692,29 +707,18 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
             head3(&judge_unrecorded)
         ));
     }
-    let judge_records: Vec<String> = judge_names
-        .iter()
-        .map(|name| judge_record(name))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let judge_records: Vec<String> = first_seen(judge_names.iter().map(|name| judge_record(name)));
     let judge_models: Vec<Value> = judge_records
         .iter()
         .filter_map(|name| runs.get(name).and_then(|run| run.get("model")).cloned())
         .filter(|model| !string(model.get("ran")).trim().is_empty())
         .collect();
-    let ran_by_judges: Vec<String> = judge_models
-        .iter()
-        .map(|model| string(model.get("ran")).trim().to_owned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let set_by_judges: Vec<String> = judge_models
-        .iter()
-        .map(config_of)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let ran_by_judges: Vec<String> = first_seen(
+        judge_models
+            .iter()
+            .map(|model| string(model.get("ran")).trim().to_owned()),
+    );
+    let set_by_judges: Vec<String> = first_seen(judge_models.iter().map(config_of));
     if ran_by_judges.len() > 1 {
         withheld.push(format!(
             "the judges did not all use one model ({}), so the pairs are not judged alike",
@@ -747,20 +751,18 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
                 .collect::<Vec<_>>()
         })
         .collect();
-    let ran_by_arms: Vec<String> = arm_models
-        .iter()
-        .map(|model| string(model.get("ran")).trim().to_owned())
-        .filter(|ran| !ran.is_empty())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let set_by_arms: Vec<String> = arm_models
-        .iter()
-        .filter(|model| !string(model.get("ran")).trim().is_empty())
-        .map(config_of)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let ran_by_arms: Vec<String> = first_seen(
+        arm_models
+            .iter()
+            .map(|model| string(model.get("ran")).trim().to_owned())
+            .filter(|ran| !ran.is_empty()),
+    );
+    let set_by_arms: Vec<String> = first_seen(
+        arm_models
+            .iter()
+            .filter(|model| !string(model.get("ran")).trim().is_empty())
+            .map(config_of),
+    );
     if ran_by_arms.len() > 1 {
         withheld.push(format!(
             "the arm runs did not all use one model ({}), so the pairs compare more than the skill",
@@ -986,16 +988,13 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         })
         .collect();
     if !off.is_empty() {
-        let rans: BTreeSet<String> = off.iter().map(|model| string(model.get("ran"))).collect();
-        let asked: BTreeSet<String> = off
-            .iter()
-            .map(|model| string(model.get("requested")))
-            .collect();
+        let rans = first_seen(off.iter().map(|model| string(model.get("ran"))));
+        let asked = first_seen(off.iter().map(|model| string(model.get("requested"))));
         cautions.push(format!(
             "{} did not run the model that was chosen ({} ran, {} was asked for)",
             plural(off.len(), "arm run"),
-            rans.into_iter().collect::<Vec<_>>().join(" and "),
-            asked.into_iter().collect::<Vec<_>>().join(" and ")
+            rans.join(" and "),
+            asked.join(" and ")
         ));
     }
     let judge_off: Vec<(&String, &Value)> = runs
@@ -1017,30 +1016,32 @@ pub fn score_bakeoff(dir: &Path, global: &Path, options: ScoreOptions) -> Result
         } else {
             format!("{} ran", plural(judge_off.len(), "judge record"))
         };
-        let rans: BTreeSet<String> = judge_off
-            .iter()
-            .map(|(_, run)| string(run.get("model").and_then(|model| model.get("ran"))))
-            .collect();
-        let asked: BTreeSet<String> = judge_off
-            .iter()
-            .map(|(_, run)| string(run.get("model").and_then(|model| model.get("requested"))))
-            .collect();
+        let rans = first_seen(
+            judge_off
+                .iter()
+                .map(|(_, run)| string(run.get("model").and_then(|model| model.get("ran")))),
+        );
+        let asked = first_seen(
+            judge_off
+                .iter()
+                .map(|(_, run)| string(run.get("model").and_then(|model| model.get("requested")))),
+        );
         cautions.push(format!(
             "{head} {}, not the {} that was asked for",
-            rans.into_iter().collect::<Vec<_>>().join(" and "),
-            asked.into_iter().collect::<Vec<_>>().join(" and ")
+            rans.join(" and "),
+            asked.join(" and ")
         ));
     }
-    let judge_ran_models: BTreeSet<String> = runs
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(name, _)| name.as_str() == "judge" || name.starts_with("judge/"))
-        .filter_map(|(_, run)| {
-            let ran = string(run.get("model").and_then(|model| model.get("ran")));
-            (!ran.is_empty()).then(|| ran.trim().to_owned())
-        })
-        .collect();
+    let judge_ran_models: Vec<String> = first_seen(
+        runs.as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(name, _)| name.as_str() == "judge" || name.starts_with("judge/"))
+            .filter_map(|(_, run)| {
+                let ran = string(run.get("model").and_then(|model| model.get("ran")));
+                (!ran.is_empty()).then(|| ran.trim().to_owned())
+            }),
+    );
     let shared: Vec<String> = judge_ran_models
         .into_iter()
         .filter(|model| ran_by_arms.iter().any(|arm| same_model(arm, model)))
@@ -1486,26 +1487,22 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
     let models = result.get("models").cloned().unwrap_or(Value::Null);
     for arm in array(result.get("arms")) {
         let name = text(arm);
-        let asked: BTreeSet<String> = array(config.get("briefs"))
-            .iter()
-            .filter_map(|brief| {
-                models
-                    .get(format!("{}/{name}", string(brief.get("id"))))
-                    .and_then(|model| model.get("requested"))
-                    .map(text)
-            })
-            .filter(|value| !value.is_empty())
-            .collect();
-        let ran: BTreeSet<String> = array(config.get("briefs"))
-            .iter()
-            .filter_map(|brief| {
-                models
-                    .get(format!("{}/{name}", string(brief.get("id"))))
-                    .map(|model| {
-                        format!("{} ({})", model_with_settings(model), source_words(model))
-                    })
-            })
-            .collect();
+        let asked: Vec<String> = first_seen(
+            array(config.get("briefs"))
+                .iter()
+                .filter_map(|brief| {
+                    models
+                        .get(format!("{}/{name}", string(brief.get("id"))))
+                        .and_then(|model| model.get("requested"))
+                        .map(text)
+                })
+                .filter(|value| !value.is_empty()),
+        );
+        let ran: Vec<String> = first_seen(array(config.get("briefs")).iter().filter_map(|brief| {
+            models
+                .get(format!("{}/{name}", string(brief.get("id"))))
+                .map(|model| format!("{} ({})", model_with_settings(model), source_words(model)))
+        }));
         let minutes = result.get("minutes").and_then(|minutes| minutes.get(&name));
         let times: Vec<String> = array(minutes.and_then(|minutes| minutes.get("runs")))
             .iter()
@@ -1523,12 +1520,12 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
             if asked.is_empty() {
                 "not recorded".to_owned()
             } else {
-                asked.into_iter().collect::<Vec<_>>().join(", ")
+                asked.join(", ")
             },
             if ran.is_empty() {
                 "not recorded".to_owned()
             } else {
-                ran.into_iter().collect::<Vec<_>>().join(", ")
+                ran.join(", ")
             }
         ));
     }
@@ -1539,7 +1536,7 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
         .map(|(_, model)| model.clone())
         .collect();
     if !judge_records.is_empty() {
-        let mut groups: BTreeMap<String, usize> = BTreeMap::new();
+        let mut groups: Vec<(String, usize)> = Vec::new();
         for model in &judge_records {
             let asked = model
                 .get("requested")
@@ -1551,7 +1548,10 @@ pub fn bakeoff_report(result: &Value, config: &Value) -> String {
                 model_with_settings(model),
                 source_words(model)
             );
-            *groups.entry(text).or_default() += 1;
+            match groups.iter_mut().find(|(known, _)| *known == text) {
+                Some((_, count)) => *count += 1,
+                None => groups.push((text, 1)),
+            }
         }
         lines.push(String::new());
         lines.push(format!(
@@ -1710,6 +1710,22 @@ mod tests {
                 .expect_err("arms")
                 .message
                 .contains("two different names")
+        );
+    }
+
+    #[test]
+    fn an_empty_sealed_value_is_not_a_foreign_quote() {
+        assert!(!is_foreign_quote(Some(""), "abc"));
+        assert!(!is_foreign_quote(Some("abc"), "abc"));
+        assert!(!is_foreign_quote(None, "abc"));
+        assert!(is_foreign_quote(Some("def"), "abc"));
+    }
+
+    #[test]
+    fn first_seen_keeps_the_order_of_the_first_appearance() {
+        assert_eq!(
+            first_seen(["zulu".to_owned(), "alpha".to_owned(), "zulu".to_owned()]),
+            vec!["zulu".to_owned(), "alpha".to_owned()]
         );
     }
 }

@@ -462,8 +462,12 @@ fn parse_skill_frontmatter(text: &str) -> Option<Frontmatter> {
     })
 }
 
+fn js_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 fn estimate_tokens(text: &str) -> usize {
-    text.chars().count().div_ceil(4)
+    js_len(text).div_ceil(4)
 }
 
 fn spec_findings(
@@ -484,14 +488,11 @@ fn spec_findings(
         add(&mut out, "frontmatter-yaml", problem.clone());
     }
     if let Some(found) = front.field("name").filter(|name| !name.is_empty()) {
-        if found.chars().count() > NAME_LIMIT {
+        if js_len(found) > NAME_LIMIT {
             add(
                 &mut out,
                 "spec-name",
-                format!(
-                    "name is {} characters, limit {NAME_LIMIT}",
-                    found.chars().count()
-                ),
+                format!("name is {} characters, limit {NAME_LIMIT}", js_len(found)),
             );
         }
         if found != found.to_lowercase() || !regex(NAME_SHAPE).is_match(found) {
@@ -523,7 +524,7 @@ fn spec_findings(
         );
     }
     if let Some(compatibility) = front.field("compatibility") {
-        let length = compatibility.chars().count();
+        let length = js_len(compatibility);
         if !(1..=COMPATIBILITY_LIMIT).contains(&length) {
             add(
                 &mut out,
@@ -843,13 +844,13 @@ fn validate_repo(repo: &Repo, check_invocations: bool) -> Result<Vec<Finding>, F
                 "description must be one line of plain text".to_owned(),
             );
         } else {
-            if description.chars().count() > DESCRIPTION_LIMIT {
+            if js_len(description) > DESCRIPTION_LIMIT {
                 add(
                     &skill_file,
                     "description-length",
                     format!(
                         "{} characters, limit {DESCRIPTION_LIMIT}",
-                        description.chars().count()
+                        js_len(description)
                     ),
                 );
             }
@@ -1947,5 +1948,21 @@ mod tests {
         let values: Vec<Value> = serde_json::from_str(&out).expect("json");
         assert_eq!(values[0]["level"], "error");
         assert_eq!(values[0]["rule"], "name-matches-folder");
+    }
+
+    #[test]
+    fn lengths_and_tokens_count_utf16_units_as_upstream_does() {
+        let body = "😀".repeat(10001);
+        let text =
+            format!("---\nname: 100x-demo\ndescription: Demo. Use when testing.\n---\n{body}\n");
+        assert!(spec_rules(&text, &[]).contains(&"spec-body-tokens".to_owned()));
+
+        let description = "😀".repeat(513);
+        let text = format!(
+            "---\nname: 100x-demo\ndescription: \"{description}\"\n---\n# Demo\n\nRead references/a.md before starting.\n"
+        );
+        let box_ = tempfile::tempdir().expect("tempdir");
+        let root = repository(&box_, Some(&text), None, &[]);
+        assert!(rules(&root).contains(&"description-length".to_owned()));
     }
 }

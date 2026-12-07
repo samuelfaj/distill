@@ -908,10 +908,20 @@ fn validate_repo(repo: &Repo, check_invocations: bool) -> Result<Vec<Finding>, F
         let link = regex(r"\]\(([^)\s]+)\)");
         for file in &docs {
             let body = repo.text(file).unwrap_or_default();
-            let mentions = uniq(mention.find_iter(body).filter_map(|hit| {
-                let prefix = &body[..hit.start()];
-                (!escaping.is_match(prefix)).then(|| hit.as_str().to_owned())
-            }));
+            let mut hits = Vec::new();
+            let mut at = 0usize;
+            while let Some(hit) = mention.find(&body[at..]) {
+                let start = at + hit.start();
+                let end = at + hit.end();
+                if escaping.is_match(&body[..start]) {
+                    // The lookbehind blocks this hit; retry one byte in.
+                    at = start + 1;
+                } else {
+                    hits.push(body[start..end].to_owned());
+                    at = end;
+                }
+            }
+            let mentions = uniq(hits);
             for found in mentions {
                 let here = resolve(&dir, &found);
                 let beside = resolve(dirname(file), &found);
@@ -1527,6 +1537,18 @@ mod tests {
             &[],
         );
         assert!(rules(&root).contains(&"link-missing".to_owned()));
+    }
+
+    #[test]
+    fn a_path_mention_inside_a_parent_path_still_reports_its_inner_path() {
+        let box_ = tempfile::tempdir().expect("tempdir");
+        let root = repository(
+            &box_,
+            Some(&format!("{GOOD}\nRead ../x/references/assets/y.md.\n")),
+            None,
+            &[],
+        );
+        assert!(rules(&root).contains(&"reference-missing".to_owned()));
     }
 
     #[test]

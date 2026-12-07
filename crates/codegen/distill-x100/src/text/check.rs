@@ -268,22 +268,22 @@ fn token_uses(text: &str, name: &str) -> usize {
         let left_word = left
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
         let left_dash = left.ends_with('-')
             && left
                 .chars()
                 .rev()
                 .nth(1)
-                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
         let right_word = right
             .chars()
             .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
         let right_dash = right.starts_with('-')
             && right
                 .chars()
                 .nth(1)
-                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
         if !(left_word || left_dash || right_word || right_dash) {
             count += 1;
         }
@@ -2134,6 +2134,22 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|issue| issue.code == "acronym-missing")
+        );
+    }
+
+    #[test]
+    fn token_uses_treats_non_ascii_letters_as_boundaries() {
+        assert_eq!(token_uses("user_id字段", "user_id"), 1);
+        let result = run(
+            "Call user_id 字段 here.\n",
+            "Call user_id字段 here.\n",
+            "check_identifier.md",
+        );
+        assert!(
+            !result
+                .errors
+                .iter()
+                .any(|issue| issue.code == "identifier-missing")
         );
     }
 

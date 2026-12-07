@@ -166,14 +166,14 @@ pub fn receipt_params(receipt: &Value) -> BTreeMap<String, Value> {
 pub fn read_receipt(global: &Path, file: &Path) -> Result<(Value, String), Fail> {
     if !file.exists() {
         return Err(Fail::new(format!(
-            "There is no receipt at {}. Start the helper with the spawn_subagent tool, and when it finishes copy {}/receipts/<agent id>.json to that path.",
+            "There is no receipt at {}. Start the helper with the spawn_subagent tool, and when it finishes copy {}/receipts/<agent id>.json and its .seal to that path and to that path with .seal on the end.",
             file.display(),
             global.display()
         )));
     }
     if crate::seal::seal_state(global, file) != crate::seal::SealState::Ok {
         return Err(Fail::new(format!(
-            "{} is not a receipt this machine's 100x wrote, or it was edited since. A receipt is the copy of {}/receipts/<agent id>.json that Distill wrote and signed with the 100x key in the global folder when the helper finished.",
+            "{} is not a receipt this machine's 100x wrote, or it was edited since. A receipt is the copy of {}/receipts/<agent id>.json and the .seal beside it that Distill wrote and signed with the 100x key in the global folder when the helper finished.",
             file.display(),
             global.display()
         )));

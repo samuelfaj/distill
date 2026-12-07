@@ -488,10 +488,12 @@ fn status(ctx: &mut Ctx<'_>, dir: &Path) -> CmdResult {
                 shell_path(folder),
                 shell_path(&task)
             ));
+            let saved = receipt_path(dir, &name);
             lines.push(format!(
-                "  When it finishes, copy {}/receipts/<agent id>.json to {}.",
+                "  When it finishes, copy {}/receipts/<agent id>.json and its .seal to {} and {}.seal.",
                 ctx.global.display(),
-                shell_path(&receipt_path(dir, &name))
+                shell_path(&saved),
+                shell_path(&saved)
             ));
             lines.push(format!("  {}", stop(todo)));
         } else {
@@ -576,10 +578,12 @@ fn status(ctx: &mut Ctx<'_>, dir: &Path) -> CmdResult {
                 "  Start the helper with the spawn_subagent tool: cwd {}, model the one this machine allows, background: true. Its task is \"Open this folder and follow ask.md in it.\".",
                 shell_path(&where_.judge.join(first))
             ));
+            let saved = receipt_path(dir, first);
             lines.push(format!(
-                "  When it finishes, copy {}/receipts/<agent id>.json to {}.",
+                "  When it finishes, copy {}/receipts/<agent id>.json and its .seal to {} and {}.seal.",
                 ctx.global.display(),
-                shell_path(&receipt_path(dir, first))
+                shell_path(&saved),
+                shell_path(&saved)
             ));
             lines.push(format!(
                 "  100x eval bakeoff mark {d} judge/{first} stop --receipt {}",
@@ -659,6 +663,12 @@ fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
                 number as usize
             }
         };
+        if first < 1 || first > list.len() {
+            return Err(Fail::new(format!(
+                "--first takes a whole number from 1 to {}. Got \"undefined\".",
+                list.len()
+            )));
+        }
         let briefs = list[..first].to_vec();
         let mut notes = Vec::new();
         for entry in parsed.values("note") {
@@ -676,7 +686,7 @@ fn bakeoff_command(ctx: &mut Ctx<'_>, parsed: &args::Parsed) -> CmdResult {
             let text = fs::read_to_string(absolute(ctx, file))?;
             notes.push((arm.to_owned(), text));
         }
-        let arms = match parsed.value("arms") {
+        let arms = match parsed.value("arms").filter(|raw| !raw.is_empty()) {
             Some(raw) => raw.split(',').map(str::to_owned).collect::<Vec<_>>(),
             None => DEFAULT_ARMS.iter().map(|arm| (*arm).to_owned()).collect(),
         };
@@ -1162,6 +1172,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_empty_arms_value_uses_the_default_arms() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let dir = temp.path().join("run");
+        let (code, out, err) = run_eval(
+            temp.path(),
+            &global,
+            &[
+                "bakeoff",
+                "init",
+                dir.to_str().expect("dir"),
+                "--first",
+                "1",
+                "--arms",
+                "",
+            ],
+        );
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(
+            out.contains("arm-1 for skill-off and arm-2 for skill-on"),
+            "{out}"
+        );
+        assert!(dir.join("tasks/lighthouse-idle--skill-on.md").exists());
+    }
+
+    #[test]
+    fn an_empty_briefs_list_is_refused_like_a_first_out_of_range() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let dir = temp.path().join("run");
+        let briefs = temp.path().join("empty.json");
+        fs::write(&briefs, "[]\n").expect("briefs");
+        let (code, _, err) = run_eval(
+            temp.path(),
+            &global,
+            &[
+                "bakeoff",
+                "init",
+                dir.to_str().expect("dir"),
+                "--briefs",
+                briefs.to_str().expect("briefs"),
+            ],
+        );
+        assert_eq!(code, 1, "stderr: {err}");
+        assert!(
+            err.contains("--first takes a whole number from 1 to 0. Got \"undefined\"."),
+            "stderr: {err}"
+        );
     }
 
     #[test]

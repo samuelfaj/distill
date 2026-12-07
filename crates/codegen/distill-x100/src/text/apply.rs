@@ -2,6 +2,7 @@
 //! `100x text apply`: put edited strings back and check them (upstream
 //! `lib/strings.mjs` `applyEdits` and `runApply`).
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -261,7 +262,8 @@ pub(crate) fn run_apply(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ));
         return Ok(1);
     }
-    std::fs::write(&file, encode_text(&after, encoding))?;
+    std::fs::write(&file, encode_text(&after, encoding))
+        .map_err(|error| super::path_error(Path::new(&file), error))?;
     ctx.say(format!("Wrote {file}"));
     Ok(0)
 }

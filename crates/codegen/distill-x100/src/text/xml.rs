@@ -401,6 +401,7 @@ impl Scanner<'_> {
         static CONTROL: OnceLock<Regex> = OnceLock::new();
         static DECLARATION: OnceLock<Regex> = OnceLock::new();
         static DOCTYPE_ENTITY: OnceLock<Regex> = OnceLock::new();
+        static DOCTYPE_EXTERNAL: OnceLock<Regex> = OnceLock::new();
         let declaration_re = DECLARATION.get_or_init(|| {
             Regex::new(
                 r#"^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]*"|'1\.[0-9]*')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][A-Za-z0-9_.-]*"|'[A-Za-z][A-Za-z0-9_.-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>$"#,
@@ -408,6 +409,8 @@ impl Scanner<'_> {
             .unwrap()
         });
         let entity = DOCTYPE_ENTITY.get_or_init(|| Regex::new(r"<!ENTITY\s+([^\s%]+)").unwrap());
+        let external = DOCTYPE_EXTERNAL
+            .get_or_init(|| Regex::new(r"(?-u:\b)(?:PUBLIC|SYSTEM)(?-u:\b)").unwrap());
         let source = self.source;
         let control = CONTROL.get_or_init(|| {
             Regex::new("[\u{0}-\u{8}\u{b}\u{c}\u{e}-\u{1f}\u{fffe}\u{ffff}]").unwrap()
@@ -482,7 +485,7 @@ impl Scanner<'_> {
             } else if source[open..].starts_with("<!") {
                 let end = skip_doctype(source, open)?;
                 let doctype = &source[open..end];
-                if doctype.contains("PUBLIC") || doctype.contains("SYSTEM") {
+                if external.is_match(doctype) {
                     self.any_entity = true;
                 }
                 for caps in entity.captures_iter(doctype) {
@@ -897,6 +900,14 @@ mod tests {
         let (message, line) = inspection.error.unwrap();
         assert!(message.contains("never closed"), "{message}");
         assert_eq!(line, 1);
+    }
+
+    #[test]
+    fn an_entity_name_is_matched_whole() {
+        let inspection =
+            inspect_xml("<!DOCTYPE r [<!ENTITY PUBLICATION \"x\">]><r>&undefined;</r>");
+        let (message, _) = inspection.error.expect("an undefined entity is refused");
+        assert!(message.contains("&undefined;"), "{message}");
     }
 
     #[test]

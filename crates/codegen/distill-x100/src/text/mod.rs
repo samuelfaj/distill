@@ -469,7 +469,7 @@ impl ParsedArgs {
     }
 
     pub(crate) fn flag(&self, name: &str) -> bool {
-        self.flags.contains_key(name)
+        matches!(self.flags.get(name), Some(value) if value.as_deref() != Some(""))
     }
 }
 
@@ -971,7 +971,11 @@ fn visit(path: &Path, explicit: bool, files: &mut Vec<String>) -> Result<(), Fai
             visit(&path.join(&name), false, files)?;
         }
     } else if explicit || prose_path(path) {
-        files.push(display_path(path));
+        files.push(if explicit {
+            path.to_string_lossy().into_owned()
+        } else {
+            display_path(path)
+        });
     }
     Ok(())
 }
@@ -988,7 +992,7 @@ fn path_error(path: &Path, error: std::io::Error) -> Fail {
     if error.kind() == std::io::ErrorKind::NotFound {
         Fail::code(2, format!("no such file: {}", path.display()))
     } else {
-        Fail::from(error)
+        Fail::code(2, error.to_string())
     }
 }
 
@@ -1139,6 +1143,34 @@ mod tests {
             err.contains("lint cannot read stdin twice"),
             "stderr: {err}"
         );
+    }
+
+    #[test]
+    fn a_boolean_flag_with_an_empty_value_is_false() {
+        let temp = tempfile::tempdir().expect("temp");
+        let file = temp.path().join("a.md");
+        std::fs::write(&file, "Hello there.").expect("write");
+        let (code, out, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", file.to_str().expect("path"), "--json="],
+        );
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(!out.trim_start().starts_with('{'), "{out}");
+    }
+
+    #[test]
+    fn an_explicit_dot_slash_path_keeps_its_label() {
+        let temp = tempfile::tempdir().expect("temp");
+        std::fs::write(temp.path().join("a.md"), "Hello there.").expect("write");
+        let dotted = format!("{}/./a.md", temp.path().display());
+        let (code, out, err) = crate::cli::tests::run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "lint", &dotted, "--json"],
+        );
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("./a.md"), "{out}");
     }
 
     #[test]

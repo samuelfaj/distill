@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use super::check::{CheckOptions, check_rewrite};
 use super::lint::{LintOptions, lint_source};
+use super::{Encoding, path_error};
 use crate::{Fail, jsonfile};
 
 const ROOT: &str = ".unslop";
@@ -88,13 +89,20 @@ fn leaves(from: &Path, to: &Path) -> bool {
     to.strip_prefix(from).is_err()
 }
 
+enum EntryError {
+    Damaged(Fail),
+    Failed(Fail),
+}
+
 fn open_entry(
     cwd: &Path,
     name: &str,
     entry: &Value,
     allow_outside: bool,
-) -> Result<(PathBuf, PathBuf, String), Fail> {
-    let folder = snapshot_root(cwd, name)?.join("files");
+) -> Result<(PathBuf, PathBuf, String), EntryError> {
+    let folder = snapshot_root(cwd, name)
+        .map_err(EntryError::Failed)?
+        .join("files");
     let stored = entry
         .get("stored")
         .and_then(Value::as_str)
@@ -106,9 +114,9 @@ fn open_entry(
     let saved = normalize(&folder.join(stored));
     let target = normalize(&cwd.join(file));
     if leaves(&folder, &saved) {
-        return Err(snapshot_error(format!(
+        return Err(EntryError::Damaged(snapshot_error(format!(
             "snapshot \"{name}\" is damaged: the saved copy \"{stored}\" points outside .unslop/{name}/files. Delete the .unslop/{name} folder and run \"100x text begin\" again"
-        )));
+        ))));
     }
     let outside = leaves(cwd, &target);
     let linked = !outside
@@ -119,28 +127,38 @@ fn open_entry(
             .unwrap()
             .starts_with(dunce::canonicalize(cwd).unwrap());
     if !allow_outside && (outside || linked) {
-        return Err(snapshot_error(format!(
+        return Err(EntryError::Damaged(snapshot_error(format!(
             "\"{file}\" is outside the working folder{}. If you ran \"100x text begin\" on a file there, add --allow-outside",
             if outside { "" } else { " (a link leads there)" }
-        )));
+        ))));
     }
     if !saved.exists() {
-        return Err(snapshot_error(format!(
+        return Err(EntryError::Damaged(snapshot_error(format!(
             "snapshot \"{name}\" is damaged: the saved copy of \"{file}\" is missing. Delete the .unslop/{name} folder and run \"100x text begin\" again"
-        )));
+        ))));
     }
-    let original = super::read_text(&saved.to_string_lossy())?.0;
-    let digest = sha1_hex(original.as_bytes());
+    let (original, encoding) =
+        super::read_text(&saved.to_string_lossy()).map_err(EntryError::Failed)?;
+    let digest = sha1_hex(&counted_bytes(&original, encoding));
     let expected = entry
         .get("sha1")
         .and_then(Value::as_str)
         .unwrap_or_default();
     if digest != expected {
-        return Err(snapshot_error(format!(
+        return Err(EntryError::Damaged(snapshot_error(format!(
             "the saved copy of \"{file}\" changed after \"100x text begin\", so it cannot be trusted. Delete the .unslop/{name} folder and run \"100x text begin\" again"
-        )));
+        ))));
     }
     Ok((saved, target, original))
+}
+
+/// The bytes upstream counts and hashes: its UTF-16 text keeps the byte order mark.
+fn counted_bytes(text: &str, encoding: Encoding) -> Vec<u8> {
+    if matches!(encoding, Encoding::Utf16Le | Encoding::Utf16Be) {
+        format!("\u{feff}{text}").into_bytes()
+    } else {
+        text.as_bytes().to_vec()
+    }
 }
 
 fn sha1_hex(bytes: &[u8]) -> String {
@@ -218,7 +236,7 @@ pub(crate) fn begin(
     }
     let mut sources = Vec::new();
     for file in files {
-        let source = super::read_text(&cwd.join(file).to_string_lossy()).map(|(text, _)| text)?;
+        let (source, encoding) = super::read_text(&cwd.join(file).to_string_lossy())?;
         let report = lint_source(
             &source,
             &LintOptions {
@@ -231,31 +249,31 @@ pub(crate) fn begin(
             },
         )
         .map_err(|message| Fail::code(2, format!("{file}: {message}")))?;
-        sources.push((file.clone(), source, report));
+        sources.push((file.clone(), source, encoding, report));
     }
-    std::fs::create_dir_all(cwd.join(ROOT))?;
-    std::fs::write(cwd.join(ROOT).join(".gitignore"), "*\n")?;
+    let root_dir = cwd.join(ROOT);
+    std::fs::create_dir_all(&root_dir).map_err(|error| path_error(&root_dir, error))?;
+    let ignore = root_dir.join(".gitignore");
+    std::fs::write(&ignore, "*\n").map_err(|error| path_error(&ignore, error))?;
     let files_root = root.join("files");
-    std::fs::create_dir_all(&files_root)?;
+    std::fs::create_dir_all(&files_root).map_err(|error| path_error(&files_root, error))?;
     let mut entries = Vec::new();
-    for (file, source, report) in &sources {
+    for (file, source, encoding, report) in &sources {
         let stored = stored_path(cwd, file);
         let target = files_root.join(&stored);
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).map_err(|error| path_error(parent, error))?;
         }
-        std::fs::copy(cwd.join(file), &target)?;
+        std::fs::copy(cwd.join(file), &target).map_err(|error| path_error(&target, error))?;
+        let counted = counted_bytes(source, *encoding);
         let mut entry = Map::new();
         entry.insert("path".to_owned(), Value::String(file.clone()));
         entry.insert("stored".to_owned(), Value::String(stored));
         entry.insert(
             "bytes".to_owned(),
-            Value::Number((source.len() as u64).into()),
+            Value::Number((counted.len() as u64).into()),
         );
-        entry.insert(
-            "sha1".to_owned(),
-            Value::String(sha1_hex(source.as_bytes())),
-        );
+        entry.insert("sha1".to_owned(), Value::String(sha1_hex(&counted)));
         entry.insert("profile".to_owned(), Value::String(report.profile.clone()));
         entry.insert("format".to_owned(), Value::String(report.format.clone()));
         if let Some(column) = &options.column {
@@ -382,7 +400,8 @@ pub(crate) fn finish(
             .to_owned();
         let opened = match open_entry(cwd, name, entry, allow_outside) {
             Ok(opened) => opened,
-            Err(fail) => {
+            Err(EntryError::Failed(fail)) => return Err(fail),
+            Err(EntryError::Damaged(fail)) => {
                 results.push(FinishEntry {
                     path,
                     status: "FAIL",
@@ -518,12 +537,14 @@ pub(crate) fn restore(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            open_entry(cwd, name, entry, allow_outside)?,
+            open_entry(cwd, name, entry, allow_outside).map_err(|error| match error {
+                EntryError::Damaged(fail) | EntryError::Failed(fail) => fail,
+            })?,
         ));
     }
     for (path, (saved, file, _)) in &opened {
         let _ = path;
-        std::fs::copy(saved, file)?;
+        std::fs::copy(saved, file).map_err(|error| path_error(Path::new(file), error))?;
     }
     Ok(opened.into_iter().map(|(path, _)| path).collect())
 }
@@ -735,6 +756,9 @@ pub(crate) fn format_finish(report: &FinishReport, max: usize, strict: bool) -> 
 #[cfg(test)]
 mod tests {
     use crate::cli::tests::run_in;
+    use serde_json::{Value, json};
+
+    use super::sha1_hex;
 
     #[test]
     fn finish_and_restore_read_a_utf16_snapshot() {
@@ -754,6 +778,39 @@ mod tests {
         let (code, out, err) = run_in(temp.path(), temp.path(), &["text", "restore", "all"]);
         assert_eq!(code, 0, "stdout: {out} stderr: {err}");
         assert_eq!(std::fs::read(temp.path().join("a.txt")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_utf16_snapshot_counts_and_hashes_with_the_byte_order_mark() {
+        let temp = tempfile::tempdir().expect("temp");
+        let text = "Hello there.\n";
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(temp.path().join("a.txt"), &bytes).expect("write");
+        let (code, _, err) = run_in(temp.path(), temp.path(), &["text", "begin", "a.txt"]);
+        assert_eq!(code, 0, "stderr: {err}");
+        let manifest = std::fs::read_to_string(temp.path().join(".unslop/main/manifest.json"))
+            .expect("manifest");
+        let manifest: Value = serde_json::from_str(&manifest).expect("json");
+        let entry = &manifest["files"][0];
+        assert_eq!(entry["bytes"], json!(text.len() + 3));
+        let mut with_mark = vec![0xef, 0xbb, 0xbf];
+        with_mark.extend_from_slice(text.as_bytes());
+        assert_eq!(entry["sha1"], json!(sha1_hex(&with_mark)));
+    }
+
+    #[test]
+    fn finish_exits_two_when_a_saved_copy_is_not_utf8() {
+        let temp = tempfile::tempdir().expect("temp");
+        std::fs::write(temp.path().join("a.txt"), "Hello there.\n").expect("write");
+        let (code, _, err) = run_in(temp.path(), temp.path(), &["text", "begin", "a.txt"]);
+        assert_eq!(code, 0, "stderr: {err}");
+        std::fs::write(temp.path().join(".unslop/main/files/a.txt"), [0x80, 0x81]).expect("damage");
+        let (code, out, err) = run_in(temp.path(), temp.path(), &["text", "finish"]);
+        assert_eq!(code, 2, "stdout: {out} stderr: {err}");
+        assert!(err.contains("is not valid UTF-8"), "stderr: {err}");
     }
 
     #[test]

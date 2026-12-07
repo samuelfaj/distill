@@ -264,13 +264,14 @@ fn damaged(root: &Path, why: &str) -> String {
 
 fn read_record(root: &Path) -> ReadRecord {
     let file = clock_file(root);
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => text,
+    let bytes = match fs::read(&file) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ReadRecord::Missing,
         Err(error) => {
             return ReadRecord::Unreadable(damaged(root, &crate::seal::error_code(&error)));
         }
     };
+    let text = String::from_utf8_lossy(&bytes);
     let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
         return ReadRecord::Unreadable(damaged(root, "it is not valid JSON"));
     };
@@ -935,6 +936,35 @@ mod tests {
             .filter(|name| name.contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn a_clock_file_with_a_non_utf8_byte_is_read_lossily() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        project(root);
+        let now = at(9, 0);
+        let deadline = now + chrono::Duration::hours(10);
+        let mut bytes = format!(
+            r#"{{"setAt":"{}","deadline":"{}","note":"a"#,
+            now.to_rfc3339(),
+            deadline.to_rfc3339()
+        )
+        .into_bytes();
+        bytes.push(0xff);
+        bytes.extend_from_slice(b"b\"}");
+        std::fs::write(clock_file(root), &bytes).expect("write");
+        let status = clock_status(root, now);
+        assert_eq!(status["state"], json!("running"), "{}", describe(&status));
+
+        std::fs::write(clock_file(root), [b'{', 0xff, b'}']).expect("write");
+        let status = clock_status(root, now);
+        assert_eq!(status["state"], json!("unreadable"));
+        assert!(
+            describe(&status).contains("it is not valid JSON"),
+            "{}",
+            describe(&status)
+        );
     }
 
     #[test]

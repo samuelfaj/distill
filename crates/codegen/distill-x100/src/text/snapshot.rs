@@ -50,7 +50,7 @@ fn valid_name(name: &str) -> bool {
         return false;
     }
     name.chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 fn snapshot_root(cwd: &Path, name: &str) -> Result<PathBuf, Fail> {
@@ -730,6 +730,28 @@ pub(crate) fn format_finish(report: &FinishReport, max: usize, strict: bool) -> 
 #[cfg(test)]
 mod tests {
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn a_snapshot_name_takes_ascii_word_characters_only() {
+        let temp = tempfile::tempdir().expect("temp");
+        std::fs::write(temp.path().join("a.md"), "hello\n").expect("write");
+        let (code, _, err) = run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "begin", "a.md", "--name", "café"],
+        );
+        assert_eq!(code, 2, "stderr: {err}");
+        assert!(
+            err.contains("\"café\" cannot name a snapshot"),
+            "stderr: {err}"
+        );
+        let (code, _, err) = run_in(
+            temp.path(),
+            temp.path(),
+            &["text", "begin", "a.md", "--name", "a_b.c-d"],
+        );
+        assert_eq!(code, 0, "stderr: {err}");
+    }
 
     #[test]
     fn begin_edit_finish_and_restore_keep_the_snapshot_layout() {

@@ -12,6 +12,7 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 distill-dirs = { workspace = true }
 dunce = { workspace = true }
+flate2 = { workspace = true }
 hmac = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg"] }
 rand = { workspace = true }

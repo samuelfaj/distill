@@ -135,6 +135,11 @@ fn decode_png(buffer: &[u8]) -> Decoded {
         _ => None,
     };
     if depth != 8 || interlaced || channels.is_none() {
+        // Upstream inflates the pixel data before it gives up on a format it
+        // cannot unfilter, so a damaged IDAT still shows as damaged.
+        if !idat_inflates(&chunks) {
+            decoded.problem = Some("has damaged pixel data");
+        }
         return decoded;
     }
     let channels = channels.expect("checked");
@@ -147,6 +152,17 @@ fn decode_png(buffer: &[u8]) -> Decoded {
         _ => decoded.problem = Some("has damaged pixel data"),
     }
     decoded
+}
+
+/// Whether the concatenated IDAT chunks are one readable zlib stream.
+fn idat_inflates(chunks: &[Chunk<'_>]) -> bool {
+    let data: Vec<u8> = chunks
+        .iter()
+        .filter(|chunk| chunk.kind == "IDAT")
+        .flat_map(|chunk| chunk.data.iter().copied())
+        .collect();
+    let mut decoder = flate2::read::ZlibDecoder::new(Cursor::new(data));
+    std::io::copy(&mut decoder, &mut std::io::sink()).is_ok()
 }
 
 fn decode_png_pixels(buffer: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ()> {
@@ -425,6 +441,35 @@ mod tests {
                 .any(|problem| problem.as_str() == Some("has damaged pixel data")),
             "{image}"
         );
+    }
+
+    fn corrupt_idat_png(depth: u8, color_type: u8) -> Vec<u8> {
+        let mut header = Vec::new();
+        header.extend(300u32.to_be_bytes());
+        header.extend(300u32.to_be_bytes());
+        header.extend([depth, color_type, 0, 0, 0]);
+        let mut bytes = PNG_SIGNATURE.to_vec();
+        bytes.extend(png_chunk(b"IHDR", &header));
+        bytes.extend(png_chunk(b"IDAT", b"not a zlib stream"));
+        bytes.extend(png_chunk(b"IEND", &[]));
+        bytes
+    }
+
+    #[test]
+    fn a_palette_or_16_bit_png_with_damaged_pixel_data_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        for (name, depth, color_type) in [("palette.png", 8, 3), ("wide.png", 16, 0)] {
+            let file = save(temp.path(), name, &corrupt_idat_png(depth, color_type));
+            let image = inspect_image(&file);
+            assert!(
+                image["problems"]
+                    .as_array()
+                    .expect("problems")
+                    .iter()
+                    .any(|problem| problem.as_str() == Some("has damaged pixel data")),
+                "{name}: {image}"
+            );
+        }
     }
 
     #[test]

@@ -5195,6 +5195,7 @@ dependencies = [
  "chrono",
  "distill-dirs",
  "dunce",
+ "flate2",
  "hmac",
  "image",
  "pretty_assertions",

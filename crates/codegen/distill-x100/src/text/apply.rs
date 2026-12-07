@@ -84,7 +84,11 @@ fn encode_text(text: &str, encoding: Encoding) -> Vec<u8> {
     match encoding {
         Encoding::Utf8 => text.as_bytes().to_vec(),
         Encoding::Utf16Le | Encoding::Utf16Be => {
-            let mut bytes = Vec::new();
+            let mut bytes = if encoding == Encoding::Utf16Be {
+                vec![0xfe, 0xff]
+            } else {
+                vec![0xff, 0xfe]
+            };
             for unit in text.encode_utf16() {
                 match encoding {
                     Encoding::Utf16Be => bytes.extend_from_slice(&unit.to_be_bytes()),
@@ -129,6 +133,71 @@ fn apply_edits(
         };
     }
     Ok(lines.join("\n"))
+}
+
+/// Rewrites lone surrogate escapes in JSON strings as `\ufffd` so serde_json
+/// accepts them; a valid surrogate pair is kept as written.
+fn repair_lone_surrogates(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    let mut in_string = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if !in_string {
+            in_string = c == '"';
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            in_string = false;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '\\'
+            && chars.get(i + 1) == Some(&'u')
+            && let Some(code) = hex4(&chars, i + 2)
+        {
+            let pair = if (0xd800..=0xdbff).contains(&code)
+                && chars.get(i + 6) == Some(&'\\')
+                && chars.get(i + 7) == Some(&'u')
+            {
+                hex4(&chars, i + 8).filter(|low| (0xdc00..=0xdfff).contains(low))
+            } else {
+                None
+            };
+            if pair.is_some() {
+                out.extend(&chars[i..i + 12]);
+                i += 12;
+            } else if (0xd800..=0xdfff).contains(&code) {
+                out.push_str("\\ufffd");
+                i += 6;
+            } else {
+                out.extend(&chars[i..i + 6]);
+                i += 6;
+            }
+            continue;
+        }
+        out.push(c);
+        if c == '\\'
+            && let Some(next) = chars.get(i + 1)
+        {
+            out.push(*next);
+            i += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn hex4(chars: &[char], at: usize) -> Option<u32> {
+    let mut value = 0u32;
+    for offset in 0..4 {
+        value = value * 16 + chars.get(at + offset)?.to_digit(16)?;
+    }
+    Some(value)
 }
 
 fn number_flag(value: &str, name: &str, min: f64) -> Result<f64, Fail> {
@@ -198,8 +267,8 @@ pub(crate) fn run_apply(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             Fail::from(error)
         }
     })?;
-    let edits: Value =
-        serde_json::from_str(&raw).map_err(|_| usage(format!("{edits_path} is not valid JSON")))?;
+    let edits: Value = serde_json::from_str(&repair_lone_surrogates(&raw))
+        .map_err(|_| usage(format!("{edits_path} is not valid JSON")))?;
     let Value::Object(object) = &edits else {
         return Err(usage(
             "the edits file must be a JSON object that maps key to new text",
@@ -261,4 +330,50 @@ pub(crate) fn run_apply(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     std::fs::write(&file, encode_text(&after, encoding))?;
     ctx.say(format!("Wrote {file}"));
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_round_trip_keeps_the_byte_order_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.txt");
+        std::fs::write(&path, [0xff, 0xfe, b'H', 0, b'i', 0]).unwrap();
+        let (text, encoding) = read_text(path.to_str().unwrap()).unwrap();
+        assert_eq!(text, "Hi");
+        assert_eq!(
+            encode_text(&text, encoding),
+            vec![0xff, 0xfe, b'H', 0, b'i', 0]
+        );
+    }
+
+    #[test]
+    fn utf16be_write_keeps_the_byte_order_mark() {
+        assert_eq!(
+            encode_text("Hi", Encoding::Utf16Be),
+            vec![0xfe, 0xff, 0, b'H', 0, b'i']
+        );
+    }
+
+    #[test]
+    fn a_lone_surrogate_in_the_edits_file_is_repaired() {
+        let raw = "{\"k\":\"a\\ud800b\"}";
+        let value: Value = serde_json::from_str(&repair_lone_surrogates(raw)).unwrap();
+        assert_eq!(value["k"], "a\u{fffd}b");
+        let orphan_low = "{\"k\":\"\\udc00\"}";
+        let value: Value = serde_json::from_str(&repair_lone_surrogates(orphan_low)).unwrap();
+        assert_eq!(value["k"], "\u{fffd}");
+    }
+
+    #[test]
+    fn a_surrogate_pair_in_the_edits_file_stays() {
+        let raw = "{\"k\":\"\\ud83d\\ude00\"}";
+        let value: Value = serde_json::from_str(&repair_lone_surrogates(raw)).unwrap();
+        assert_eq!(value["k"], "😀");
+        let escaped = "{\"k\":\"\\\\ud800\"}";
+        let value: Value = serde_json::from_str(&repair_lone_surrogates(escaped)).unwrap();
+        assert_eq!(value["k"], "\\ud800");
+    }
 }

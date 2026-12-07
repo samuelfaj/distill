@@ -19,7 +19,7 @@ struct Cell {
 
 fn detect_delimiter(source: &str) -> u8 {
     let newline = source.find('\n');
-    let end = newline.map_or(source.len(), |at| at.min(4096));
+    let end = newline.unwrap_or(source.len()).min(4096);
     let bytes = source.as_bytes();
     let mut counts = [(b',', 0usize), (b'\t', 0usize), (b';', 0usize)];
     let mut quoted = false;
@@ -82,6 +82,7 @@ fn parse_rows(source: &str, delimiter: u8) -> Result<Vec<Vec<Cell>>, String> {
                         break;
                     }
                 }
+                cell.end = i;
                 line += count_newlines(source, cell.start, i);
                 while bytes.get(i) == Some(&b' ')
                     || (delimiter != b'\t' && bytes.get(i) == Some(&b'\t'))
@@ -104,8 +105,8 @@ fn parse_rows(source: &str, delimiter: u8) -> Result<Vec<Vec<Cell>>, String> {
                     i += 1;
                 }
                 cell.value = source[cell.start..i].to_owned();
+                cell.end = i;
             }
-            cell.end = i;
             row.push(cell);
             if i >= length {
                 break;
@@ -313,5 +314,20 @@ mod tests {
         assert_eq!(encode("Hi, there", b',', false), "\"Hi, there\"");
         assert_eq!(encode("Say \"hi\"", b',', false), "\"Say \"\"hi\"\"\"");
         assert_eq!(encode("Plain", b',', false), "Plain");
+    }
+
+    #[test]
+    fn a_quoted_cell_ends_before_trailing_space() {
+        let source = "key,en\nhello,\"Hi\" ,x\n";
+        let entries = entries(source, None).unwrap();
+        assert_eq!(&source[entries[0].start..entries[0].end], "\"Hi\"");
+        assert_eq!(entries[0].value, "Hi");
+    }
+
+    #[test]
+    fn the_delimiter_probe_stops_at_4096_bytes_without_a_newline() {
+        let mut source = "a".repeat(4096);
+        source.push_str(&";".repeat(944));
+        assert_eq!(detect_delimiter(&source), b',');
     }
 }

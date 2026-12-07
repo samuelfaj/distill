@@ -131,7 +131,7 @@ fn check_one(
         .and_then(Value::as_str)
         .unwrap_or_default();
     if status == "skipped" {
-        if summary.trim().len() < 12 {
+        if summary.trim().encode_utf16().count() < 12 {
             errors.push(format!(
                 "{label}. You skipped it, so the summary must say why, at least a short sentence"
             ));
@@ -193,7 +193,11 @@ fn check_one(
         errors.push(format!("{label}. It says {status} but no all-rotate screen run backs it up.{typed} Run `100x shots <url> --label must-not-break --matrix all-rotate --resize-test`. It measures every screen size and records the result itself, so no output file is needed."));
         return errors;
     }
-    if kind != "screen-sizes" && text.as_deref().is_none_or(|text| text.trim().len() < 20) {
+    if kind != "screen-sizes"
+        && text
+            .as_deref()
+            .is_none_or(|text| text.trim().encode_utf16().count() < 20)
+    {
         errors.push(format!("{label}. It says {status} but there is no output to back it up. Save the check output to .100x/must-not-break/{kind}.txt, for example by ending the command with | tee .100x/must-not-break/{kind}.txt"));
         return errors;
     }
@@ -689,5 +693,37 @@ mod tests {
         let run = json!({ "mustNotBreak": check("numbers", "pass", "0 broken of 212") });
         let (errors, _) = check_must_not_break(temp.path(), temp.path(), Some(&run), 0);
         assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    #[test]
+    fn a_skipped_reason_is_counted_in_characters() {
+        let temp = project();
+        let run = json!({ "mustNotBreak": check("screen-sizes", "skipped", "não há tela") });
+        let (errors, _) = check_must_not_break(temp.path(), temp.path(), Some(&run), 0);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("You skipped it, so the summary must say why")),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn output_text_is_counted_in_characters() {
+        let temp = project();
+        std::fs::create_dir_all(temp.path().join(".100x/must-not-break")).expect("folder");
+        std::fs::write(
+            temp.path().join(".100x/must-not-break/numbers.txt"),
+            "héllo wörld 1234567",
+        )
+        .expect("output");
+        let run = json!({ "mustNotBreak": check("numbers", "pass", "12 of 12 cases") });
+        let (errors, _) = check_must_not_break(temp.path(), temp.path(), Some(&run), 0);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("there is no output to back it up")),
+            "{errors:#?}"
+        );
     }
 }

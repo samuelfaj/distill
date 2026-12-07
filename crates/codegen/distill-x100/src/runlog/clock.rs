@@ -58,12 +58,21 @@ fn too_far(text: &str) -> Fail {
     Fail::new(format!("\"{text}\" is too far away to be a deadline."))
 }
 
+/// A local datetime as UTC. An ambiguous time takes the first one, and a time in
+/// a DST gap rolls forward an hour, as upstream's `setHours` does.
+fn resolve_local<Tz: TimeZone>(zone: &Tz, naive: chrono::NaiveDateTime) -> Option<DateTime<Tz>> {
+    match zone.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(time) => Some(time),
+        chrono::LocalResult::Ambiguous(first, _) => Some(first),
+        chrono::LocalResult::None => zone
+            .from_local_datetime(&(naive + chrono::Duration::hours(1)))
+            .earliest(),
+    }
+}
+
 fn local_at(date: chrono::NaiveDate, hours: u32, minutes: u32) -> Option<DateTime<Utc>> {
     let naive = date.and_hms_opt(hours, minutes, 0)?;
-    Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|time| time.with_timezone(&Utc))
+    resolve_local(&Local, naive).map(|time| time.with_timezone(&Utc))
 }
 
 /// A deadline from words an owner would type. 17:30, 5pm, 5:30pm, +90m, +2h, +1h30m, for 10 hours, until 6am, by 5pm, or an ISO date and time.
@@ -99,9 +108,10 @@ pub fn parse_deadline(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, F
     ];
 
     let span_text = input.strip_prefix('+').unwrap_or(input).trim();
-    let span_whole = regex::Regex::new(r"^(\d+(?:\.\d+)?\s*[a-z]+\s*)+$").expect("valid span");
+    let span_whole =
+        regex::Regex::new(r"^([0-9]+(?:\.[0-9]+)?\s*[a-z]+\s*)+$").expect("valid span");
     if span_whole.is_match(span_text) {
-        let part = regex::Regex::new(r"(\d+(?:\.\d+)?)\s*([a-z]+)").expect("valid span part");
+        let part = regex::Regex::new(r"([0-9]+(?:\.[0-9]+)?)\s*([a-z]+)").expect("valid span part");
         let mut minutes = 0.0_f64;
         let mut known = true;
         for hit in part.captures_iter(span_text) {
@@ -127,7 +137,8 @@ pub fn parse_deadline(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, F
         }
     }
 
-    let clock = regex::Regex::new(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$").expect("valid clock");
+    let clock =
+        regex::Regex::new(r"^([0-9]{1,2})(?::([0-9]{2}))?\s*(am|pm)?$").expect("valid clock");
     if let Some(hit) = clock.captures(input)
         && (hit.get(2).is_some() || hit.get(3).is_some())
     {
@@ -164,14 +175,16 @@ pub fn parse_deadline(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, F
         if let Ok(at) = DateTime::parse_from_rfc3339(raw) {
             return Ok(at.with_timezone(&Utc));
         }
-        for format in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"] {
+        for format in [
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%dT%H:%M:%S",
+            "%Y-%m-%d %H:%M",
+            "%Y-%m-%dT%H:%M",
+        ] {
             if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw, format)
-                && let Some(at) = Local
-                    .from_local_datetime(&naive)
-                    .earliest()
-                    .map(|time| time.with_timezone(&Utc))
+                && let Some(at) = resolve_local(&Local, naive)
             {
-                return Ok(at);
+                return Ok(at.with_timezone(&Utc));
             }
         }
     }
@@ -871,5 +884,99 @@ mod tests {
         assert_eq!(span.set_at, at(9, 0));
         let local = span.set_at.with_timezone(&Local);
         assert_eq!((local.hour(), local.minute()), (9, 0));
+    }
+
+    fn offset() -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(0).expect("offset")
+    }
+
+    #[derive(Clone, Copy)]
+    struct Gap;
+
+    impl TimeZone for Gap {
+        type Offset = chrono::FixedOffset;
+
+        fn from_offset(_: &chrono::FixedOffset) -> Self {
+            Gap
+        }
+
+        fn offset_from_local_date(
+            &self,
+            _: &chrono::NaiveDate,
+        ) -> chrono::LocalResult<Self::Offset> {
+            chrono::LocalResult::Single(offset())
+        }
+
+        fn offset_from_local_datetime(
+            &self,
+            naive: &chrono::NaiveDateTime,
+        ) -> chrono::LocalResult<Self::Offset> {
+            let gap = chrono::NaiveDate::from_ymd_opt(2026, 3, 8)
+                .and_then(|date| date.and_hms_opt(2, 30, 0))
+                .expect("gap time");
+            if *naive == gap {
+                chrono::LocalResult::None
+            } else {
+                chrono::LocalResult::Single(offset())
+            }
+        }
+
+        fn offset_from_utc_date(&self, _: &chrono::NaiveDate) -> Self::Offset {
+            offset()
+        }
+
+        fn offset_from_utc_datetime(&self, _: &chrono::NaiveDateTime) -> Self::Offset {
+            offset()
+        }
+    }
+
+    #[test]
+    fn a_local_time_in_a_dst_gap_rolls_forward_an_hour() {
+        let naive = chrono::NaiveDate::from_ymd_opt(2026, 3, 8)
+            .and_then(|date| date.and_hms_opt(2, 30, 0))
+            .expect("gap time");
+        let rolled = resolve_local(&Gap, naive).expect("rolled forward");
+        assert_eq!(
+            rolled.naive_local(),
+            chrono::NaiveDate::from_ymd_opt(2026, 3, 8)
+                .and_then(|date| date.and_hms_opt(3, 30, 0))
+                .expect("rolled time")
+        );
+
+        let fixed = chrono::FixedOffset::east_opt(2 * 3600).expect("fixed");
+        let plain = resolve_local(
+            &fixed,
+            chrono::NaiveDate::from_ymd_opt(2026, 1, 2)
+                .and_then(|date| date.and_hms_opt(9, 0, 0))
+                .expect("plain time"),
+        )
+        .expect("fixed offset has no gap");
+        assert_eq!(
+            plain.naive_local().time(),
+            chrono::NaiveTime::from_hms_opt(9, 0, 0).expect("time")
+        );
+    }
+
+    #[test]
+    fn an_iso_deadline_without_seconds_is_read_in_local_time() {
+        let now = at(13, 0);
+        let deadline = parse_deadline("2026-12-08T09:00", now).expect("ISO without seconds");
+        let local = deadline.with_timezone(&Local);
+        assert_eq!(
+            local.date_naive(),
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 8).expect("date")
+        );
+        assert_eq!((local.hour(), local.minute()), (9, 0));
+        assert_eq!(
+            parse_deadline("2026-12-08 09:00", now).expect("ISO without seconds and a space"),
+            deadline
+        );
+    }
+
+    #[test]
+    fn clock_digits_are_ascii_only() {
+        let now = at(13, 0);
+        assert!(parse_deadline("١٢:٣٠", now).is_err());
+        assert!(parse_deadline("for ٢ hours", now).is_err());
     }
 }

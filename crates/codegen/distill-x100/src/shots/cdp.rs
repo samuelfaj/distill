@@ -28,8 +28,7 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 const STOPPED_ANSWERING: &str = "the browser stopped answering";
 /// The error a page returns once its viewport deadline passed, so the matrix
 /// can name the viewport and the limit the way upstream does.
-pub const VIEWPORT_STOPPED: &str =
-    "the page stopped answering before the viewport deadline";
+pub const VIEWPORT_STOPPED: &str = "the page stopped answering before the viewport deadline";
 
 /// How a launched browser should treat sound.
 #[derive(Debug, Clone, Copy, Default)]
@@ -465,7 +464,10 @@ fn fresh_profile() -> Result<PathBuf, Fail> {
     Err(Fail::new("could not make a temporary browser profile"))
 }
 
-fn connect(child: &Mutex<Child>, profile: &Path) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
+fn connect(
+    child: &Mutex<Child>,
+    profile: &Path,
+) -> Result<tungstenite::WebSocket<TcpStream>, Fail> {
     let active = profile.join("DevToolsActivePort");
     let deadline = Instant::now() + LAUNCH_TIMEOUT;
     loop {
@@ -552,12 +554,8 @@ impl<'a> Page<'a> {
             Some(remaining) => remaining.min(CALL_TIMEOUT),
             None => CALL_TIMEOUT,
         };
-        self.browser.call_with_timeout(
-            method,
-            params,
-            Some(&self.session_id),
-            timeout,
-        )
+        self.browser
+            .call_with_timeout(method, params, Some(&self.session_id), timeout)
     }
 
     /// Emulates one screen size, its pixel density and touch support.
@@ -812,8 +810,9 @@ impl<'a> Page<'a> {
         let Ok(quoted) = serde_json::to_string(selector) else {
             return false;
         };
-        let expression =
-            format!("(() => {{ {SELECTOR_JS}\nreturn x100Find(document, {quoted}).length > 0; }})()");
+        let expression = format!(
+            "(() => {{ {SELECTOR_JS}\nreturn x100Find(document, {quoted}).length > 0; }})()"
+        );
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
             if matches!(self.evaluate(&expression), Ok(Value::Bool(true))) {
@@ -1098,7 +1097,9 @@ const SELECTOR_JS: &str = r#"function x100Find(root, selector) {
 
 fn selector_expression(selector: &str, body: &str) -> String {
     let quoted = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_owned());
-    format!("(() => {{ {SELECTOR_JS}\nconst el = x100Find(document, {quoted})[0]; if (!el) return null; {body} }})()")
+    format!(
+        "(() => {{ {SELECTOR_JS}\nconst el = x100Find(document, {quoted})[0]; if (!el) return null; {body} }})()"
+    )
 }
 
 struct KeySpec {
@@ -1362,12 +1363,11 @@ mod tests {
             Value::from("hi")
         );
         let problems = page.take_problems();
-        assert!(
-            problems
-                .iter()
-                .any(|problem| problem.kind == "console" && problem.text.contains("boom")),
-            "{problems:?}"
-        );
+        let console: Vec<&PageProblem> = problems
+            .iter()
+            .filter(|problem| problem.kind == "console" && problem.text.contains("boom"))
+            .collect();
+        assert_eq!(console.len(), 1, "{problems:?}");
         println!(
             "browser integration test took {} ms",
             started.elapsed().as_millis()
@@ -1416,7 +1416,8 @@ mod tests {
         assert_eq!(state(&mut page), Value::from("again"));
         page.click("data-testid=shop").expect("data-testid= click");
         assert_eq!(state(&mut page), Value::from("again"));
-        page.click("xpath=//button[@id='third']").expect("xpath= click");
+        page.click("xpath=//button[@id='third']")
+            .expect("xpath= click");
         assert_eq!(state(&mut page), Value::from("third"));
         page.click("css=#fourth").expect("css= click");
         assert_eq!(state(&mut page), Value::from("fourth"));

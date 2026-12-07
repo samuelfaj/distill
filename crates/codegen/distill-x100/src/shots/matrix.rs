@@ -1640,7 +1640,10 @@ document.getElementById('reveal').onclick = () => { document.getElementById('sec
         let listed = json["viewports"].as_array().expect("viewports");
         assert_eq!(listed.len(), 6);
         for viewport in listed {
-            assert_eq!(viewport["dpr"].to_string(), viewport["dpr"].as_i64().expect("whole dpr").to_string());
+            assert_eq!(
+                viewport["dpr"].to_string(),
+                viewport["dpr"].as_i64().expect("whole dpr").to_string()
+            );
             assert_eq!(
                 viewport["states"][0]["size"]["dpr"].to_string(),
                 viewport["dpr"].to_string()

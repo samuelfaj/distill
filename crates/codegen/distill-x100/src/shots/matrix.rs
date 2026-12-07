@@ -627,7 +627,10 @@ fn normalize_url(url: &str) -> String {
         }
     }
     let mut out = format!("{prefix}/{}", parts.join("/"));
-    if path.ends_with('/') && !out.ends_with('/') {
+    // `new URL` keeps a trailing slash when the path or its last segment is
+    // `.` or `..`: the reference names a directory, not its parent.
+    let names_a_directory = matches!(path.rsplit('/').next(), Some("." | ".."));
+    if (path.ends_with('/') || names_a_directory) && !out.ends_with('/') {
         out.push('/');
     }
     out
@@ -1737,6 +1740,8 @@ mod tests {
             resolve_url("http://localhost:5173/a/b", "../c"),
             "http://localhost:5173/c"
         );
+        assert_eq!(resolve_url("http://h/a/b", "."), "http://h/a/");
+        assert_eq!(resolve_url("http://h/a/b", ".."), "http://h/");
         assert_eq!(
             resolve_url("http://localhost:5173", "play"),
             "http://localhost:5173/play"

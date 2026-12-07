@@ -883,11 +883,37 @@ impl<'a> Page<'a> {
         Ok(())
     }
 
-    /// Sends one key down and up.
+    /// Sends one key down and up, with any `+` modifiers held around it.
     pub fn press(&mut self, key: &str) -> Result<(), Fail> {
-        let spec = key_spec(key).ok_or_else(|| Fail::new(format!("unknown key {key}")))?;
+        let (modifiers, base) = match key.rsplit_once('+') {
+            Some((head, tail)) if !tail.is_empty() => {
+                let mut modifiers = Vec::new();
+                for name in head.split('+') {
+                    let (flag, spec) = modifier_spec(name)
+                        .ok_or_else(|| Fail::new(format!("unknown key {key}")))?;
+                    modifiers.push((flag, spec));
+                }
+                (modifiers, tail)
+            }
+            _ => (Vec::new(), key),
+        };
+        let mut spec = key_spec(base).ok_or_else(|| Fail::new(format!("unknown key {key}")))?;
+        let mut flags = 0;
+        for (flag, modifier) in &modifiers {
+            flags |= flag;
+            let mut modifier = modifier.clone();
+            modifier.modifiers = flags;
+            self.dispatch_key("keyDown", &modifier)?;
+        }
+        spec.modifiers = flags;
         self.dispatch_key("keyDown", &spec)?;
         self.dispatch_key("keyUp", &spec)?;
+        for (flag, modifier) in modifiers.iter().rev() {
+            flags &= !flag;
+            let mut modifier = modifier.clone();
+            modifier.modifiers = flags;
+            self.dispatch_key("keyUp", &modifier)?;
+        }
         Ok(())
     }
 
@@ -1058,8 +1084,10 @@ impl<'a> Page<'a> {
             "code": spec.code,
             "windowsVirtualKeyCode": spec.key_code,
             "nativeVirtualKeyCode": spec.key_code,
+            "modifiers": spec.modifiers,
         });
         if kind == "keyDown"
+            && spec.modifiers & 0b0111 == 0
             && let Some(text) = &spec.text
             && let Some(object) = params.as_object_mut()
         {
@@ -1220,11 +1248,33 @@ fn selector_expression(selector: &str, body: &str) -> String {
     )
 }
 
+#[derive(Clone)]
 struct KeySpec {
     key: String,
     code: String,
     key_code: u32,
     text: Option<String>,
+    modifiers: u32,
+}
+
+fn modifier_spec(name: &str) -> Option<(u32, KeySpec)> {
+    let (flag, key, code, key_code) = match name {
+        "Alt" => (1, "Alt", "AltLeft", 18),
+        "Control" | "Ctrl" => (2, "Control", "ControlLeft", 17),
+        "Meta" | "Command" => (4, "Meta", "MetaLeft", 91),
+        "Shift" => (8, "Shift", "ShiftLeft", 16),
+        _ => return None,
+    };
+    Some((
+        flag,
+        KeySpec {
+            key: key.to_owned(),
+            code: code.to_owned(),
+            key_code,
+            text: None,
+            modifiers: 0,
+        },
+    ))
 }
 
 fn key_spec(key: &str) -> Option<KeySpec> {
@@ -1243,6 +1293,13 @@ fn key_spec(key: &str) -> Option<KeySpec> {
         "PageUp" => ("PageUp", "PageUp", 33, None),
         "PageDown" => ("PageDown", "PageDown", 34, None),
         "Space" => (" ", "Space", 32, Some(" ")),
+        other if other.len() >= 2 && other.starts_with('F') => {
+            let number: u32 = other[1..].parse().ok()?;
+            if !(1..=12).contains(&number) {
+                return None;
+            }
+            (other, other, 111 + number, None)
+        }
         other => {
             let mut characters = other.chars();
             let character = characters.next()?;
@@ -1256,6 +1313,7 @@ fn key_spec(key: &str) -> Option<KeySpec> {
                 code,
                 key_code,
                 text: Some(text),
+                modifiers: 0,
             });
         }
     };
@@ -1264,6 +1322,7 @@ fn key_spec(key: &str) -> Option<KeySpec> {
         code: code.to_owned(),
         key_code,
         text: text.map(str::to_owned),
+        modifiers: 0,
     })
 }
 
@@ -1532,6 +1591,9 @@ mod tests {
   document.getElementById('chain').addEventListener('click', () => {
     document.getElementById('state').textContent = 'chain';
   });
+  document.addEventListener('keydown', (event) => {
+    document.getElementById('state').textContent = event.ctrlKey ? `ctrl+${event.key}` : event.key;
+  });
 </script>"#,
         )
         .expect("write page");
@@ -1566,6 +1628,10 @@ mod tests {
         assert!(page.wait_for_selector("#fourth", 100));
         assert!(!page.wait_for_selector("#hidden", 100));
         assert!(!page.wait_for_selector("#invisible", 100));
+        page.press("Control+a").expect("Control+a");
+        assert_eq!(state(&mut page), Value::from("ctrl+a"));
+        page.press("F5").expect("F5");
+        assert_eq!(state(&mut page), Value::from("F5"));
         let error = page.click("text=Nowhere").expect_err("missing element");
         assert!(error.message.contains("text=Nowhere"), "{error:?}");
     }

@@ -594,7 +594,7 @@ pub fn run_review_run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         let minutes = out
             .get("minutes")
             .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0);
+            .map_or_else(|| "NaN".to_owned(), |minutes| minutes.to_string());
         let bytes = out
             .get("findingsBytes")
             .and_then(serde_json::Value::as_i64)
@@ -943,6 +943,22 @@ mod tests {
     use serde_json::json;
 
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn a_status_without_a_readable_start_says_started_nan_minutes_ago() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x/review")).expect("state");
+        fs::write(
+            project.path().join(".100x/review/run.json"),
+            r#"{"pid":999999,"model":"m"}"#,
+        )
+        .expect("record");
+        fs::write(project.path().join(".100x/review/run.exit"), "0").expect("exit");
+        let (code, out, _) = run_in(project.path(), global.path(), &["review-run", "--status"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("started NaN minutes ago"), "{out}");
+    }
 
     #[test]
     fn an_empty_requested_model_is_an_error_even_when_config_names_one() {

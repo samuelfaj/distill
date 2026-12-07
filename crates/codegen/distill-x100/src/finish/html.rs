@@ -142,12 +142,11 @@ fn lead(text: &str) -> String {
         return esc(text);
     }
     let chars: Vec<char> = text.chars().collect();
-    let head: String = chars[..LEAD.min(chars.len())].iter().collect();
-    let head = match head.rfind(' ') {
-        Some(at) if at > LEAD / 2 => head[..at].to_owned(),
-        _ => head,
+    let head: String = match chars[..=LEAD].iter().rposition(|c| *c == ' ') {
+        Some(at) if at > LEAD / 2 => chars[..at].iter().collect(),
+        _ => chars[..LEAD].iter().collect(),
     };
-    let head = head.trim_end_matches([' ', ',', ';', ':']);
+    let head = head.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':'));
     format!(
         "<details class=\"more\"><summary>{}…</summary><p>{}</p></details>",
         esc(head),

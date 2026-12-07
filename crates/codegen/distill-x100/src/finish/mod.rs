@@ -74,7 +74,7 @@ pub fn finish_run(
     global: &Path,
     now: chrono::DateTime<Utc>,
 ) -> Result<Finished, Fail> {
-    let checked = checks::validate_run(root, global, now);
+    let checked = checks::validate_run(root, global, now)?;
     if !checked.errors.is_empty() {
         return Err(Fail::new(format!(
             "Cannot finish. {} problem{}.\n{}",
@@ -210,7 +210,7 @@ fn show(ctx: &mut Ctx<'_>, root: &Path) -> CmdResult {
         ));
     }
     let entry = report::with_path(&run, root);
-    let checked = checks::validate_run(root, &ctx.global, Utc::now());
+    let checked = checks::validate_run(root, &ctx.global, Utc::now())?;
     send(
         ctx,
         root,
@@ -239,7 +239,7 @@ pub fn run_finish(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         return show(ctx, &root);
     }
     if parsed.flag("check") {
-        let checked = checks::validate_run(&root, &ctx.global, now);
+        let checked = checks::validate_run(&root, &ctx.global, now)?;
         let mut warnings = checked.warnings;
         if let Some(run) = &checked.run {
             warnings.extend(facts::padded_facts(run));
@@ -402,5 +402,107 @@ mod tests {
             fs::read_to_string(state.join("REPORT.html")).expect("page"),
             page
         );
+    }
+    #[test]
+    fn a_run_without_a_matrix_records_null_even_when_an_old_one_is_present() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        let old = json!({ "title": "Glow", "matrix": { "label": "old" } });
+        let entry = checks::entry_for(temp.path(), &temp.path().join("global"), &old, Utc::now());
+        assert_eq!(entry.get("matrix"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn a_judge_file_with_crlf_endings_shows_how_it_judged() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        let pass = temp.path().join(".100x/loops/pass-1");
+        fs::create_dir_all(&pass).expect("pass");
+        fs::write(pass.join("ask.md"), "ask").expect("ask");
+        fs::write(pass.join("answers.md"), "done").expect("answers");
+        fs::write(
+            pass.join("judge.md"),
+            "Judged by: looking\r\nDrifting: no\r\nBetter: yes\r\n",
+        )
+        .expect("judge");
+        let checked = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())
+            .expect("checked");
+        assert!(
+            checked
+                .errors
+                .iter()
+                .all(|error| !error.contains("does not show how it judged")),
+            "{:?}",
+            checked.errors
+        );
+    }
+
+    #[test]
+    fn a_negative_polish_count_is_never_cast_to_a_huge_number() {
+        let temp = project(r#"{"title":"Glow","polishPasses":-1}"#);
+        let checked = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())
+            .expect("checked");
+        assert!(
+            checked
+                .errors
+                .iter()
+                .all(|error| !error.contains("18446744073709551615")),
+            "{:?}",
+            checked.errors
+        );
+    }
+
+    #[test]
+    fn a_broken_run_json_is_reported_as_broken_json_not_as_missing() {
+        let temp = project("{broken");
+        let error = checks::validate_run(temp.path(), &temp.path().join("global"), Utc::now())
+            .expect_err("broken json");
+        assert!(error.message.contains("Invalid JSON"), "{}", error.message);
+        assert!(
+            !error.message.contains("does not exist"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_missing_title_reads_untitled() {
+        let temp = project(r#"{}"#);
+        let report = report::build_report(temp.path(), &temp.path().join("global"), &json!({}));
+        assert!(report.starts_with("# Untitled\n"), "{report}");
+    }
+
+    #[test]
+    fn a_skipped_screen_reason_keeps_its_last_period_on_the_page() {
+        let temp = project(r#"{"title":"Glow","verdict":"dud","matrixSkipped":"no screen."}"#);
+        let page = report::html_for(
+            temp.path(),
+            &temp.path().join("global"),
+            &json!({"title":"Glow","verdict":"dud","matrixSkipped":"no screen."}),
+        );
+        assert!(page.contains("Skipped, no screen."), "{page}");
+    }
+
+    #[test]
+    fn a_long_row_cuts_at_the_space_the_way_upstream_counts_characters() {
+        let temp = project(r#"{"title":"Glow","verdict":"dud"}"#);
+        let note = format!("{} {} {}", "a".repeat(150), "b".repeat(69), "c".repeat(10));
+        let run = json!({
+            "title": "Glow",
+            "verdict": "dud",
+            "review": {"status": "unreviewed", "note": note},
+        });
+        let page = report::html_for(temp.path(), &temp.path().join("global"), &run);
+        let summary = format!("<summary>{} {}", "a".repeat(150), "b".repeat(69));
+        assert!(page.contains(&summary), "{page}");
+    }
+
+    #[test]
+    fn work_hours_round_half_up_like_tofixed() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        let run = json!({
+            "title": "Glow",
+            "work": {"minutes": 135, "totalMinutes": 135, "rounds": 1},
+        });
+        let report = report::build_report(temp.path(), &temp.path().join("global"), &run);
+        assert!(report.contains("Work: 2.3 h"), "{report}");
     }
 }

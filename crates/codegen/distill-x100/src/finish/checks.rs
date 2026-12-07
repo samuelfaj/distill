@@ -231,7 +231,7 @@ pub fn work_summary(root: &Path, now: DateTime<Utc>) -> Option<Value> {
         .unwrap_or(0);
     let minutes = (((now.timestamp_millis() - set_at) as f64) / 60_000.0).round() as i64;
     Some(json!({
-        "minutes": minutes.clamp(0, total),
+        "minutes": minutes.min(total).max(0),
         "rounds": rounds,
         "totalMinutes": total,
         "stoppedEarly": status.pointer("/stopped/reason").cloned().unwrap_or(Value::Null),
@@ -573,9 +573,9 @@ fn judge_file_problem(text: &str) -> bool {
     static JUDGED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?im)^Judged by:").expect("judged by"));
     static DRIFTING: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?im)^Drifting: (yes|no)$").expect("drifting"));
+        LazyLock::new(|| Regex::new(r"(?imR)^Drifting: (yes|no)$").expect("drifting"));
     static BETTER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?im)^Better: (yes|no)$").expect("better"));
+        LazyLock::new(|| Regex::new(r"(?imR)^Better: (yes|no)$").expect("better"));
     !JUDGED.is_match(text) || !DRIFTING.is_match(text) || !BETTER.is_match(text)
 }
 
@@ -601,7 +601,7 @@ fn stage_tags(root: &Path) -> Vec<String> {
 }
 
 /// Checks a run and says what stops it, without writing anything.
-pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate {
+pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Result<Validate, Fail> {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let gate = fill_gate(root, now);
@@ -627,26 +627,29 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
             ));
         }
     }
-    let run = read_run(root).unwrap_or(Value::Null);
-    if run.is_null() {
-        errors.push(
-            ".100x/run.json does not exist. Create it with `100x run set title \"<title>\"` and the other keys. The list is in skills/100x/references/finish.md."
-                .to_owned(),
-        );
-        return Validate {
-            errors,
-            warnings,
-            run: None,
-        };
-    }
+    let run = match read_run(root) {
+        Ok(Value::Null) => {
+            errors.push(
+                ".100x/run.json does not exist. Create it with `100x run set title \"<title>\"` and the other keys. The list is in skills/100x/references/finish.md."
+                    .to_owned(),
+            );
+            return Ok(Validate {
+                errors,
+                warnings,
+                run: None,
+            });
+        }
+        Ok(run) => run,
+        Err(error) => return Err(error),
+    };
     let shape = list_problems(&run);
     if !shape.is_empty() {
         errors.extend(shape);
-        return Validate {
+        return Ok(Validate {
             errors,
             warnings,
             run: None,
-        };
+        });
     }
 
     let need = |ok: bool, message: &str, errors: &mut Vec<String>| {
@@ -720,11 +723,11 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
     );
     let passes = pass_names(root);
     if let Some(passes_count) = polish_passes
-        && passes_count as usize > passes.len()
+        && passes_count > passes.len() as i64
     {
         errors.push(format!(
             "run.json says {} but .100x holds {}. A pass leaves its shots in .100x/shots/pass-N and its judge in .100x/loops/pass-N. Say what really ran with `100x run set polishPasses {}`, or run the missing passes",
-            plural(passes_count as usize, "polish pass", "polish passes"),
+            plural(passes_count as usize, "polish pass", "polish passes"), // here passes_count > 0
             if passes.is_empty() {
                 "none".to_owned()
             } else {
@@ -752,9 +755,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
     if mockup {
         errors.extend(check_mockup(root, &run, &passes));
     } else {
-        let config = config::load(root, global)
-            .map(|loaded| loaded.effective)
-            .unwrap_or(Value::Null);
+        let config = config::load(root, global)?.effective;
         let floor = if verdict == "dud" {
             config
                 .pointer("/polish/dudPasses")
@@ -806,9 +807,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
             "an unreviewed run needs review.note with the reason",
             &mut errors,
         );
-        let config = config::load(root, global)
-            .map(|loaded| loaded.effective)
-            .unwrap_or(Value::Null);
+        let config = config::load(root, global)?.effective;
         let call = review_call(root, &config, None, now).unwrap_or(Value::Null);
         let tried = run_rows(root)
             .iter()
@@ -849,9 +848,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
             "a reviewed run has no review row in the decision log. Log the judge start with `100x log review \"<what the judge looks at>\" \"<why>\" \"<where it runs>\"`, as stage 6 says",
             &mut errors,
         );
-        let config = config::load(root, global)
-            .map(|loaded| loaded.effective)
-            .unwrap_or(Value::Null);
+        let config = config::load(root, global)?.effective;
         if !solo && same_as_builder(&config, &review) {
             warnings.push(format!(
                 "the judge ({}) is the same model as the builder in your settings, so it shares the builder's blind spots. The report and the final message say so",
@@ -872,9 +869,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
     }
 
     {
-        let config = config::load(root, global)
-            .map(|loaded| loaded.effective)
-            .unwrap_or(Value::Null);
+        let config = config::load(root, global)?.effective;
         let review_enabled = config
             .pointer("/review/enabled")
             .and_then(Value::as_bool)
@@ -922,9 +917,9 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
                         ));
                     } else {
                         static NO: LazyLock<Regex> =
-                            LazyLock::new(|| Regex::new(r"(?im)^Better: no$").expect("better no"));
+                            LazyLock::new(|| Regex::new(r"(?imR)^Better: no$").expect("better no"));
                         static YES: LazyLock<Regex> = LazyLock::new(|| {
-                            Regex::new(r"(?im)^Drifting: yes$").expect("drifting yes")
+                            Regex::new(r"(?imR)^Drifting: yes$").expect("drifting yes")
                         });
                         if NO.is_match(&judged) || YES.is_match(&judged) {
                             warnings.push(format!(
@@ -1113,18 +1108,18 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
             .filter(|tag| tag.starts_with("100x/polish-"))
             .count();
         if let Some(passes) = polish_passes
-            && passes as usize > polish_tags
+            && passes > polish_tags as i64
         {
             warnings.push(format!(
                 "run.json says {passes} polish passes but git has {polish_tags} polish tags"
             ));
         }
     }
-    Validate {
+    Ok(Validate {
         errors,
         warnings,
         run: Some(modern(&run)),
-    }
+    })
 }
 
 /// The rows `finish` records in the registry: the run and what the report needs.
@@ -1188,9 +1183,9 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
         "finishedAt".to_owned(),
         Value::String(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
     );
-    if let Some(matrix) = matrix {
-        entry.insert(
-            "matrix".to_owned(),
+    entry.insert(
+        "matrix".to_owned(),
+        matrix.map_or(Value::Null, |matrix| {
             json!({
                 "label": matrix.get("label").cloned().unwrap_or(Value::Null),
                 "matrix": matrix.get("matrix").cloned().unwrap_or(Value::Null),
@@ -1198,9 +1193,9 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
                 "viewports": matrix.get("viewports").cloned().unwrap_or(Value::Null),
                 "states": matrix.get("states").cloned().unwrap_or(Value::Null),
                 "examined": matrix.get("examined").cloned().unwrap_or(Value::Null),
-            }),
-        );
-    }
+            })
+        }),
+    );
     entry.insert(
         "asks".to_owned(),
         json!({

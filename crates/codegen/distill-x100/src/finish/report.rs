@@ -340,7 +340,7 @@ pub struct ReportModel {
     pub command: Option<String>,
 }
 
-fn js_number(value: Option<&Value>) -> String {
+pub(super) fn js_number(value: Option<&Value>) -> String {
     match value.and_then(Value::as_f64) {
         Some(number) if number.fract() == 0.0 => format!("{}", number as i64),
         Some(number) => number.to_string(),

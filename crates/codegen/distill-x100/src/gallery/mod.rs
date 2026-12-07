@@ -245,7 +245,7 @@ fn morning(
             .pointer("/morning/windowHours")
             .and_then(Value::as_f64),
     };
-    if hours.is_none() {
+    if hours.is_none_or(|hours| hours == 0.0) {
         return Err(Fail::new(
             "--since takes hours or days, for example 18h or 2d.",
         ));
@@ -417,7 +417,8 @@ fn serve(
         .value("port")
         .and_then(|port| port.parse::<u16>().ok())
         .unwrap_or(0);
-    let server = server::start_server(&ctx.global, port, hours, parsed.flag("all"), refresh)?;
+    let mut server =
+        server::start_server(&ctx.global, port, hours, parsed.flag("all"), refresh)?;
     fs::create_dir_all(morning_dir(&ctx.global))?;
     let record = server::info_record(server.port, &server.url);
     fs::write(
@@ -428,10 +429,8 @@ fn serve(
     if parsed.flag("open") {
         proc::open_target(&server.url);
     }
-    let _server = server;
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(3600));
-    }
+    server::wait_for_shutdown(&ctx.global, &mut server);
+    Ok(0)
 }
 
 pub const REGISTRY_USAGE: &str = "

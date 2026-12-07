@@ -156,18 +156,55 @@ pub struct ShellOptions {
     pub require_sh: bool,
 }
 
+/// sh.exe started from outside Git Bash does not put Git's own tools (sleep,
+/// cat, mkdir) on the PATH of the commands it runs. Its folder goes first.
+fn with_tools_on_path(env: &mut Vec<(String, String)>, dir: &Path) {
+    let dir = dir.to_string_lossy();
+    let key = env
+        .iter()
+        .position(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .unwrap_or_else(|| {
+            env.push((
+                "PATH".to_owned(),
+                std::env::var("PATH").unwrap_or_default(),
+            ));
+            env.len() - 1
+        });
+    let current = env[key].1.clone();
+    if current
+        .split(';')
+        .any(|entry| entry.eq_ignore_ascii_case(&dir))
+    {
+        return;
+    }
+    env[key].1 = if current.is_empty() {
+        dir.into_owned()
+    } else {
+        format!("{dir};{current}")
+    };
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a long-lived prototype server is started and later signalled by pid"
 )]
 pub fn spawn_shell(script: &str, options: ShellOptions) -> Result<Child, Fail> {
     let (file, args) = shell_invocation(script, options.require_sh)?;
+    let mut env = options.env;
+    if is_windows() {
+        let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
+        if file != comspec
+            && let Some(dir) = Path::new(&file).parent()
+        {
+            with_tools_on_path(&mut env, dir);
+        }
+    }
     let mut command = Command::new(&file);
     command.args(&args);
     if let Some(cwd) = &options.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &options.env {
+    for (key, value) in &env {
         command.env(key, value);
     }
     if let Some(stdin) = options.stdin {
@@ -253,6 +290,34 @@ pub fn kill_tree(pid: u32) -> bool {
             .status()
             .is_ok_and(|status| status.success())
     }
+}
+
+/// Whether a process with this pid exists, as upstream's `process.kill(pid, 0)`
+/// answers: `kill -0` on Unix, the process table on Windows.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the process table is queried; no child outlives the query"
+)]
+pub fn process_alive(pid: u32) -> bool {
+    if is_windows() {
+        let Ok(output) = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            return false;
+        };
+        return output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""));
+    }
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn powershell(script: &str) -> Option<String> {

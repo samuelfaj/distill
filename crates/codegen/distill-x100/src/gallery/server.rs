@@ -3,28 +3,30 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::Fail;
-use crate::proc::{ShellOptions, kill_tree, open_log, process_command, spawn_shell};
+use crate::proc::{
+    ShellOptions, kill_tree, open_log, process_alive, process_command, spawn_shell,
+};
 use crate::runlog::in_progress::in_progress;
 
 use super::page::{GalleryOptions, THEME, esc, render_gallery, startable_address, window_words};
 use super::registry::{count_left_out, read_registry, select};
 use super::run_dir::run_dir;
 
-const TYPES: [(&str, &str); 12] = [
+const TYPES: [(&str, &str); 14] = [
     (".png", "image/png"),
     (".jpg", "image/jpeg"),
     (".jpeg", "image/jpeg"),
@@ -37,6 +39,8 @@ const TYPES: [(&str, &str); 12] = [
     (".tsv", "text/plain; charset=utf-8"),
     (".log", "text/plain; charset=utf-8"),
     (".json", "application/json"),
+    (".css", "text/css"),
+    (".js", "text/javascript"),
 ];
 
 fn content_type(path: &Path) -> &'static str {
@@ -78,15 +82,6 @@ pub fn info_file(global: &Path) -> PathBuf {
     global.join("morning/server.json")
 }
 
-fn alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
 /// A pid in server.json can outlive the server and be handed to some other program.
 /// Signal it only when its command line says it is this gallery server.
 fn is_gallery_server(pid: u32) -> bool {
@@ -103,7 +98,7 @@ pub fn read_info(global: &Path) -> Option<Value> {
     let text = fs::read_to_string(info_file(global)).ok()?;
     let info: Value = serde_json::from_str(&text).ok()?;
     let pid = info.get("pid").and_then(Value::as_u64)? as u32;
-    (alive(pid) && is_gallery_server(pid)).then_some(info)
+    (process_alive(pid) && is_gallery_server(pid)).then_some(info)
 }
 
 /// Ends the server and, with it, the prototypes it started.
@@ -124,7 +119,7 @@ pub fn stop_server(global: &Path, info: &Value) -> Result<(), Fail> {
     }
     let _ = fs::remove_file(info_file(global));
     for _ in 0..30 {
-        if !alive(pid) {
+        if !process_alive(pid) {
             break;
         }
         sleep(100);
@@ -178,17 +173,37 @@ fn http_get_json(url: &str) -> Option<Value> {
     serde_json::from_str(body).ok()
 }
 
+/// Splits an authority into its host and optional port. Bracketed IPv6 such
+/// as `[::1]:3000` keeps its brackets, so the colon inside it is not a port.
+fn split_authority(authority: &str) -> (&str, Option<&str>) {
+    if let Some(rest) = authority.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        return (
+            &authority[..end + 2],
+            rest[end + 1..].strip_prefix(':'),
+        );
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+            (host, Some(port))
+        }
+        _ => (authority, None),
+    }
+}
+
 fn url_parts(url: &str) -> Option<(String, u16, String)> {
     let rest = url.strip_prefix("http://")?;
-    let (authority, path) = match rest.find('/') {
+    let (authority, path) = match rest.find(['/', '?', '#']) {
         Some(at) => (&rest[..at], &rest[at..]),
         None => (rest, "/"),
     };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) => (host.to_owned(), port.parse().ok()?),
-        None => (authority.to_owned(), 80),
-    };
-    Some((host, port, path.to_owned()))
+    let (host, port) = split_authority(authority);
+    Some((
+        host.to_owned(),
+        port.and_then(|port| port.parse().ok()).unwrap_or(80),
+        path.to_owned(),
+    ))
 }
 
 // `ToSocketAddrs` is a trait on strings; keep the import local to the helpers above.
@@ -197,10 +212,9 @@ use std::net::ToSocketAddrs;
 fn url_port(url: &str) -> Option<u16> {
     let rest = url.split_once("://").map(|(_, rest)| rest)?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    match authority.rsplit_once(':') {
-        Some((_, port)) => port.parse().ok(),
-        None => Some(if url.starts_with("https:") { 443 } else { 80 }),
-    }
+    let (_, port) = split_authority(authority);
+    let fallback = if url.starts_with("https:") { 443 } else { 80 };
+    Some(port.and_then(|port| port.parse().ok()).unwrap_or(fallback))
 }
 
 fn set_url_port(url: &str, port: u16) -> String {
@@ -211,10 +225,7 @@ fn set_url_port(url: &str, port: u16) -> String {
         Some(at) => (&rest[..at], &rest[at..]),
         None => (rest, ""),
     };
-    let host = authority
-        .rsplit_once(':')
-        .map(|(host, _)| host)
-        .unwrap_or(authority);
+    let (host, _) = split_authority(authority);
     let path = if tail.is_empty() {
         "/".to_owned()
     } else if tail.starts_with('/') {
@@ -482,6 +493,7 @@ impl Controller {
         if !kill_tree(pid) {
             let _ = held.child.kill();
         }
+        reap(&mut held.child);
         true
     }
 
@@ -519,6 +531,23 @@ impl Controller {
     }
 }
 
+/// Waits for a stopped child so it is not left a zombie, and kills it if it
+/// ignored the signal.
+fn reap(child: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() < deadline => sleep(50),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+}
+
 /// What an old link says. Every restart makes a new address.
 const EXPIRED_TAIL: &str = r##"
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -544,64 +573,125 @@ fn send(stream: &mut TcpStream, code: u16, body: &[u8], content_type: &str) {
     let _ = stream.flush();
 }
 
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
+/// Decodes `%XX` on the bytes themselves, so a multi-byte character is never
+/// sliced in the middle and a broken escape is kept as written.
+fn percent_decode(bytes: &[u8]) -> Vec<u8> {
+    fn digit(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%'
             && index + 2 < bytes.len()
-            && let Ok(value) = u8::from_str_radix(&text[index + 1..index + 3], 16)
+            && let (Some(high), Some(low)) = (digit(bytes[index + 1]), digit(bytes[index + 2]))
         {
-            out.push(value);
+            out.push(high * 16 + low);
             index += 3;
             continue;
         }
         out.push(bytes[index]);
         index += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+/// Node's http server accepts at most 16 KB of request head and times a
+/// request out; one thread reads one connection, so both limits stay here.
+const MAX_HEAD_BYTES: u64 = 16 * 1024;
+const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+
+enum ReadError {
+    Closed,
+    TimedOut,
+    TooLarge,
 }
 
 struct Request {
     method: String,
     target: String,
     host: String,
+    origin: String,
     header_token: bool,
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<Request> {
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    let mut reader = std::io::BufReader::new(stream.try_clone().ok()?);
+fn read_head_line(
+    stream: &TcpStream,
+    reader: &mut std::io::BufReader<std::io::Take<TcpStream>>,
+    deadline: Instant,
+    line: &mut String,
+) -> Result<(), ReadError> {
+    let left = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or(ReadError::TimedOut)?;
+    stream
+        .set_read_timeout(Some(left))
+        .map_err(|_| ReadError::TimedOut)?;
+    line.clear();
+    let read = reader.read_line(line).map_err(|error| match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ReadError::TimedOut,
+        _ => ReadError::Closed,
+    })?;
+    if read == 0 {
+        return Err(if reader.get_ref().limit() == 0 {
+            ReadError::TooLarge
+        } else {
+            ReadError::Closed
+        });
+    }
+    if !line.ends_with('\n') {
+        return Err(ReadError::TooLarge);
+    }
+    Ok(())
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<Request, ReadError> {
+    let deadline = Instant::now() + REQUEST_DEADLINE;
+    let mut reader = std::io::BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|_| ReadError::Closed)?
+            .take(MAX_HEAD_BYTES),
+    );
     let mut line = String::new();
-    std::io::BufRead::read_line(&mut reader, &mut line).ok()?;
+    read_head_line(stream, &mut reader, deadline, &mut line)?;
     let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_owned();
-    let target = parts.next()?.to_owned();
+    let method = parts.next().ok_or(ReadError::Closed)?.to_owned();
+    let target = parts.next().ok_or(ReadError::Closed)?.to_owned();
     let mut host = String::new();
+    let mut origin = String::new();
     let mut header_token = false;
     loop {
-        line.clear();
-        std::io::BufRead::read_line(&mut reader, &mut line).ok()?;
-        let line = line.trim_end();
-        if line.is_empty() {
+        read_head_line(stream, &mut reader, deadline, &mut line)?;
+        let header = line.trim_end();
+        if header.is_empty() {
             break;
         }
-        if let Some((name, value)) = line.split_once(':') {
+        if let Some((name, value)) = header.split_once(':') {
             let name = name.trim().to_ascii_lowercase();
             let value = value.trim();
             if name == "host" {
                 host = value.to_owned();
+            }
+            if name == "origin" {
+                origin = value.to_owned();
             }
             if name == "x-100x" && value == "1" {
                 header_token = true;
             }
         }
     }
-    Some(Request {
+    Ok(Request {
         method,
         target,
         host,
+        origin,
         header_token,
     })
 }
@@ -616,6 +706,21 @@ fn host_ok(host: &str) -> bool {
         Regex::new(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$").expect("valid host")
     })
     .is_match(host)
+}
+
+/// A command may only be started by a page on this machine: a page on another
+/// site sends its own origin, which is not one of these. Requests without an
+/// Origin (curl and other non-browser clients) still need the `X-100x` header.
+fn origin_ok(origin: &str) -> bool {
+    if origin.is_empty() {
+        return true;
+    }
+    static ORIGIN: OnceLock<Regex> = OnceLock::new();
+    ORIGIN
+        .get_or_init(|| {
+            Regex::new(r"^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$").expect("valid origin")
+        })
+        .is_match(origin)
 }
 
 fn query_all(target: &str) -> bool {
@@ -638,8 +743,25 @@ fn handle(
     controller: &Controller,
     refresh: fn(&Path, &Path) -> Result<(), Fail>,
 ) {
-    let Some(request) = read_request(&mut stream) else {
-        return;
+    let request = match read_request(&mut stream) {
+        Ok(request) => request,
+        Err(ReadError::TooLarge) => {
+            return send(
+                &mut stream,
+                431,
+                b"request header fields too large",
+                "text/plain; charset=utf-8",
+            );
+        }
+        Err(ReadError::TimedOut) => {
+            return send(
+                &mut stream,
+                408,
+                b"request timeout",
+                "text/plain; charset=utf-8",
+            );
+        }
+        Err(ReadError::Closed) => return,
     };
     if !host_ok(&request.host) {
         return send(
@@ -670,7 +792,8 @@ fn handle(
             "text/html; charset=utf-8",
         );
     }
-    let route = percent_decode(&pathname[prefix.len()..]);
+    let decoded = percent_decode(&pathname.as_bytes()[prefix.len()..]);
+    let route = String::from_utf8_lossy(&decoded).into_owned();
     if request.method == "GET" && route.is_empty() {
         let everything = all || hours.is_none() || query_all(&request.target);
         let entries = select(global, hours, everything, Utc::now().timestamp_millis());
@@ -762,6 +885,14 @@ fn handle(
         return send(&mut stream, 200, &content, content_type(&real));
     }
     if request.method == "POST" && route.starts_with("api/") {
+        if !origin_ok(&request.origin) {
+            return send(
+                &mut stream,
+                403,
+                b"forbidden origin",
+                "text/plain; charset=utf-8",
+            );
+        }
         if !request.header_token {
             return send(
                 &mut stream,
@@ -847,6 +978,10 @@ pub fn start_server(
         while !thread_shutdown.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    // The listener is non-blocking; an accepted socket on BSD
+                    // inherits that, and reads and writes would then give up
+                    // instead of waiting for the rest of the request.
+                    let _ = stream.set_nonblocking(false);
                     let global = global.clone();
                     let token = thread_token.clone();
                     let controller = Arc::clone(&thread_controller);
@@ -867,6 +1002,28 @@ pub fn start_server(
         shutdown,
         handle: Some(handle),
     })
+}
+
+/// Ends the prototypes and removes the record, as upstream's SIGINT and
+/// SIGTERM handler does. The caller exits with 0 afterwards.
+pub fn shutdown(global: &Path, server: &mut RunningServer) {
+    let _ = fs::remove_file(info_file(global));
+    server.close();
+}
+
+/// Runs until SIGINT or SIGTERM, then shuts the server down. `signals::on_interrupt`
+/// cannot be used here because it exits with 128 plus the signal, and upstream
+/// exits with 0.
+pub fn wait_for_shutdown(global: &Path, server: &mut RunningServer) {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+    let interrupted = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        let _ = signal_hook::flag::register(signal, Arc::clone(&interrupted));
+    }
+    while !interrupted.load(Ordering::SeqCst) {
+        sleep(100);
+    }
+    shutdown(global, server);
 }
 
 /// `{pid, port, url, build, startedAt}` in `~/.100x/morning/server.json`.

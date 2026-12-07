@@ -23,14 +23,18 @@ fn shorten(text: &str) -> String {
     if text.encode_utf16().count() > 80 {
         let mut units = 0usize;
         let mut end = text.len();
+        let mut split = false;
         for (index, c) in text.char_indices() {
             if units + c.len_utf16() > 77 {
                 end = index;
+                // Upstream cuts at a UTF-16 index, which can land inside a
+                // surrogate pair; the lone half it keeps is U+FFFD when written.
+                split = units < 77;
                 break;
             }
             units += c.len_utf16();
         }
-        format!("{}…", &text[..end])
+        format!("{}{}…", &text[..end], if split { "\u{FFFD}" } else { "" })
     } else {
         text.to_owned()
     }
@@ -387,6 +391,12 @@ pub(crate) fn tell_changes(was: &Report, now: &Report) -> Tells {
 #[cfg(test)]
 mod tests {
     use super::shorten;
+
+    #[test]
+    fn shorten_marks_a_cut_surrogate_pair() {
+        let long = "😀".repeat(41);
+        assert_eq!(shorten(&long), format!("{}\u{FFFD}…", "😀".repeat(38)));
+    }
 
     #[test]
     fn shorten_counts_utf16_units_like_javascript() {

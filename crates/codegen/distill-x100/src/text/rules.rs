@@ -314,7 +314,10 @@ fn clip(text: &str) -> String {
         }
         units += c.len_utf16();
         if units > LIMIT {
-            return format!("{}…", &text[..prefix_end]);
+            // Upstream cuts at a UTF-16 index, which can land inside a
+            // surrogate pair; the lone half it keeps is U+FFFD when written.
+            let mark = if prefix_units < KEEP { "\u{FFFD}" } else { "" };
+            return format!("{}{mark}…", &text[..prefix_end]);
         }
     }
     text.to_owned()
@@ -2005,6 +2008,12 @@ mod clip_tests {
         assert_eq!(clipped.chars().count(), 168);
         assert!(clipped.ends_with('…'));
         assert_eq!(clip("short"), "short");
+    }
+
+    #[test]
+    fn clip_marks_a_cut_surrogate_pair() {
+        let text = "😀".repeat(86);
+        assert_eq!(clip(&text), format!("{}\u{FFFD}…", "😀".repeat(83)));
     }
 
     #[test]

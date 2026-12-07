@@ -35,6 +35,26 @@ impl Parsed {
     }
 }
 
+/// Node's `ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL`.
+fn positional_failure(arg: &str) -> Fail {
+    Fail::new(format!(
+        "Unexpected argument '{arg}'. This command does not take positional arguments"
+    ))
+}
+
+/// Node's `ERR_PARSE_ARGS_UNKNOWN_OPTION`, with the `--` escape hint it adds
+/// when positionals are allowed.
+fn unknown_option(option: &str, allow_positionals: bool) -> Fail {
+    let hint = if allow_positionals {
+        format!(
+            ". To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"{option}\"'"
+        )
+    } else {
+        String::new()
+    };
+    Fail::new(format!("Unknown option '{option}'{hint}"))
+}
+
 /// Parses `args` against `options`. With `allow_positionals` false a bare word is an error.
 pub fn parse(args: &[String], options: &[Opt], allow_positionals: bool) -> Result<Parsed, Fail> {
     let mut parsed = Parsed::default();
@@ -42,17 +62,21 @@ pub fn parse(args: &[String], options: &[Opt], allow_positionals: bool) -> Resul
     while let Some(arg) = args.get(index) {
         index += 1;
         if arg == "--" {
-            parsed.positionals.extend(args.iter().skip(index).cloned());
+            let rest: Vec<String> = args.iter().skip(index).cloned().collect();
+            if !allow_positionals && let Some(first) = rest.first() {
+                return Err(positional_failure(first));
+            }
+            parsed.positionals.extend(rest);
             break;
         }
         let Some(body) = arg.strip_prefix("--") else {
             // As `parseArgs` does, every word that starts with a dash is an
             // option, even `-3`; only a lone `-` is a positional.
             if arg.len() > 1 && arg.starts_with('-') {
-                return Err(Fail::new(format!("Unknown option '{arg}'")));
+                return Err(unknown_option(arg, allow_positionals));
             }
             if !allow_positionals {
-                return Err(Fail::new(format!("Unexpected argument '{arg}'")));
+                return Err(positional_failure(arg));
             }
             parsed.positionals.push(arg.clone());
             continue;
@@ -62,7 +86,7 @@ pub fn parse(args: &[String], options: &[Opt], allow_positionals: bool) -> Resul
             None => (body, None),
         };
         let Some((_, takes_value)) = options.iter().find(|(option, _)| *option == name) else {
-            return Err(Fail::new(format!("Unknown option '--{name}'")));
+            return Err(unknown_option(&format!("--{name}"), allow_positionals));
         };
         if *takes_value {
             let value = match inline {
@@ -136,6 +160,41 @@ mod tests {
                 .positionals,
             strings(&["-3"])
         );
+    }
+
+    #[test]
+    fn messages_match_node_parse_args() {
+        // node -e 'require("node:util").parseArgs({args:["extra"],options:{},allowPositionals:false})'
+        let error = parse(&strings(&["extra"]), &[], false).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Unexpected argument 'extra'. This command does not take positional arguments"
+        );
+
+        // node -e 'require("node:util").parseArgs({args:["--","extra"],options:{},allowPositionals:false})'
+        let error = parse(&strings(&["--", "extra"]), &[], false).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Unexpected argument 'extra'. This command does not take positional arguments"
+        );
+
+        // node -e 'require("node:util").parseArgs({args:["--nope"],options:{},allowPositionals:true})'
+        let error = parse(&strings(&["--nope"]), &[], true).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--nope\"'"
+        );
+
+        // node -e 'require("node:util").parseArgs({args:["-x"],options:{},allowPositionals:true})'
+        let error = parse(&strings(&["-x"]), &[], true).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-x\"'"
+        );
+
+        // node -e 'require("node:util").parseArgs({args:["--nope"],options:{},allowPositionals:false})'
+        let error = parse(&strings(&["--nope"]), &[], false).unwrap_err();
+        assert_eq!(error.message, "Unknown option '--nope'");
     }
 
     #[test]

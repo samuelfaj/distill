@@ -272,7 +272,9 @@ pub fn continuation_reminder(run: &OpenRun, round: u32) -> String {
 }
 
 /// Whether a final message hands the turn to the owner with a question: the
-/// last non-empty paragraph, outside code fences, contains a `?`.
+/// last non-empty paragraph, outside code fences, that is not an option list,
+/// contains a `?`. A question followed by a blank line and `1. A` / `- A`
+/// choices still asks it.
 pub fn asks_the_owner(final_message: &str) -> bool {
     let mut paragraph: Vec<&str> = Vec::new();
     let mut last: Vec<&str> = Vec::new();
@@ -288,16 +290,38 @@ pub fn asks_the_owner(final_message: &str) -> bool {
         }
         if line.trim().is_empty() {
             if !paragraph.is_empty() {
-                last = std::mem::take(&mut paragraph);
+                let done = std::mem::take(&mut paragraph);
+                if !is_list(&done) {
+                    last = done;
+                }
             }
         } else {
             paragraph.push(line);
         }
     }
-    if !paragraph.is_empty() {
+    if !paragraph.is_empty() && !is_list(&paragraph) {
         last = paragraph;
     }
     last.join("\n").contains('?')
+}
+
+/// Whether every line of the paragraph is an option: `1. A`, `1) A`, `- A`,
+/// `* A` or `+ A`.
+fn is_list(paragraph: &[&str]) -> bool {
+    paragraph.iter().all(|line| {
+        let line = line.trim_start();
+        if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+            return rest.is_empty() || rest.starts_with(char::is_whitespace);
+        }
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 {
+            return false;
+        }
+        let rest = &line[digits..];
+        rest.strip_prefix('.')
+            .or_else(|| rest.strip_prefix(')'))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    })
 }
 
 /// Records a subagent that ran for a project in `.100x/helpers.jsonl`, in the
@@ -576,6 +600,26 @@ mod tests {
         assert!(!asks_the_owner("Which palette?\n\nDone."));
         assert!(!asks_the_owner("Run this:\n```\nwhich? none\n```\nDone."));
         assert!(asks_the_owner("```\ncode\n```\nWhich palette?"));
+    }
+
+    #[test]
+    fn an_option_list_after_the_question_still_asks_the_owner() {
+        assert!(asks_the_owner(
+            "Which database should I use?\n\n1. Postgres\n2. SQLite"
+        ));
+        assert!(asks_the_owner(
+            "Which database should I use?\n\n1. Postgres\n2. SQLite\n"
+        ));
+        assert!(asks_the_owner("Which one?\n\n- Postgres\n- SQLite"));
+        assert!(asks_the_owner("Which one?\n\n1) Postgres\n2) SQLite"));
+        assert!(asks_the_owner(
+            "The schema is ready.\n\nWhich database should I use,\ngiven the size?\n\n1. Postgres\n2. SQLite"
+        ));
+        // A list with no question above it says nothing to the owner.
+        assert!(!asks_the_owner("Pick one:\n\n1. Postgres\n2. SQLite"));
+        assert!(!asks_the_owner("- Postgres?\n- SQLite"));
+        // The last paragraph decides, even after an earlier question.
+        assert!(!asks_the_owner("Which one?\n\n1. A\n\nDone."));
     }
 
     #[test]

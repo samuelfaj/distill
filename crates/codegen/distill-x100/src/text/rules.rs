@@ -1391,14 +1391,10 @@ fn uniform_rhythm(ctx: &RuleCtx<'_>) -> Vec<Hit> {
 }
 
 fn is_emoji(c: char) -> bool {
-    let code = c as u32;
-    (0x1F000..=0x1FAFF).contains(&code)
-        || (0x2600..=0x27BF).contains(&code)
-        || (0x2B00..=0x2BFF).contains(&code)
-        || (0x1F1E6..=0x1F1FF).contains(&code)
-        || (0x2190..=0x21FF).contains(&code)
-        || (0x2300..=0x23FF).contains(&code)
-        || (0x25A0..=0x25FF).contains(&code)
+    static EMOJI: OnceLock<Regex> = OnceLock::new();
+    let re = EMOJI.get_or_init(|| Regex::new(r"\p{Extended_Pictographic}").unwrap());
+    let mut buf = [0u8; 4];
+    re.is_match(c.encode_utf8(&mut buf))
 }
 
 fn emoji_decoration(block: &Block) -> Vec<Hit> {
@@ -1938,6 +1934,19 @@ mod tests {
             block: blocks.first(),
         };
         detect(rule, &ctx)
+    }
+
+    #[test]
+    fn emoji_decoration_uses_extended_pictographic() {
+        for text in [
+            "a → b → c → d now",
+            "⌘ ⌥ ⇧ keys",
+            "✓ ✓ ✓ done",
+            "👍🏽 🎉 party",
+        ] {
+            assert!(hits("emoji-decoration", text).is_empty(), "{text}");
+        }
+        assert_eq!(hits("emoji-decoration", "© ® ™ marks").len(), 1);
     }
 
     #[test]

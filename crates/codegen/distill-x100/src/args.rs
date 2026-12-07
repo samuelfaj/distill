@@ -73,7 +73,10 @@ pub fn parse(args: &[String], options: &[Opt], allow_positionals: bool) -> Resul
             // As `parseArgs` does, every word that starts with a dash is an
             // option, even `-3`; only a lone `-` is a positional.
             if arg.len() > 1 && arg.starts_with('-') {
-                return Err(unknown_option(arg, allow_positionals));
+                // `parseArgs` expands a short-option group like `-count` and
+                // names the first short option in it that is not known.
+                let short: String = arg.chars().take(2).collect();
+                return Err(unknown_option(&short, allow_positionals));
             }
             if !allow_positionals {
                 return Err(positional_failure(arg));
@@ -191,6 +194,10 @@ mod tests {
             error.message,
             "Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-x\"'"
         );
+
+        // `node bin/100x.mjs port -count 3` expands the group and names the first unknown short option.
+        let error = parse(&strings(&["-count"]), &[("count", true)], false).unwrap_err();
+        assert_eq!(error.message, "Unknown option '-c'");
 
         // node -e 'require("node:util").parseArgs({args:["--nope"],options:{},allowPositionals:false})'
         let error = parse(&strings(&["--nope"]), &[], false).unwrap_err();

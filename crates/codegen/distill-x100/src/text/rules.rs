@@ -1251,10 +1251,7 @@ fn dash_hits(block: &Block) -> Vec<Hit> {
         .collect();
     let text = &block.text;
     for m in data.spaced_dash.find_iter(text) {
-        let before = m
-            .start()
-            .checked_sub(1)
-            .and_then(|i| text[i..].chars().next());
+        let before = text[..m.start()].chars().next_back();
         let after = text[m.end()..].chars().next();
         let digit_before = before.is_some_and(|c| c.is_ascii_digit());
         let digit_after = after.is_some_and(|c| c.is_ascii_digit());
@@ -1891,6 +1888,13 @@ mod tests {
     fn dashes_ignore_number_ranges() {
         assert_eq!(hits("dashes", "The build is fast—very fast.").len(), 1);
         assert!(hits("dashes", "The range 3 - 4 is fine.").is_empty());
+    }
+
+    #[test]
+    fn dashes_do_not_split_multibyte_neighbours() {
+        assert_eq!(hits("dashes", "café - bar").len(), 1);
+        assert_eq!(hits("dashes", "“Title” - Author").len(), 1);
+        assert_eq!(hits("dashes", "✅ - done").len(), 1);
     }
 }
 

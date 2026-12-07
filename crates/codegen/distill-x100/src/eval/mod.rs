@@ -8,6 +8,7 @@ pub mod blind;
 pub mod pictures;
 pub mod plan;
 pub mod receipt;
+pub mod routing;
 pub mod screen;
 pub mod stats;
 pub mod tally;

@@ -771,11 +771,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
         fs::create_dir_all(review_dir(root)).expect("review");
-        fs::write(
-            findings_file(root),
-            b"# Findings\n## F1 [minor] x\n\xff\n",
-        )
-        .expect("findings");
+        fs::write(findings_file(root), b"# Findings\n## F1 [minor] x\n\xff\n").expect("findings");
         fs::write(triage_file(root), "F1 accept. fixed in abc1234\n").expect("triage");
         let status = round_status(root, 3);
         assert!(status.in_progress);

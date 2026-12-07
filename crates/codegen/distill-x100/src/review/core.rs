@@ -21,11 +21,8 @@ const FINISH_MARGIN_MINUTES: i64 = 5;
 const DASHES: &str = "\u{2013}\u{2014}";
 
 static BRACKET_SEVERITY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?i)[\[(]\s*({})\s*[\])]",
-        SEVERITIES.join("|")
-    ))
-    .expect("bracket severity")
+    Regex::new(&format!(r"(?i)[\[(]\s*({})\s*[\])]", SEVERITIES.join("|")))
+        .expect("bracket severity")
 });
 static LEADING_SEVERITY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(

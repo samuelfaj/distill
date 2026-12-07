@@ -359,8 +359,7 @@ mod tests {
         let global = temp.path().join("global");
         std::fs::create_dir_all(root.join(".100x")).expect("project");
         let file = temp.path().join("briefs.md");
-        std::fs::write(&file, b"A tiny budget tracker\xff\n---\nSecond idea\n")
-            .expect("briefs");
+        std::fs::write(&file, b"A tiny budget tracker\xff\n---\nSecond idea\n").expect("briefs");
         let (code, out, err) = run_in(
             &root,
             &global,

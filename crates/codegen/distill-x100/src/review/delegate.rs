@@ -449,7 +449,11 @@ mod tests {
     fn a_window_that_is_not_a_size_is_not_max_mode_for_a_command_and_is_unreadable_for_a_target() {
         let provider = json!("cursor");
         let provider = Some(&provider);
-        for command in ["judge --context 1e6", "judge --context inf", "judge --context .5m"] {
+        for command in [
+            "judge --context 1e6",
+            "judge --context inf",
+            "judge --context .5m",
+        ] {
             check_command(command, provider, "review", None).expect(command);
         }
         let target = json!({

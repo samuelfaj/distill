@@ -42,7 +42,11 @@ pub fn fact_lines(run: &Value) -> Vec<Fact> {
         facts.push(Fact {
             key: key.to_owned(),
             name: name.to_owned(),
-            text: run.get(key).and_then(Value::as_str).unwrap_or("").to_owned(),
+            text: run
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
         });
     }
     push_list(&run, "tryFirst", "try-first step", &mut facts);

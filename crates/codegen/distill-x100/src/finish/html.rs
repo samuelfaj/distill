@@ -3,9 +3,9 @@
 
 use serde_json::Value;
 
-use crate::gallery::look_first::{badge_words, JUDGE_SAID_NO};
-use crate::gallery::page::{breakable, esc, COPY_SCRIPT, THEME};
-use crate::gallery::why_not::{reason_parts, shared_state, Reason};
+use crate::gallery::look_first::{JUDGE_SAID_NO, badge_words};
+use crate::gallery::page::{COPY_SCRIPT, THEME, breakable, esc};
+use crate::gallery::why_not::{Reason, reason_parts, shared_state};
 use crate::words::{after_first_sentence, first_sentence, same_ground};
 
 use super::report::{Badge, CheckRow, ReportModel};
@@ -212,13 +212,12 @@ fn asks_section(asks: &[Value], closed: usize) -> String {
     if asks.is_empty() {
         return String::new();
     }
-    let count = format!(
-        "<p class=\"count\">{closed} of {} closed.</p>",
-        asks.len()
-    );
+    let count = format!("<p class=\"count\">{closed} of {} closed.</p>", asks.len());
     if asks.len() <= 3 {
         let items: String = asks.iter().map(ask_item).collect();
-        return format!("<section id=\"asks\"><h2>Asks</h2>{count}<ul class=\"asks\">{items}</ul></section>");
+        return format!(
+            "<section id=\"asks\"><h2>Asks</h2>{count}<ul class=\"asks\">{items}</ul></section>"
+        );
     }
     let loose: Vec<&Value> = asks
         .iter()
@@ -276,7 +275,10 @@ pub fn render(model: &ReportModel, gallery: &str, hero: Option<&str>, hero_gone:
                 "Untitled".to_owned()
             }
         });
-    let verdict = if !model.alerts.is_empty() && !unfinished && run.get("verdict").and_then(Value::as_str) != Some("dud") {
+    let verdict = if !model.alerts.is_empty()
+        && !unfinished
+        && run.get("verdict").and_then(Value::as_str) != Some("dud")
+    {
         "look".to_owned()
     } else {
         run.get("verdict")
@@ -347,7 +349,10 @@ pub fn render(model: &ReportModel, gallery: &str, hero: Option<&str>, hero_gone:
             list(&items, "ul")
         )
     };
-    let moment = run.get("moment").and_then(Value::as_str).filter(|moment| !moment.is_empty());
+    let moment = run
+        .get("moment")
+        .and_then(Value::as_str)
+        .filter(|moment| !moment.is_empty());
     let moment_section = if moment.is_some() || !unfinished {
         format!(
             "<section><h2>The moment</h2><p class=\"momenttext\">{}</p></section>",
@@ -507,7 +512,8 @@ pub fn render(model: &ReportModel, gallery: &str, hero: Option<&str>, hero_gone:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{}. 100x report</title>
-<style>{}{}</style>
+<style>{}
+{}</style>
 </head>
 <body>
 <main>

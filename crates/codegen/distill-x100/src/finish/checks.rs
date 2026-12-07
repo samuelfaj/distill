@@ -9,16 +9,18 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::project::must_not_break::{check_must_not_break, must_not_break_list, must_not_break_outcome};
+use crate::project::must_not_break::{
+    check_must_not_break, must_not_break_list, must_not_break_outcome,
+};
 use crate::project::prompt::{check_prompt, verify_on};
 use crate::project::{
-    final_matrix, pass_names, read_asks, read_run, run_rows, started_at, state_file, target_is_ours,
-    target_matches_run,
+    final_matrix, pass_names, read_asks, read_run, run_rows, started_at, state_file,
+    target_is_ours, target_matches_run,
 };
 use crate::review::core::{check_triage, judge_room, points_at_something, review_call};
 use crate::review::rounds::{
-    edited_after_close, lens_for, next_slot, pending_entry, planned_for, planned_rounds, round_status,
-    rounds_summary,
+    edited_after_close, lens_for, next_slot, pending_entry, planned_for, planned_rounds,
+    round_status, rounds_summary,
 };
 use crate::runlog::clock::{clock_span, clock_status, fill_gate};
 use crate::runlog::runfile::{list_problems, modern};
@@ -79,7 +81,9 @@ fn within(parent: &Path, child: &Path) -> bool {
 
 fn check_hero(root: &Path, hero_value: Option<&Value>) -> (Vec<String>, Vec<String>) {
     let warnings = Vec::new();
-    let Some(hero) = hero_value.and_then(Value::as_str).filter(|hero| !hero.trim().is_empty())
+    let Some(hero) = hero_value
+        .and_then(Value::as_str)
+        .filter(|hero| !hero.trim().is_empty())
     else {
         return (
             vec!["hero is missing, give the path of a screenshot".to_owned()],
@@ -225,8 +229,7 @@ pub fn work_summary(root: &Path, now: DateTime<Utc>) -> Option<Value> {
         .get("totalMinutes")
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    let minutes = (((now.timestamp_millis() - set_at) as f64) / 60_000.0)
-        .round() as i64;
+    let minutes = (((now.timestamp_millis() - set_at) as f64) / 60_000.0).round() as i64;
     Some(json!({
         "minutes": minutes.clamp(0, total),
         "rounds": rounds,
@@ -333,7 +336,10 @@ pub fn readable_facts(run: &Value) -> Vec<String> {
             .chars()
             .count();
         if length > SUMMARY_MAX {
-            let kind = check.get("kind").and_then(Value::as_str).unwrap_or("the check");
+            let kind = check
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("the check");
             errors.push(format!(
                 "the must-not-break summary for {kind} is {length} characters, {SUMMARY_MAX} at most. Keep the numbers and the red run, and leave the story to .100x/must-not-break/{kind}.txt. Write it again with `100x run set mustNotBreak '<json>'`"
             ));
@@ -392,10 +398,18 @@ fn check_mockup(root: &Path, run: &Value, passes: &[String]) -> Vec<String> {
 
 const SHELL_JOINS: &str = "&&|\\|\\||[;|]|\\bcd\\b";
 const PACKAGE_RUNNERS: [&str; 4] = ["npm", "pnpm", "yarn", "bun"];
-const INTERPRETERS: [&str; 8] = ["node", "deno", "python", "python3", "ruby", "bash", "sh", "php"];
+const INTERPRETERS: [&str; 8] = [
+    "node", "deno", "python", "python3", "ruby", "bash", "sh", "php",
+];
 const OPENERS: [&str; 2] = ["open", "xdg-open"];
 const ELSEWHERE_FLAGS: [&str; 7] = [
-    "--prefix", "-C", "--cwd", "--dir", "--workspace", "-w", "--filter",
+    "--prefix",
+    "-C",
+    "--cwd",
+    "--dir",
+    "--workspace",
+    "-w",
+    "--filter",
 ];
 
 fn unquote(word: &str) -> &str {
@@ -415,7 +429,9 @@ fn missing_file(root: &Path, file: &str, verb: &str) -> Option<String> {
         Regex::new(r"(?i)\.(?:[cm]?js|jsx|tsx?|py|rb|php|sh|html?)$").expect("script file")
     });
     if SCRIPT.is_match(file_part(file)) && !is_here(root, file) {
-        Some(format!("{verb} {file}, and the project folder has no such file"))
+        Some(format!(
+            "{verb} {file}, and the project folder has no such file"
+        ))
     } else {
         None
     }
@@ -438,13 +454,11 @@ fn scripts_of(root: &Path) -> Result<Option<Vec<String>>, ()> {
 
 /// A command the report page runs from the project folder that cannot start there.
 pub fn run_cmd_problem(root: &Path, command: &str) -> Option<String> {
-    static JOINS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(SHELL_JOINS).expect("shell joins"));
+    static JOINS: LazyLock<Regex> = LazyLock::new(|| Regex::new(SHELL_JOINS).expect("shell joins"));
     if JOINS.is_match(command) {
         return None;
     }
     let words: Vec<&str> = command
-        .trim()
         .split_whitespace()
         .map(unquote)
         .filter(|word| {
@@ -454,12 +468,11 @@ pub fn run_cmd_problem(root: &Path, command: &str) -> Option<String> {
                     .is_match(word)
         })
         .collect();
-    let Some((tool, args)) = words.split_first() else {
-        return None;
-    };
-    if args.iter().any(|arg| {
-        ELSEWHERE_FLAGS.contains(&arg.split('=').next().unwrap_or(arg))
-    }) {
+    let (tool, args) = words.split_first()?;
+    if args
+        .iter()
+        .any(|arg| ELSEWHERE_FLAGS.contains(&arg.split('=').next().unwrap_or(arg)))
+    {
         return None;
     }
     if PACKAGE_RUNNERS.contains(tool) {
@@ -473,9 +486,7 @@ pub fn run_cmd_problem(root: &Path, command: &str) -> Option<String> {
                 _ => None,
             }
         };
-        let Some(script) = script.filter(|script| !script.starts_with('-')) else {
-            return None;
-        };
+        let script = script.filter(|script| !script.starts_with('-'))?;
         if let Some(problem) = missing_file(root, script, "runs") {
             return Some(problem);
         }
@@ -504,10 +515,16 @@ pub fn run_cmd_problem(root: &Path, command: &str) -> Option<String> {
         ));
     }
     if INTERPRETERS.contains(tool) {
-        if args.iter().any(|arg| ["-m", "-c", "-e", "-r"].contains(arg)) {
+        if args
+            .iter()
+            .any(|arg| ["-m", "-c", "-e", "-r"].contains(arg))
+        {
             return None;
         }
-        let rest = if *tool == "deno" && args.first().is_some_and(|arg| ["run", "serve"].contains(arg))
+        let rest = if *tool == "deno"
+            && args
+                .first()
+                .is_some_and(|arg| ["run", "serve"].contains(arg))
         {
             &args[1..]
         } else {
@@ -549,11 +566,7 @@ pub fn run_cmd_problem(root: &Path, command: &str) -> Option<String> {
 
 fn same_as_builder(config: &Value, review: &Value) -> bool {
     let model = review.get("model").and_then(Value::as_str).unwrap_or("");
-    !model.is_empty()
-        && config
-            .pointer("/builder/model")
-            .and_then(Value::as_str)
-            == Some(model)
+    !model.is_empty() && config.pointer("/builder/model").and_then(Value::as_str) == Some(model)
 }
 
 fn judge_file_problem(text: &str) -> bool {
@@ -592,10 +605,10 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let gate = fill_gate(root, now);
-    if !gate.ok {
-        if let Some(message) = gate.message {
-            errors.push(message);
-        }
+    if !gate.ok
+        && let Some(message) = gate.message
+    {
+        errors.push(message);
     }
     let work = work_summary(root, now);
     if let Some(stopped) = work
@@ -674,7 +687,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
     }
     static TOOL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(^|[\s;&|(`])100x\s").expect("runs the tool"));
-    if TOOL.is_match(&run_cmd) {
+    if TOOL.is_match(run_cmd) {
         errors.push(
             "runCmd runs 100x. Write the project's own start command, the one the owner types in the project folder, for example `100x run set runCmd \"npm start\"`, and the address it opens at by default with `100x run set url http://localhost:4173`. The report page sets the port itself"
                 .to_owned(),
@@ -685,10 +698,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let step_count = steps
-        .iter()
-        .filter(|step| present(Some(step)))
-        .count();
+    let step_count = steps.iter().filter(|step| present(Some(step))).count();
     need(
         step_count >= 2,
         "tryFirst needs at least 2 short steps",
@@ -746,9 +756,15 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
             .map(|loaded| loaded.effective)
             .unwrap_or(Value::Null);
         let floor = if verdict == "dud" {
-            config.pointer("/polish/dudPasses").and_then(Value::as_i64).unwrap_or(0)
+            config
+                .pointer("/polish/dudPasses")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
         } else {
-            config.pointer("/polish/passes").and_then(Value::as_i64).unwrap_or(0)
+            config
+                .pointer("/polish/passes")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
         };
         if (passes.len() as i64) < floor {
             let left = if passes.is_empty() {
@@ -757,9 +773,14 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
                 plural(passes.len(), "polish pass", "polish passes")
             };
             let clock = clock_status(root, now);
-            let used = clock.get("usedPercent").and_then(Value::as_f64).unwrap_or(0.0);
-            if matches!(clock.get("state").and_then(Value::as_str), Some("running" | "passed"))
-                && used >= 80.0
+            let used = clock
+                .get("usedPercent")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            if matches!(
+                clock.get("state").and_then(Value::as_str),
+                Some("running" | "passed")
+            ) && used >= 80.0
             {
                 warnings.push(format!(
                     "this run left {left} behind and a run takes {floor}, but {} percent of the clock was used, so wrap up took over. The report says {} of {floor}",
@@ -800,9 +821,7 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
                 "review.status is unreviewed, but a solo run judges itself, so no judge can fail to start. Run stage 6 yourself: `100x brief`, `100x review-call`, and the round procedure in `100x ref solo`. UNREVIEWED is for a clock with no room for a round, and the note says so"
                     .to_owned(),
             );
-        } else if owes_round
-            && let Some(late) = late
-        {
+        } else if owes_round && let Some(late) = late {
             errors.push(format!("review.status is unreviewed, but {late}"));
         } else if !solo
             && call.get("enabled").and_then(Value::as_bool) == Some(true)
@@ -843,7 +862,12 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
             errors.push(format!("review. {error}"));
         }
         let rounds = check_rounds(root, global, &config, now);
-        errors.extend(rounds.errors.into_iter().map(|error| format!("review. {error}")));
+        errors.extend(
+            rounds
+                .errors
+                .into_iter()
+                .map(|error| format!("review. {error}")),
+        );
         warnings.extend(rounds.warnings);
     }
 
@@ -878,10 +902,9 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
                     .iter()
                     .map(|file| state_file(root, &["loops", &name, file]))
                     .collect();
-                if !files
-                    .iter()
-                    .all(|file| file.exists() && file.metadata().map(|meta| meta.len()).unwrap_or(0) > 0)
-                {
+                if !files.iter().all(|file| {
+                    file.exists() && file.metadata().map(|meta| meta.len()).unwrap_or(0) > 0
+                }) {
                     errors.push(if solo {
                         format!(
                             "loop {name} has no challenge. Write .100x/loops/{name}/ask.md, run `100x review-call --loop {name}` for the steps, write judge.md in another chair, then answer every finding in answers.md."
@@ -898,9 +921,8 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
                             "loop {name} judge.md does not show how it judged. It must start with a \"Judged by:\" line (looking, running, numbers or words) and end with the Drifting and Better lines. A judge that only read the builder's notes does not count."
                         ));
                     } else {
-                        static NO: LazyLock<Regex> = LazyLock::new(|| {
-                            Regex::new(r"(?im)^Better: no$").expect("better no")
-                        });
+                        static NO: LazyLock<Regex> =
+                            LazyLock::new(|| Regex::new(r"(?im)^Better: no$").expect("better no"));
                         static YES: LazyLock<Regex> = LazyLock::new(|| {
                             Regex::new(r"(?im)^Drifting: yes$").expect("drifting yes")
                         });
@@ -948,7 +970,12 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
                 .to_owned(),
         );
     }
-    errors.extend(ledger.errors.into_iter().map(|error| format!("verify. {error}")));
+    errors.extend(
+        ledger
+            .errors
+            .into_iter()
+            .map(|error| format!("verify. {error}")),
+    );
     warnings.extend(
         ledger
             .warnings
@@ -1072,7 +1099,9 @@ pub fn validate_run(root: &Path, global: &Path, now: DateTime<Utc>) -> Validate 
     }
 
     if git::git(root, &["rev-parse", "--git-dir"]).is_some() {
-        if let Some(dirty) = git::git(root, &["status", "--porcelain"]).filter(|dirty| !dirty.is_empty()) {
+        if let Some(dirty) =
+            git::git(root, &["status", "--porcelain"]).filter(|dirty| !dirty.is_empty())
+        {
             let count = dirty.lines().count();
             warnings.push(format!(
                 "{count} file{} uncommitted changes. Commit before finish so the run can be rebuilt",
@@ -1108,15 +1137,14 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
         .map(|loaded| loaded.effective)
         .unwrap_or(Value::Null);
     let review = if text(run.get("review").unwrap_or(&Value::Null), "status") == "reviewed" {
-        let mut review = with_triage_counts(root, global, run.get("review").unwrap_or(&Value::Null));
-        if solo || same_as_builder(&config, run.get("review").unwrap_or(&Value::Null)) {
-            if let Value::Object(map) = &mut review {
-                map.insert("sameAsBuilder".to_owned(), Value::Bool(true));
-            }
-        }
-        if solo
+        let mut review =
+            with_triage_counts(root, global, run.get("review").unwrap_or(&Value::Null));
+        if (solo || same_as_builder(&config, run.get("review").unwrap_or(&Value::Null)))
             && let Value::Object(map) = &mut review
         {
+            map.insert("sameAsBuilder".to_owned(), Value::Bool(true));
+        }
+        if solo && let Value::Object(map) = &mut review {
             map.insert("solo".to_owned(), Value::Bool(true));
         }
         review
@@ -1129,7 +1157,12 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
     }
     entry.insert(
         "mustNotBreak".to_owned(),
-        Value::Array(must_not_break_list(Some(run)).into_iter().cloned().collect()),
+        Value::Array(
+            must_not_break_list(Some(run))
+                .into_iter()
+                .cloned()
+                .collect(),
+        ),
     );
     entry.insert("review".to_owned(), review);
     entry.insert(
@@ -1146,7 +1179,10 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
         .and_then(|hero| Path::new(hero).extension())
         .map(|ext| format!("hero.{}", ext.to_string_lossy()))
         .unwrap_or_else(|| "hero.png".to_owned());
-    entry.insert("heroRel".to_owned(), Value::String(format!(".100x/{hero_rel}")));
+    entry.insert(
+        "heroRel".to_owned(),
+        Value::String(format!(".100x/{hero_rel}")),
+    );
     entry.insert("startedAt".to_owned(), Value::String(started));
     entry.insert(
         "finishedAt".to_owned(),
@@ -1173,12 +1209,12 @@ pub fn entry_for(root: &Path, global: &Path, run: &Value, now: DateTime<Utc>) ->
             "dropped": asks.iter().filter(|ask| ask.get("status").and_then(Value::as_str) == Some("dropped")).count(),
         }),
     );
-    entry.insert(
-        "decisions".to_owned(),
-        json!(run_rows(root).len()),
-    );
+    entry.insert("decisions".to_owned(), json!(run_rows(root).len()));
     entry.insert("tags".to_owned(), json!(stage_tags(root)));
-    entry.insert("work".to_owned(), work_summary(root, now).unwrap_or(Value::Null));
+    entry.insert(
+        "work".to_owned(),
+        work_summary(root, now).unwrap_or(Value::Null),
+    );
     Value::Object(entry)
 }
 
@@ -1201,8 +1237,14 @@ fn with_triage_counts(root: &Path, global: &Path, review: &Value) -> Value {
     };
     if let Some(held) = held {
         let counts = held.get("counts").cloned().unwrap_or(Value::Null);
-        map.insert("flags".to_owned(), counts.get("flags").cloned().unwrap_or(json!(0)));
-        map.insert("fixed".to_owned(), counts.get("accepted").cloned().unwrap_or(json!(0)));
+        map.insert(
+            "flags".to_owned(),
+            counts.get("flags").cloned().unwrap_or(json!(0)),
+        );
+        map.insert(
+            "fixed".to_owned(),
+            counts.get("accepted").cloned().unwrap_or(json!(0)),
+        );
         map.insert(
             "rejected".to_owned(),
             counts.get("rejected").cloned().unwrap_or(json!(0)),
@@ -1217,7 +1259,10 @@ fn with_triage_counts(root: &Path, global: &Path, review: &Value) -> Value {
         );
         let mut rounds = Map::new();
         for key in ["held", "planned", "lenses", "lastReady"] {
-            rounds.insert(key.to_owned(), held.get(key).cloned().unwrap_or(Value::Null));
+            rounds.insert(
+                key.to_owned(),
+                held.get(key).cloned().unwrap_or(Value::Null),
+            );
         }
         if let Some(usual) = usual
             && usual > total
@@ -1227,13 +1272,12 @@ fn with_triage_counts(root: &Path, global: &Path, review: &Value) -> Value {
         if held.get("lastReady") == Some(&Value::Bool(false)) {
             rounds.insert(
                 "why".to_owned(),
-                json!(crate::gallery::why_not::why_not_ready(
-                    &state_file(root, &[]),
-                    None
-                )
-                .into_iter()
-                .map(|reason| json!({ "title": reason.title, "state": reason.state }))
-                .collect::<Vec<_>>()),
+                json!(
+                    crate::gallery::why_not::why_not_ready(&state_file(root, &[]), None)
+                        .into_iter()
+                        .map(|reason| json!({ "title": reason.title, "state": reason.state }))
+                        .collect::<Vec<_>>()
+                ),
             );
         }
         map.insert("rounds".to_owned(), Value::Object(rounds));
@@ -1242,10 +1286,7 @@ fn with_triage_counts(root: &Path, global: &Path, review: &Value) -> Value {
         map.insert("fixed".to_owned(), json!(summary.accepted));
         map.insert("rejected".to_owned(), json!(summary.rejected));
         map.insert("deferred".to_owned(), json!(summary.deferred));
-        map.insert(
-            "severities".to_owned(),
-            Value::Object(summary.by_severity),
-        );
+        map.insert("severities".to_owned(), Value::Object(summary.by_severity));
     }
     review
 }

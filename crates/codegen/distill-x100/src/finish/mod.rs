@@ -69,7 +69,11 @@ fn hero_rel(run: &Value) -> String {
 }
 
 /// Closes the run: copies the hero, writes both reports, registers it, and writes the marker last.
-pub fn finish_run(root: &Path, global: &Path, now: chrono::DateTime<Utc>) -> Result<Finished, Fail> {
+pub fn finish_run(
+    root: &Path,
+    global: &Path,
+    now: chrono::DateTime<Utc>,
+) -> Result<Finished, Fail> {
     let checked = checks::validate_run(root, global, now);
     if !checked.errors.is_empty() {
         return Err(Fail::new(format!(
@@ -192,7 +196,9 @@ fn send(
     for reminder in reminders {
         ctx.say(format!("note  {reminder}"));
     }
-    ctx.say("It is on the report page with every finished run. Call `100x-report` to open that page.");
+    ctx.say(
+        "It is on the report page with every finished run. Call `100x-report` to open that page.",
+    );
     ctx.say(closing_line_of(root, Some(entry), &ctx.global));
 }
 
@@ -304,4 +310,97 @@ pub fn run_report(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         ));
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(text: &str) -> tempfile::TempDir {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(temp.path().join(".100x")).expect("project");
+        fs::write(temp.path().join(".100x/run.json"), text).expect("run");
+        temp
+    }
+
+    #[test]
+    fn report_rebuilds_from_partial_facts_and_escapes_the_page() {
+        let temp =
+            project(r#"{"title":"Glow <b>&</b>","moment":"Tap <script>alert(1)</script> once"}"#);
+        let global = temp.path().join("global");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: temp.path().to_path_buf(),
+            global: global.clone(),
+            out: &mut out,
+            err: &mut err,
+        };
+        let code = run_report(&mut ctx, &["--print".to_owned()]).expect("report");
+        assert_eq!(code, 0);
+        let text = String::from_utf8(out).expect("text");
+        assert!(text.contains("Screen sizes: not run"), "{text}");
+        let page = fs::read_to_string(temp.path().join(".100x/REPORT.html")).expect("page");
+        assert!(page.starts_with("<!doctype html>"));
+        assert!(page.contains("<title>Glow &lt;b&gt;&amp;&lt;/b&gt;. 100x report</title>"));
+        assert!(page.contains("Tap &lt;script&gt;alert(1)&lt;/script&gt; once"));
+        assert!(!page.contains("<script>alert(1)</script>"));
+    }
+
+    #[test]
+    fn report_refuses_a_list_edited_into_the_wrong_shape() {
+        let temp = project(r#"{"nextAsks":"one, two"}"#);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: temp.path().to_path_buf(),
+            global: temp.path().join("global"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let fail = run_report(&mut ctx, &[]).expect_err("refused");
+        assert!(
+            fail.message
+                .starts_with("The report cannot be written yet. nextAsks is a list."),
+            "{}",
+            fail.message
+        );
+    }
+
+    #[test]
+    fn show_refuses_a_run_that_is_not_finished() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut ctx = Ctx {
+            cwd: temp.path().to_path_buf(),
+            global: temp.path().join("global"),
+            out: &mut out,
+            err: &mut err,
+        };
+        let fail = run_finish(&mut ctx, &["--show".to_owned()]).expect_err("refused");
+        assert_eq!(
+            fail.message,
+            "This run is not finished, so there is no final message to show. `100x finish --check` says what is left."
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn refresh_rebuilds_only_the_page_of_a_readable_run() {
+        let temp = project(r#"{"title":"Glow"}"#);
+        let state = temp.path().join(".100x");
+        fs::write(state.join("REPORT.html"), "old").expect("old page");
+        let global = temp.path().join("global");
+        fs::create_dir_all(&global).expect("global");
+        refresh_report(temp.path(), &state).expect("refresh");
+        let page = fs::read_to_string(state.join("REPORT.html")).expect("page");
+        assert_ne!(page, "old");
+        fs::write(state.join("run.json"), r#"{"nextAsks":"bad"}"#).expect("bad run");
+        refresh_report(temp.path(), &state).expect("left alone");
+        assert_eq!(
+            fs::read_to_string(state.join("REPORT.html")).expect("page"),
+            page
+        );
+    }
 }

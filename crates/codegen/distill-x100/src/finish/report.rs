@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::gallery::look_first::{look_first, look_tone, worst_reason};
 use crate::gallery::page::{file_url, shell_word};
-use crate::gallery::why_not::{reason_text, reasons_for, shown_reasons, Reason, SHOWN, SHORT};
+use crate::gallery::why_not::{Reason, SHORT, SHOWN, reason_text, reasons_for, shown_reasons};
 use crate::project::must_not_break::{check_words, must_not_break_list};
 use crate::project::{final_matrix, read_asks, run_rows, state_file};
 use crate::runlog::runfile::modern;
@@ -157,23 +157,23 @@ fn rounds_done(review: &Value) -> String {
         .filter(|usual| *usual > planned)
         .map(|usual| format!(" (this project's setting is lower than the usual {usual})"))
         .unwrap_or_default();
-    format!(
-        "{held} of {planned} done, on {}{usual}",
-        listed(&lenses)
-    )
+    format!("{held} of {planned} done, on {}{usual}", listed(&lenses))
 }
 
 fn rounds_text(review: &Value) -> Option<String> {
-    review.get("rounds").filter(|rounds| rounds.is_object()).map(|_| {
-        format!(
-            "{}{}",
-            rounds_done(review),
-            match review.pointer("/rounds/lastReady") {
-                None | Some(Value::Null) => ", with no last word from the judge".to_owned(),
-                Some(_) => format!(", and the last word was {}", last_word(review)),
-            }
-        )
-    })
+    review
+        .get("rounds")
+        .filter(|rounds| rounds.is_object())
+        .map(|_| {
+            format!(
+                "{}{}",
+                rounds_done(review),
+                match review.pointer("/rounds/lastReady") {
+                    None | Some(Value::Null) => ", with no last word from the judge".to_owned(),
+                    Some(_) => format!(", and the last word was {}", last_word(review)),
+                }
+            )
+        })
 }
 
 fn rounds_line(review: &Value) -> Option<String> {
@@ -265,11 +265,7 @@ fn check_line(check: &Value) -> String {
                     .next()
                     .is_some_and(|next| next.is_ascii_lowercase())
                 {
-                    rest.chars()
-                        .enumerate()
-                        .map(|(at, c)| if at == 0 { c.to_ascii_lowercase() } else { c })
-                        .collect::<String>()
-                        .to_owned()
+                    format!("{}{rest}", first.to_ascii_lowercase())
                 } else {
                     words.sentence.clone()
                 }
@@ -353,7 +349,13 @@ fn badge(text: &str, tone: &str) -> Badge {
     }
 }
 
-fn check_rows(root: &Path, global: &Path, run: &Value, matrix: Option<&Value>, checks: &[Value]) -> Vec<CheckRow> {
+fn check_rows(
+    root: &Path,
+    global: &Path,
+    run: &Value,
+    matrix: Option<&Value>,
+    checks: &[Value],
+) -> Vec<CheckRow> {
     let not_yet = !present(run.get("verdict"));
     let mut rows = Vec::new();
     if checks.is_empty() {
@@ -426,7 +428,9 @@ fn check_rows(root: &Path, global: &Path, run: &Value, matrix: Option<&Value>, c
             });
         }
         None => {
-            let skipped = run.get("matrixSkipped").filter(|value| present(Some(value)));
+            let skipped = run
+                .get("matrixSkipped")
+                .filter(|value| present(Some(value)));
             rows.push(CheckRow {
                 label: "Screen sizes".to_owned(),
                 badge: None,
@@ -562,12 +566,7 @@ pub fn report_model(root: &Path, global: &Path, run: &Value) -> ReportModel {
         .get("runCmd")
         .and_then(Value::as_str)
         .filter(|command| !command.trim().is_empty())
-        .map(|command| {
-            format!(
-                "cd {} && {command}",
-                shell_word(&root.to_string_lossy())
-            )
-        });
+        .map(|command| format!("cd {} && {command}", shell_word(&root.to_string_lossy())));
     let closed = NumberOfAsks(&asks).closed();
     ReportModel {
         name: root
@@ -623,7 +622,7 @@ pub fn build_report(root: &Path, global: &Path, run: &Value) -> String {
         String::new(),
     ];
     let verdict = if present(run.get("verdict")) {
-        verdict_say(&text(run, "verdict"))
+        verdict_say(text(run, "verdict"))
     } else {
         "unknown".to_owned()
     };
@@ -648,7 +647,11 @@ pub fn build_report(root: &Path, global: &Path, run: &Value) -> String {
     let moment = bare(text(run, "moment"));
     lines.push(format!(
         "The moment: {}",
-        if moment.is_empty() { "not named" } else { &moment }
+        if moment.is_empty() {
+            "not named"
+        } else {
+            &moment
+        }
     ));
     lines.push(String::new());
     lines.push(format!(
@@ -663,7 +666,11 @@ pub fn build_report(root: &Path, global: &Path, run: &Value) -> String {
             _ => String::new(),
         }
     ));
-    if let Some(steps) = run.get("tryFirst").and_then(Value::as_array).filter(|steps| !steps.is_empty()) {
+    if let Some(steps) = run
+        .get("tryFirst")
+        .and_then(Value::as_array)
+        .filter(|steps| !steps.is_empty())
+    {
         lines.push(String::new());
         lines.push("Try first:".to_owned());
         lines.push(String::new());
@@ -782,7 +789,11 @@ pub fn build_report(root: &Path, global: &Path, run: &Value) -> String {
         }
     }
 
-    if let Some(features) = run.get("features").and_then(Value::as_array).filter(|features| !features.is_empty()) {
+    if let Some(features) = run
+        .get("features")
+        .and_then(Value::as_array)
+        .filter(|features| !features.is_empty())
+    {
         lines.push(String::new());
         lines.push("## Features and how to cut them".to_owned());
         lines.push(String::new());
@@ -796,7 +807,11 @@ pub fn build_report(root: &Path, global: &Path, run: &Value) -> String {
             ));
         }
     }
-    if let Some(asks) = run.get("nextAsks").and_then(Value::as_array).filter(|asks| !asks.is_empty()) {
+    if let Some(asks) = run
+        .get("nextAsks")
+        .and_then(Value::as_array)
+        .filter(|asks| !asks.is_empty())
+    {
         lines.push(String::new());
         lines.push("## Next likely asks".to_owned());
         lines.push(String::new());
@@ -815,7 +830,15 @@ pub fn build_report(root: &Path, global: &Path, run: &Value) -> String {
             model.rows.len().min(10)
         ));
         lines.push(String::new());
-        for row in model.rows.iter().rev().take(10).collect::<Vec<_>>().into_iter().rev() {
+        for row in model
+            .rows
+            .iter()
+            .rev()
+            .take(10)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
             lines.push(format!(
                 "- {}. {} ({})",
                 row.get("phase").map(String::as_str).unwrap_or(""),
@@ -923,14 +946,19 @@ pub fn chat_summary(entry: &Value, global: &Path) -> String {
         }
         None => format!(
             "Screen sizes: {}",
-            match entry.get("matrixSkipped").filter(|value| present(Some(value))) {
+            match entry
+                .get("matrixSkipped")
+                .filter(|value| present(Some(value)))
+            {
                 Some(value) => format!("skipped, {}", bare(&string_of(Some(value)))),
                 None => "not run".to_owned(),
             }
         ),
     });
     let asks = entry.get("asks");
-    if let Some(total) = asks.and_then(|asks| asks.get("total")).and_then(Value::as_u64)
+    if let Some(total) = asks
+        .and_then(|asks| asks.get("total"))
+        .and_then(Value::as_u64)
         && total > 0
     {
         checks_block.push(format!(
@@ -948,7 +976,11 @@ pub fn chat_summary(entry: &Value, global: &Path) -> String {
         format!("The moment: {}", bare(text(&entry, "moment"))),
         format!("Run: {}", text(&entry, "runCmd")),
     ];
-    if let Some(url) = entry.get("url").and_then(Value::as_str).filter(|url| !url.is_empty()) {
+    if let Some(url) = entry
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+    {
         go_block.push(format!("Open: {url}"));
     }
     let steps: Vec<String> = entry
@@ -969,7 +1001,7 @@ pub fn chat_summary(entry: &Value, global: &Path) -> String {
     let mut top_block = vec![format!(
         "{}: {}.",
         text(&entry, "title"),
-        verdict_say(&text(&entry, "verdict"))
+        verdict_say(text(&entry, "verdict"))
     )];
     if present(entry.get("verdictWhy")) {
         top_block.push(text(&entry, "verdictWhy").to_owned());
@@ -981,10 +1013,22 @@ pub fn chat_summary(entry: &Value, global: &Path) -> String {
 
     let mut tail_block = vec![format!(
         "Report: {}",
-        file_url(&Path::new(text(&entry, "path")).join(".100x").join("REPORT.html"))
+        file_url(
+            &Path::new(text(&entry, "path"))
+                .join(".100x")
+                .join("REPORT.html")
+        )
     )];
-    if let Some(next) = entry.get("nextAsks").and_then(Value::as_array).filter(|next| !next.is_empty()) {
-        let shown: Vec<String> = next.iter().take(3).map(|ask| string_of(Some(ask))).collect();
+    if let Some(next) = entry
+        .get("nextAsks")
+        .and_then(Value::as_array)
+        .filter(|next| !next.is_empty())
+    {
+        let shown: Vec<String> = next
+            .iter()
+            .take(3)
+            .map(|ask| string_of(Some(ask)))
+            .collect();
         tail_block.push(format!(
             "Next likely asks: {}{}",
             shown.join("; "),
@@ -1014,7 +1058,13 @@ pub fn chat_summary(entry: &Value, global: &Path) -> String {
     blocks
         .iter()
         .filter(|block| !block.is_empty())
-        .map(|block| block.iter().map(|line| one_line(line)).collect::<Vec<_>>().join("\n"))
+        .map(|block| {
+            block
+                .iter()
+                .map(|line| one_line(line))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
 }

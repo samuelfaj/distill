@@ -246,7 +246,12 @@ fn rounds_chat(review: &Value) -> Vec<String> {
 }
 
 fn polish_text(root: &Path, global: &Path, run: &Value) -> String {
-    let done = run.get("polishPasses").and_then(whole_number).unwrap_or(0);
+    let raw = run.get("polishPasses");
+    let done = match raw {
+        Some(value) if !value.is_null() => js_number(Some(value)),
+        _ => "0".to_owned(),
+    };
+    let done_value = raw.and_then(Value::as_f64).unwrap_or(0.0);
     let wanted = if text(run, "mode") == "mockup" {
         None
     } else {
@@ -261,8 +266,8 @@ fn polish_text(root: &Path, global: &Path, run: &Value) -> String {
             .and_then(|value| whole_number(&value))
     };
     match wanted {
-        Some(wanted) if done < wanted => format!("{done} of {wanted}"),
-        _ => done.to_string(),
+        Some(wanted) if done_value < wanted as f64 => format!("{done} of {wanted}"),
+        _ => done,
     }
 }
 
@@ -1127,6 +1132,18 @@ mod tests {
             "{:?}",
             rounds_chat(&review)
         );
+    }
+
+    #[test]
+    fn a_fractional_polish_pass_count_is_printed_as_written() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        let global = temp.path().join("global");
+        std::fs::create_dir_all(&root).expect("root");
+        let run = json!({"polishPasses": 2.5, "mode": "standard", "verdict": "ship"});
+        assert_eq!(polish_text(&root, &global, &run), "2.5 of 3");
+        let missing = json!({"mode": "standard", "verdict": "ship"});
+        assert_eq!(polish_text(&root, &global, &missing), "0 of 3");
     }
 
     #[test]

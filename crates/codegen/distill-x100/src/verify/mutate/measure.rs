@@ -642,6 +642,8 @@ pub fn measure(
         copy_project(root, &copy)?;
         copies.push(copy);
     }
+    let pids = base.join("pids");
+    fs::create_dir_all(&pids)?;
     if !options.quiet {
         ctx.say(format!("$ {command}"));
     }
@@ -707,6 +709,7 @@ pub fn measure(
         let row = Arc::clone(&row);
         let progress = Arc::clone(&progress);
         let failure = Arc::clone(&failure);
+        let pids = pids.clone();
         let command = command.clone();
         let root = root.to_path_buf();
         let quiet = options.quiet;
@@ -720,14 +723,21 @@ pub fn measure(
                     break;
                 };
                 let outcome = run_one(
-                    &copy, &root, &row, &sources, &parses, &command, limit, index, &site,
+                    &copy,
+                    &root,
+                    &row,
+                    &sources,
+                    &parses,
+                    &command,
+                    limit,
+                    index,
+                    &site,
+                    &pids.join(index.to_string()),
                 );
                 let item = match outcome {
                     Ok(item) => item,
                     Err(error) => {
-                        if let Ok(mut failure) = failure.lock() {
-                            *failure = Some(error);
-                        }
+                        stop_run(&failure, &queue, &pids, error);
                         break;
                     }
                 };
@@ -806,6 +816,72 @@ pub fn measure(
     Ok(result)
 }
 
+/// A command that first writes its shell's process id, so a failed worker can
+/// kill the group a run started (upstream keeps its children in `running`).
+#[cfg(unix)]
+fn tracked_command(command: &str, pid_file: &Path) -> String {
+    format!(
+        "echo $$ > {}; {command}",
+        crate::gallery::page::shell_word(&pid_file.to_string_lossy())
+    )
+}
+
+#[cfg(not(unix))]
+fn tracked_command(command: &str, _pid_file: &Path) -> String {
+    command.to_owned()
+}
+
+/// Records the first worker error, stops handing out defects, and kills the
+/// runs still going. A later error leaves the first one's sentence alone.
+fn stop_run(
+    failure: &Mutex<Option<Fail>>,
+    queue: &Mutex<VecDeque<(usize, Site)>>,
+    pids: &Path,
+    error: Fail,
+) -> bool {
+    let first = match failure.lock() {
+        Ok(mut failure) => {
+            let first = failure.is_none();
+            if first {
+                *failure = Some(error);
+            }
+            first
+        }
+        Err(_) => false,
+    };
+    if first {
+        if let Ok(mut queue) = queue.lock() {
+            queue.clear();
+        }
+        stop_recorded(pids);
+    }
+    first
+}
+
+/// Kills the process group of every run whose process id was written in `pids`.
+#[cfg(unix)]
+fn stop_recorded(pids: &Path) {
+    let Ok(entries) = fs::read_dir(pids) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        if let Ok(pid) = text.trim().parse::<u32>() {
+            let _ = Command::new("kill")
+                .args(["-KILL", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn stop_recorded(_pids: &Path) {}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "each argument is one value the run needs and there is no shared context type upstream"
@@ -820,6 +896,7 @@ fn run_one(
     limit_sec: u32,
     index: usize,
     site: &Site,
+    pid_file: &Path,
 ) -> Result<Defect, Fail> {
     let target = crate::verify::inside(copy, &site.file);
     let original = sources.get(&site.file).cloned().unwrap_or_default();
@@ -836,7 +913,13 @@ fn run_one(
             item.how = problem;
             return Ok(());
         }
-        let ran = run_command(copy, command, Duration::from_secs(u64::from(limit_sec)))?;
+        let ran = run_command(
+            copy,
+            &tracked_command(command, pid_file),
+            Duration::from_secs(u64::from(limit_sec)),
+        );
+        let _ = fs::remove_file(pid_file);
+        let ran = ran?;
         let verdict = crate::verify::verdict_of(
             row,
             ran.status,
@@ -1282,6 +1365,53 @@ mod tests {
             results,
             ..Measured::default()
         }
+    }
+
+    #[cfg(unix)]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test child is spawned in its own group and waited on after the code under test kills it"
+    )]
+    #[test]
+    fn the_first_worker_error_stops_the_queue_and_kills_a_running_child() {
+        use std::os::unix::process::CommandExt;
+        let temp = tempfile::tempdir().expect("temp");
+        let pids = temp.path();
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sleep");
+        fs::write(pids.join("0"), child.id().to_string()).expect("pid file");
+        let site = Site {
+            file: "lib/pay.mjs".to_owned(),
+            op: "compare",
+            start: 0,
+            end: 1,
+            from: "<".to_owned(),
+            to: "<=".to_owned(),
+            line: 1,
+            col: 1,
+            why: String::new(),
+        };
+        let queue = Mutex::new(VecDeque::from([(0usize, site.clone()), (1, site)]));
+        let failure = Mutex::new(None);
+        assert!(stop_run(&failure, &queue, pids, Fail::new("boom")));
+        assert!(queue.lock().expect("queue").is_empty());
+        let status = child.wait().expect("wait");
+        assert!(!status.success(), "the child should be killed");
+        assert!(!stop_run(&failure, &queue, pids, Fail::new("second")));
+        assert_eq!(
+            failure
+                .lock()
+                .expect("failure")
+                .as_ref()
+                .map(|error| error.message.as_str()),
+            Some("boom")
+        );
     }
 
     #[test]

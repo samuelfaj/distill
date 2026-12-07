@@ -210,7 +210,10 @@ pub fn project_status(root: &Path, global: &Path, now: DateTime<Utc>) -> Value {
         "git".to_owned(),
         json!({
             "branch": git::git(root, &["symbolic-ref", "--short", "-q", "HEAD"]),
-            "dirty": dirty.map(|text| text.split('\n').count()).unwrap_or(0),
+            "dirty": dirty
+                .filter(|text| !text.is_empty())
+                .map(|text| text.split('\n').count())
+                .unwrap_or(0),
             "last": git::git(root, &["log", "-1", "--pretty=format:%h %s"]),
             "tags": stage_tags(root)
         }),
@@ -610,6 +613,38 @@ mod tests {
         assert_eq!(ago("2026-01-01T11:45:00Z", now), "15 minutes ago");
         assert_eq!(ago("2026-01-01T09:00:00Z", now), "3 hours ago");
         assert_eq!(ago("nope", now), "unknown");
+    }
+
+    #[test]
+    fn a_clean_repo_has_no_uncommitted_changes() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = project(&temp);
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["add", ".100x"]);
+        git(&[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=A",
+            "commit",
+            "-qm",
+            "first",
+        ]);
+        let status = project_status(&root, &temp.path().join("global"), Utc::now());
+        assert_eq!(number(status.get("git").expect("git"), "dirty"), 0);
     }
 
     #[test]

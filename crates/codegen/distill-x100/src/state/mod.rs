@@ -302,10 +302,12 @@ fn archive_stage_tags(root: &Path, stamp: &str) -> Vec<String> {
     moved
 }
 
-fn archive_earlier_run(root: &Path, now: DateTime<Utc>) -> Option<Map<String, Value>> {
+fn archive_earlier_run(
+    root: &Path,
+    now: DateTime<Utc>,
+) -> Result<Option<Map<String, Value>>, Fail> {
     let state = root.join(paths::PROJECT_DIR);
-    let mut hero: Vec<String> = fs::read_dir(&state)
-        .ok()?
+    let mut hero: Vec<String> = fs::read_dir(&state)?
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
         .filter(|name| name.starts_with("hero."))
@@ -319,7 +321,7 @@ fn archive_earlier_run(root: &Path, now: DateTime<Utc>) -> Option<Map<String, Va
         .filter(|name| state.join(name).exists())
         .collect();
     if names.is_empty() {
-        return None;
+        return Ok(None);
     }
     let stamp = now.format("%Y%m%dT%H%M%SZ").to_string();
     let mut target = state.join("archive").join(&stamp);
@@ -328,9 +330,9 @@ fn archive_earlier_run(root: &Path, now: DateTime<Utc>) -> Option<Map<String, Va
         target = state.join("archive").join(format!("{stamp}-{n}"));
         n += 1;
     }
-    fs::create_dir_all(&target).ok()?;
+    fs::create_dir_all(&target)?;
     for name in &names {
-        fs::rename(state.join(name), target.join(name)).ok()?;
+        fs::rename(state.join(name), target.join(name))?;
     }
     let tags = archive_stage_tags(root, &stamp);
     let mut out = Map::new();
@@ -342,7 +344,7 @@ fn archive_earlier_run(root: &Path, now: DateTime<Utc>) -> Option<Map<String, Va
         "tags".to_owned(),
         Value::Array(tags.into_iter().map(Value::String).collect()),
     );
-    Some(out)
+    Ok(Some(out))
 }
 
 /// Sets up `.100x` in `dir` (or `cwd`), and returns what it found.
@@ -374,7 +376,7 @@ pub fn init_project(
     if let Some(earlier) = earlier.as_mut()
         && fresh
     {
-        let moved = archive_earlier_run(&root, now);
+        let moved = archive_earlier_run(&root, now)?;
         earlier.insert(
             "archivedTo".to_owned(),
             moved
@@ -394,19 +396,21 @@ pub fn init_project(
     }
 
     let mut created: Vec<Value> = Vec::new();
-    let ensure_dir = |rel: &str, created: &mut Vec<Value>| {
+    let ensure_dir = |rel: &str, created: &mut Vec<Value>| -> Result<(), Fail> {
         let abs = root.join(rel);
         if !abs.exists() {
-            fs::create_dir_all(&abs).ok();
+            fs::create_dir_all(&abs)?;
             created.push(Value::String(rel.to_owned()));
         }
+        Ok(())
     };
-    let ensure_file = |rel: &str, content: &str, created: &mut Vec<Value>| {
+    let ensure_file = |rel: &str, content: &str, created: &mut Vec<Value>| -> Result<(), Fail> {
         let abs = root.join(rel);
         if !abs.exists() {
-            fs::write(&abs, content).ok();
+            fs::write(&abs, content)?;
             created.push(Value::String(rel.to_owned()));
         }
+        Ok(())
     };
     for sub in ["", "shots", "must-not-break", "review"] {
         let rel = if sub.is_empty() {
@@ -414,7 +418,7 @@ pub fn init_project(
         } else {
             format!("{}/{sub}", paths::PROJECT_DIR)
         };
-        ensure_dir(&rel, &mut created);
+        ensure_dir(&rel, &mut created)?;
     }
     let name = root
         .file_name()
@@ -424,24 +428,24 @@ pub fn init_project(
         &format!("{}/project.md", paths::PROJECT_DIR),
         &project_template(&name),
         &mut created,
-    );
+    )?;
     if !had_earlier || fresh {
         ensure_file(
             &format!("{}/{PROMPT_MARKER}", paths::PROJECT_DIR),
             PROMPT_MARKER_TEXT,
             &mut created,
-        );
+        )?;
     }
     ensure_file(
         &format!("{}/decisions.tsv", paths::PROJECT_DIR),
         &format!("{}\n", decisions::COLUMNS.join("\t")),
         &mut created,
-    );
+    )?;
     ensure_file(
         &format!("{}/STATE.md", paths::PROJECT_DIR),
         STATE_TEMPLATE,
         &mut created,
-    );
+    )?;
 
     let mut inside =
         git::git(&root, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
@@ -1053,6 +1057,30 @@ mod tests {
         .expect("state");
         assert_eq!(init(&blank, &global, &["--no-git"]).0, 0);
         assert!(blank.join(".100x/prompt-step").exists());
+    }
+
+    #[test]
+    fn a_write_that_fails_is_reported_instead_of_listed_as_created() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).expect("project");
+        std::fs::write(root.join(".100x"), "in the way").expect("file");
+        let global = temp.path().join("global");
+        let (code, _, err) = init(&root, &global, &["--no-git"]);
+        assert_eq!(code, 1, "{err}");
+        assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_archive_that_cannot_move_a_file_is_reported() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join(".100x")).expect("project");
+        std::fs::write(root.join(".100x/run.json"), "{}").expect("run");
+        std::fs::write(root.join(".100x/archive"), "in the way").expect("archive");
+        let global = temp.path().join("global");
+        let (code, _, err) = init(&root, &global, &["--no-git", "--fresh"]);
+        assert_eq!(code, 1, "{err}");
     }
 
     #[test]

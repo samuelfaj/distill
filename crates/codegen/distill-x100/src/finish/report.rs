@@ -99,9 +99,9 @@ fn work_text(work: &Value) -> String {
         .unwrap_or(0);
     let rounds = work.get("rounds").and_then(Value::as_i64).unwrap_or(0);
     let span = if minutes >= 90 {
-        let hours = minutes as f64 / 60.0;
-        let printed = format!("{hours:.1}");
-        format!("{} h", printed.strip_suffix(".0").unwrap_or(&printed))
+        let tenths = (minutes * 10 + 30) / 60;
+        let hours = format!("{}.{}", tenths / 10, tenths % 10);
+        format!("{} h", hours.strip_suffix(".0").unwrap_or(&hours))
     } else {
         format!("{minutes} min")
     };
@@ -435,7 +435,7 @@ fn check_rows(
                 label: "Screen sizes".to_owned(),
                 badge: None,
                 text: match skipped {
-                    Some(value) => format!("Skipped, {}", bare(&string_of(Some(value)))),
+                    Some(value) => format!("Skipped, {}", string_of(Some(value))),
                     None if not_yet => "Not recorded yet.".to_owned(),
                     None => "Not run.".to_owned(),
                 },
@@ -616,7 +616,12 @@ pub fn build_report(root: &Path, global: &Path, run: &Value) -> String {
     let model = report_model(root, global, run);
     let run = &model.run;
     let mut lines = vec![
-        format!("# {}", text(run, "title")),
+        format!(
+            "# {}",
+            run.get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled")
+        ),
         String::new(),
         text(run, "pitch").to_owned(),
         String::new(),

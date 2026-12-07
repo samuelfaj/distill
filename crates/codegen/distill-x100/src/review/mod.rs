@@ -119,7 +119,7 @@ pub fn run_brief(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
     let loaded = crate::config::load(&root, &ctx.global)?;
     let config = &loaded.effective;
     let now = chrono::Utc::now();
-    if parsed.flag("print") || parsed.value("out").is_some() {
+    if parsed.flag("print") || parsed.value("out").is_some_and(|out| !out.is_empty()) {
         let text = brief::build_brief(&root, &ctx.global, config, None, now);
         if parsed.flag("print") {
             ctx.print(text);
@@ -1023,6 +1023,21 @@ mod tests {
             out.contains(&wanted.display().to_string()),
             "expected {} in {out}",
             wanted.display()
+        );
+    }
+
+    #[test]
+    fn an_empty_brief_out_is_no_out_flag() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x")).expect("state");
+        fs::write(project.path().join(".100x/project.md"), "# Demo\n").expect("project");
+        let (code, out, err) = run_in(project.path(), global.path(), &["brief", "--out", ""]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(!out.starts_with("brief "), "{out}");
+        assert!(
+            project.path().join(".100x/review/brief.md").exists(),
+            "{out}"
         );
     }
 

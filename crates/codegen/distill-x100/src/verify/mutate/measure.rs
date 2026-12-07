@@ -263,18 +263,11 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 fn file_url(folder: &Path) -> String {
-    let text = folder.to_string_lossy().replace('\\', "/");
-    let mut encoded = String::from("file://");
-    for byte in text.bytes() {
-        let keep =
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':');
-        if keep {
-            encoded.push(byte as char);
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
+    let url = crate::gallery::page::file_url(folder);
+    match url.strip_suffix('/') {
+        Some(trimmed) => trimmed.to_owned(),
+        None => url,
     }
-    encoded.trim_end_matches('/').to_owned()
 }
 
 fn machine_places(copy: &Path, root: &Path) -> Vec<(String, &'static str)> {
@@ -1479,6 +1472,18 @@ mod tests {
             fs::read_to_string(root.join("verify/red/a-rule.txt"))
                 .expect("red")
                 .starts_with("# made by 100x verify mutate\n")
+        );
+    }
+
+    #[test]
+    fn a_file_url_keeps_the_characters_node_keeps() {
+        assert_eq!(
+            file_url(Path::new("/tmp/a@b+c(d)e,f=g")),
+            "file:///tmp/a@b+c(d)e,f=g"
+        );
+        assert_eq!(
+            file_url(Path::new("/tmp/a~b?c[d]")),
+            "file:///tmp/a%7Eb%3Fc%5Bd%5D"
         );
     }
 

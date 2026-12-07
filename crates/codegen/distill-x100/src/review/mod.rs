@@ -578,10 +578,14 @@ pub fn run_review_run(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
             .get("state")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
-        let code = out
-            .get("code")
-            .and_then(serde_json::Value::as_i64)
-            .map_or(String::new(), |code| format!(" with code {code}"));
+        let code = if state == "exited" {
+            match out.get("code").and_then(serde_json::Value::as_i64) {
+                Some(code) => format!(" with code {code}"),
+                None => " with code NaN".to_owned(),
+            }
+        } else {
+            String::new()
+        };
         let model = out
             .get("model")
             .and_then(serde_json::Value::as_str)
@@ -935,6 +939,26 @@ mod tests {
     use serde_json::json;
 
     use crate::cli::tests::run_in;
+
+    #[test]
+    fn a_status_says_code_zero_for_an_empty_exit_file_and_nan_for_garbage() {
+        let project = tempfile::tempdir().expect("project");
+        let global = tempfile::tempdir().expect("global");
+        fs::create_dir_all(project.path().join(".100x/review")).expect("state");
+        fs::write(
+            project.path().join(".100x/review/run.json"),
+            r#"{"pid":999999,"startedAt":"2026-12-07T10:00:00Z","model":"m"}"#,
+        )
+        .expect("record");
+        fs::write(project.path().join(".100x/review/run.exit"), "not a number").expect("exit");
+        let (code, out, _) = run_in(project.path(), global.path(), &["review-run", "--status"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("with code NaN"), "{out}");
+        fs::write(project.path().join(".100x/review/run.exit"), "").expect("exit");
+        let (code, out, _) = run_in(project.path(), global.path(), &["review-run", "--status"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("with code 0"), "{out}");
+    }
 
     #[test]
     fn review_options_are_written_as_javascript_strings() {

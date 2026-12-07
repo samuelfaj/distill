@@ -229,12 +229,16 @@ pub fn review_status(root: &Path, now: DateTime<Utc>) -> Value {
     let exit = file(root, "run.exit");
     if let Ok(bytes) = fs::read(&exit) {
         let code = String::from_utf8_lossy(&bytes);
+        let code = code.trim();
         out.insert("state".to_owned(), json!("exited"));
         out.insert(
             "code".to_owned(),
-            code.trim()
-                .parse::<i64>()
-                .map_or(Value::Null, |number| json!(number)),
+            if code.is_empty() {
+                json!(0)
+            } else {
+                code.parse::<i64>()
+                    .map_or(Value::Null, |number| json!(number))
+            },
         );
         return Value::Object(out);
     }
@@ -421,6 +425,21 @@ mod tests {
         let status = review_status(temp.path(), Utc::now());
         assert_eq!(status["state"], json!("exited"));
         assert_eq!(status["code"], json!(3));
+    }
+
+    #[test]
+    fn an_empty_exit_file_is_code_zero_and_garbage_has_no_code() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(review::rounds::review_dir(temp.path())).expect("review");
+        fs::write(file(temp.path(), "run.json"), "{}").expect("record");
+        fs::write(file(temp.path(), "run.exit"), "").expect("exit");
+        let status = review_status(temp.path(), Utc::now());
+        assert_eq!(status["state"], json!("exited"));
+        assert_eq!(status["code"], json!(0));
+        fs::write(file(temp.path(), "run.exit"), "not a number").expect("exit");
+        let status = review_status(temp.path(), Utc::now());
+        assert_eq!(status["state"], json!("exited"));
+        assert_eq!(status["code"], Value::Null);
     }
 
     #[test]

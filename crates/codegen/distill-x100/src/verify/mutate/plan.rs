@@ -62,6 +62,10 @@ fn number(text: &str) -> f64 {
     if body == "Infinity" {
         return sign * f64::INFINITY;
     }
+    // `Number` reads one leading sign at most: "--5" and "+-0" are NaN.
+    if body.starts_with(['+', '-']) {
+        return f64::NAN;
+    }
     if !signed && body.len() > 2 && body.is_char_boundary(2) {
         let digits = &body[2..];
         let radix = match &body[..2] {
@@ -493,6 +497,18 @@ mod tests {
         assert_eq!(
             refused(&["--max", "0x1_0"]),
             "--max must be a whole number from 1. Got \"0x1_0\"."
+        );
+        assert_eq!(
+            refused(&["--max=--5"]),
+            "--max must be a whole number from 1. Got \"--5\"."
+        );
+        assert_eq!(
+            refused(&["--max=++5"]),
+            "--max must be a whole number from 1. Got \"++5\"."
+        );
+        assert_eq!(
+            refused(&["--seed=+-0"]),
+            "--seed must be a whole number from 0. Got \"+-0\"."
         );
         assert_eq!(
             refused(&["--seed", "+ 5"]),

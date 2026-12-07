@@ -1052,6 +1052,22 @@ pub struct Options {
     pub viewport_timeout_ms: u64,
 }
 
+fn seconds_text(ms: u64) -> String {
+    let text = format!("{:.20}", ms as f64 / 1000.0);
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let first = fraction.chars().next().and_then(|c| c.to_digit(10));
+    let second = fraction.chars().nth(1).and_then(|c| c.to_digit(10));
+    match (first, second) {
+        (Some(first), Some(second)) if second >= 5 => {
+            let whole: u64 = whole.parse().unwrap_or(0);
+            let tenths = whole * 10 + u64::from(first) + 1;
+            format!("{}.{}", tenths / 10, tenths % 10)
+        }
+        (Some(first), _) => format!("{whole}.{first}"),
+        _ => format!("{whole}.0"),
+    }
+}
+
 fn render_sheet_png(browser: &mut Browser, out_dir: &Path) -> Result<(), Fail> {
     let mut page = browser.new_page()?;
     page.set_viewport(1600, 900, 1.0, false, false)?;
@@ -1298,11 +1314,11 @@ pub fn run_command(ctx: &mut Ctx<'_>, argv: &[String]) -> CmdResult {
         let summary = &result["summary"];
         let totals = &summary["totals"];
         ctx.say(format!(
-            "shots {} viewports, {} states, {} elements looked at. {:.1}s",
+            "shots {} viewports, {} states, {} elements looked at. {}s",
             viewports.len(),
             summary["states"].as_u64().unwrap_or(0),
             summary["examined"].as_u64().unwrap_or(0),
-            result["durationMs"].as_u64().unwrap_or(0) as f64 / 1000.0
+            seconds_text(result["durationMs"].as_u64().unwrap_or(0))
         ));
         ctx.say(format!(
             "broken {}  weak {}  info {}",
@@ -1502,6 +1518,14 @@ mod tests {
         assert!(is_touch(&parse_viewports("844x390@2").expect("custom")[0]));
         assert!(is_touch(&parse_viewports("820x1180").expect("custom")[0]));
         assert!(!is_touch(&parse_viewports("900x1000").expect("custom")[0]));
+    }
+
+    #[test]
+    fn a_duration_rounds_ties_up_like_to_fixed() {
+        assert_eq!(seconds_text(1250), "1.3");
+        assert_eq!(seconds_text(1150), "1.1");
+        assert_eq!(seconds_text(1050), "1.1");
+        assert_eq!(seconds_text(1005), "1.0");
     }
 
     #[test]

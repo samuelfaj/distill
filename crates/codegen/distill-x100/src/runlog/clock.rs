@@ -420,7 +420,7 @@ pub fn fill_gate(root: &Path, now: DateTime<Utc>) -> FillGate {
         };
     }
     let fill = status.get("fill").is_some_and(is_truthy);
-    let stopped = !status.get("stopped").unwrap_or(&Value::Null).is_null();
+    let stopped = status.get("stopped").is_some_and(is_truthy);
     let work_left = status
         .get("workLeftMinutes")
         .and_then(Value::as_i64)
@@ -487,7 +487,7 @@ pub fn describe(status: &Value) -> String {
     if !status.get("fill").is_some_and(is_truthy) {
         return base;
     }
-    if let Some(stopped) = status.get("stopped").filter(|value| !value.is_null()) {
+    if let Some(stopped) = status.get("stopped").filter(|value| is_truthy(value)) {
         return format!(
             "{base} Fill clock stopped early: {}",
             stopped.get("reason").and_then(Value::as_str).unwrap_or("")
@@ -739,6 +739,24 @@ mod tests {
         );
         assert!(message.contains("references/fill.md"), "{message}");
         assert!(fill_gate(root, at(17, 1)).ok);
+    }
+
+    #[test]
+    fn a_false_stopped_does_not_open_the_gate_or_read_as_stopped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        project(root);
+        set_clock(root, "+10h", at(8, 0), true).expect("set");
+        let text = std::fs::read_to_string(clock_file(root)).expect("clock");
+        let mut record: Value = serde_json::from_str(&text).expect("record");
+        record["stopped"] = json!(false);
+        std::fs::write(clock_file(root), record.to_string()).expect("write");
+        assert!(!fill_gate(root, at(12, 0)).ok);
+        assert!(
+            !describe(&clock_status(root, at(12, 0))).contains("stopped early"),
+            "{}",
+            describe(&clock_status(root, at(12, 0)))
+        );
     }
 
     #[test]

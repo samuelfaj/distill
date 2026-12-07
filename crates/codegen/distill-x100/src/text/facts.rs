@@ -664,7 +664,11 @@ pub(crate) fn placeholder_matches(text: &str, strings: bool) -> Vec<(usize, usiz
     found
 }
 
-fn replace_matches(text: &str, matches: &[(usize, usize)], replacement: &str) -> String {
+pub(crate) fn replace_matches(
+    text: &str,
+    matches: &[(usize, usize)],
+    replacement: &str,
+) -> String {
     if matches.is_empty() {
         return text.to_owned();
     }

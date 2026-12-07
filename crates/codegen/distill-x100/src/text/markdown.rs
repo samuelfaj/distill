@@ -445,8 +445,12 @@ pub(crate) fn visible_text(text: &str, plain: &str, branches: bool) -> String {
 pub fn mask_placeholders(text: &str) -> String {
     static TAG: OnceLock<Regex> = OnceLock::new();
     static BBCODE: OnceLock<Regex> = OnceLock::new();
+    static STRING_MARKUP: OnceLock<Regex> = OnceLock::new();
     static SPACE: OnceLock<Regex> = OnceLock::new();
     let text = visible_text(text, "X", true);
+    let tokens = super::facts::placeholder_matches(&text, true);
+    let text = super::facts::replace_matches(&text, &tokens, "X");
+    let text = re(&STRING_MARKUP, super::facts::string_markup_source()).replace_all(&text, "");
     let text = re(&TAG, r"</?[A-Za-z][^<>]*>").replace_all(&text, "");
     let text = re(&BBCODE, r"(?i)\[/?(?:b|i|u|color[^\[\]]*)\]").replace_all(&text, "");
     re(&SPACE, r"\s+").replace_all(&text, " ").trim().to_owned()
@@ -1209,4 +1213,17 @@ fn finish_block(block: Current, bold_count_re: &Regex) -> Block {
     };
     finished = with_spans(finished, &sentences);
     finished
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mask_placeholders;
+
+    #[test]
+    fn mask_placeholders_masks_string_tokens_and_strips_markup() {
+        assert_eq!(mask_placeholders("Hi %(name)s"), "Hi X");
+        assert_eq!(mask_placeholders("Hi [[x]]"), "Hi X");
+        assert_eq!(mask_placeholders("Hi §a"), "Hi");
+        assert_eq!(mask_placeholders("Hi |cFFFFFFFF"), "Hi");
+    }
 }

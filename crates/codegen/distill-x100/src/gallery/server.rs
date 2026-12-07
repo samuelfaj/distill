@@ -1044,3 +1044,301 @@ pub fn info_record(port: u16, url: &str) -> Value {
 pub fn build_stamp() -> String {
     super::build_stamp()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(global: &Path) -> RunningServer {
+        start_server(global, 0, None, true, |_, _| Ok(())).expect("server")
+    }
+
+    fn raw(port: u16, request: &[u8]) -> Vec<u8> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let _ = stream.write_all(request);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut out = Vec::new();
+        let _ = stream.read_to_end(&mut out);
+        out
+    }
+
+    fn text(response: &[u8]) -> String {
+        String::from_utf8_lossy(response).into_owned()
+    }
+
+    fn status(response: &[u8]) -> u16 {
+        text(response)
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn header(response: &[u8], name: &str) -> String {
+        text(response)
+            .split("\r\n\r\n")
+            .next()
+            .unwrap_or("")
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.trim()
+                    .eq_ignore_ascii_case(name)
+                    .then(|| value.trim().to_owned())
+            })
+            .unwrap_or_default()
+    }
+
+    fn body(response: &[u8]) -> String {
+        text(response)
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body.to_owned())
+            .unwrap_or_default()
+    }
+
+    /// A registry row whose run folder holds one file of each kind the page serves.
+    fn run_files(global: &Path) {
+        let project = global.join("project");
+        let run = project.join(".100x");
+        fs::create_dir_all(&run).expect("run folder");
+        fs::write(run.join("finished.json"), json!({ "runId": "run1" }).to_string())
+            .expect("marker");
+        fs::write(run.join("style.css"), "body{}").expect("css");
+        fs::write(run.join("app.js"), "1;").expect("js");
+        fs::write(run.join("shot.png"), b"\x89PNG").expect("png");
+        fs::write(run.join("a b.txt"), "hi").expect("spaced name");
+        fs::write(
+            global.join("runs.jsonl"),
+            format!("{}\n", json!({ "id": "run1", "path": project })),
+        )
+        .expect("registry");
+    }
+
+    fn get(port: u16, path: &str, host: &str) -> Vec<u8> {
+        raw(
+            port,
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        )
+    }
+
+    #[test]
+    fn a_request_that_arrives_after_accept_is_still_read() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        thread::sleep(Duration::from_millis(150));
+        stream
+            .write_all(
+                format!(
+                    "GET /t/{}/api/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+                    server.token, server.port
+                )
+                .as_bytes(),
+            )
+            .expect("send");
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).expect("read");
+        assert_eq!(status(&reply), 200);
+        server.close();
+    }
+
+    #[test]
+    fn an_oversized_header_gets_431() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        let mut request = format!(
+            "GET /t/{}/api/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Big: ",
+            server.token, server.port
+        )
+        .into_bytes();
+        request.extend(std::iter::repeat_n(b'a', 32 * 1024));
+        request.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(status(&raw(server.port, &request)), 431);
+        server.close();
+    }
+
+    #[test]
+    fn a_raw_utf8_percent_path_decodes_without_panicking_the_server() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        run_files(temp.path());
+        assert_eq!(
+            percent_decode("%aé".as_bytes()),
+            "%aé".as_bytes().to_vec()
+        );
+        let host = format!("127.0.0.1:{}", server.port);
+        let decoded = get(
+            server.port,
+            &format!("/t/{}/file/run1/a%20b.txt", server.token),
+            &host,
+        );
+        assert_eq!(status(&decoded), 200);
+        assert_eq!(body(&decoded), "hi");
+        let raw_utf8 = raw(
+            server.port,
+            format!(
+                "GET /t/{}/%aé HTTP/1.1\r\nHost: {host}\r\n\r\n",
+                server.token
+            )
+            .as_bytes(),
+        );
+        assert_eq!(status(&raw_utf8), 404);
+        let status_reply = get(
+            server.port,
+            &format!("/t/{}/api/status", server.token),
+            &host,
+        );
+        assert_eq!(status(&status_reply), 200);
+        server.close();
+    }
+
+    #[test]
+    fn a_request_that_never_finishes_its_head_times_out() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .expect("timeout");
+        stream
+            .write_all(
+                format!(
+                    "GET /t/{}/api/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n",
+                    server.token, server.port
+                )
+                .as_bytes(),
+            )
+            .expect("send");
+        // The blank line never comes; the deadline turns that into 408.
+        let mut reply = Vec::new();
+        let _ = stream.read_to_end(&mut reply);
+        assert_eq!(status(&reply), 408);
+        server.close();
+    }
+
+    #[test]
+    fn a_file_outside_the_run_folder_is_refused() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        run_files(temp.path());
+        fs::write(temp.path().join("secret.txt"), "secret").expect("secret");
+        let reply = get(
+            server.port,
+            &format!("/t/{}/file/run1/../../secret.txt", server.token),
+            &format!("127.0.0.1:{}", server.port),
+        );
+        assert_eq!(status(&reply), 403);
+        server.close();
+    }
+
+    #[test]
+    fn css_js_and_png_are_served_with_their_types() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        run_files(temp.path());
+        let host = format!("127.0.0.1:{}", server.port);
+        for (file, kind) in [
+            ("style.css", "text/css"),
+            ("app.js", "text/javascript"),
+            ("shot.png", "image/png"),
+        ] {
+            let reply = get(
+                server.port,
+                &format!("/t/{}/file/run1/{file}", server.token),
+                &host,
+            );
+            assert_eq!(status(&reply), 200, "{file}");
+            assert_eq!(header(&reply, "content-type"), kind, "{file}");
+        }
+        server.close();
+    }
+
+    #[test]
+    fn a_page_on_another_site_cannot_start_or_stop_a_command() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        run_files(temp.path());
+        let host = format!("127.0.0.1:{}", server.port);
+        let path = format!("/t/{}/api/stop/run1", server.token);
+        let evil = raw(
+            server.port,
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://evil.example\r\nX-100x: 1\r\nContent-Length: 0\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        assert_eq!(status(&evil), 403);
+        assert!(body(&evil).contains("forbidden origin"));
+        let local = raw(
+            server.port,
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://localhost:{}\r\nX-100x: 1\r\nContent-Length: 0\r\n\r\n",
+                server.port
+            )
+            .as_bytes(),
+        );
+        assert_eq!(status(&local), 200);
+        server.close();
+    }
+
+    #[test]
+    fn shutdown_removes_the_record_and_stops_listening() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut server = server(temp.path());
+        let info = info_file(temp.path());
+        fs::create_dir_all(info.parent().expect("morning folder")).expect("folder");
+        fs::write(&info, info_record(server.port, &server.url).to_string()).expect("record");
+        let port = server.port;
+        shutdown(temp.path(), &mut server);
+        assert!(!info.exists());
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_prototype_ends_and_reaps_it() {
+        let controller = Controller::new();
+        let child = spawn_shell(
+            "sleep 60",
+            ShellOptions {
+                detached: true,
+                ..Default::default()
+            },
+        )
+        .expect("spawn");
+        let pid = child.id();
+        controller.children.lock().expect("children").insert(
+            "run1".to_owned(),
+            Held {
+                child,
+                url: String::new(),
+                port: None,
+            },
+        );
+        assert!(controller.stop("run1"));
+        assert!(!process_alive(pid));
+    }
+
+    #[test]
+    fn bracketed_ipv6_urls_keep_their_brackets_and_port() {
+        assert_eq!(url_port("http://[::1]/"), Some(80));
+        assert_eq!(url_port("http://[::1]:3000/t/x/"), Some(3000));
+        assert_eq!(set_url_port("http://[::1]/", 3001), "http://[::1]:3001/");
+        assert_eq!(
+            url_parts("http://[::1]:3000/t/x/"),
+            Some(("[::1]".to_owned(), 3000, "/t/x/".to_owned()))
+        );
+        assert_eq!(url_port("http://localhost/"), Some(80));
+        assert_eq!(
+            set_url_port("http://localhost", 1234),
+            "http://localhost:1234/"
+        );
+    }
+}

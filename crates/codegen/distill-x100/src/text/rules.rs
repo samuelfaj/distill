@@ -1415,7 +1415,7 @@ fn emoji_decoration(block: &Block) -> Vec<Hit> {
         found[0].0 == 0 && (block.kind == BlockType::Heading || block.kind == BlockType::ListItem);
     if leading || found.len() >= 3 {
         let (index, c) = found[0];
-        vec![Hit::new(index, c.len_utf8(), c.to_string())]
+        vec![Hit::new(index, c.len_utf8(), "")]
     } else {
         Vec::new()
     }
@@ -1939,6 +1939,13 @@ mod tests {
     fn heading_echo_reads_a_hyphenated_heading_as_one_word() {
         let source = "## e-mail setup\n\nEmail setup is important.";
         assert_eq!(hits("heading-echo", source).len(), 1);
+    }
+
+    #[test]
+    fn emoji_decoration_hit_has_no_text() {
+        let found = hits("emoji-decoration", "## ✨ Features");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text.is_empty());
     }
 
     #[test]

@@ -510,9 +510,7 @@ mod tests {
         let config = json!({"review": {"model": null}, "helper": {"only": 5}});
         let error = helper_target(&config, "review", "judge").expect_err("refused");
         assert!(
-            error
-                .message
-                .contains("helper.only must be a string like"),
+            error.message.contains("helper.only must be a string like"),
             "{}",
             error.message
         );

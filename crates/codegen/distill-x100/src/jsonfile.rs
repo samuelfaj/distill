@@ -114,10 +114,7 @@ mod tests {
         let path = temp.path().join("run.json");
         fs::write(&path, b"{\"a\":\"\xff\"}").expect("write");
         let value = read_value(&path, "x").expect("ok").expect("some");
-        assert_eq!(
-            value.get("a").and_then(Value::as_str),
-            Some("\u{FFFD}")
-        );
+        assert_eq!(value.get("a").and_then(Value::as_str), Some("\u{FFFD}"));
     }
 
     #[test]

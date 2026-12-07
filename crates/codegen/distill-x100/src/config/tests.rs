@@ -280,11 +280,7 @@ fn a_corrupt_config_file_names_the_file() {
 #[test]
 fn a_config_file_with_a_non_utf8_byte_is_read_lossily() {
     let sandbox = Box::new();
-    fs::write(
-        sandbox.global_file(),
-        b"{\"review\":{\"model\":\"\xff\"}}",
-    )
-    .expect("write");
+    fs::write(sandbox.global_file(), b"{\"review\":{\"model\":\"\xff\"}}").expect("write");
     let (code, out, err) = sandbox.run(&["config", "get", "review.model"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.trim(), "\u{FFFD}");

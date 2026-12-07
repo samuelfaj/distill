@@ -34,7 +34,7 @@ mod voice_sheet;
 mod xml;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -950,9 +950,17 @@ fn visit(path: &Path, explicit: bool, files: &mut Vec<String>) -> Result<(), Fai
             visit(&path.join(&name), false, files)?;
         }
     } else if explicit || prose_path(path) {
-        files.push(path.to_string_lossy().into_owned());
+        files.push(display_path(path));
     }
     Ok(())
+}
+
+fn display_path(path: &Path) -> String {
+    path.components()
+        .filter(|component| !matches!(component, Component::CurDir))
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn path_error(path: &Path, error: std::io::Error) -> Fail {
@@ -1056,7 +1064,8 @@ pub(crate) fn read_source_in(base: &Path, path: &str) -> Result<String, Fail> {
 
 #[cfg(test)]
 mod tests {
-    use super::in_our_words;
+    use super::{collect_files, display_path, in_our_words};
+    use std::path::Path;
 
     #[test]
     fn lint_json_still_applies_fail_above() {
@@ -1109,6 +1118,17 @@ mod tests {
             err.contains("lint cannot read stdin twice"),
             "stderr: {err}"
         );
+    }
+
+    #[test]
+    fn a_dot_path_search_labels_files_without_a_dot_slash() {
+        let temp = tempfile::tempdir().expect("temp");
+        std::fs::write(temp.path().join("a.md"), "Hello there.").expect("write");
+        let dot = temp.path().join(".");
+        let files = collect_files(&[dot.to_string_lossy().into_owned()]).expect("collect");
+        let expected = temp.path().join("a.md").to_string_lossy().into_owned();
+        assert_eq!(files, vec![expected]);
+        assert_eq!(display_path(Path::new("./a.md")), "a.md");
     }
 
     #[test]

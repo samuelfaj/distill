@@ -306,31 +306,28 @@ fn printf_end(text: &str, start: usize) -> Option<usize> {
     at = format_end(text, at);
     let types = "sdifuxXeEgGcpn@";
     let lengths = "sdifuxXeEgGcpn";
-    let mut end = None;
     if let Some(c) = text[at..].chars().next()
         && types.contains(c)
     {
-        end = Some(at + c.len_utf8());
-    } else {
-        for length in ["hh", "h", "ll", "l", "L", "q", "j", "z", "t"] {
-            if let Some(rest) = text[at..].strip_prefix(length)
-                && let Some(c) = rest.chars().next()
-                && lengths.contains(c)
+        return Some(at + c.len_utf8());
+    }
+    for length in ["hh", "h", "ll", "l", "L", "q", "j", "z", "t"] {
+        if let Some(rest) = text[at..].strip_prefix(length)
+            && let Some(c) = rest.chars().next()
+            && lengths.contains(c)
+        {
+            let end = at + length.len() + c.len_utf8();
+            if text[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
             {
-                end = Some(at + length.len() + c.len_utf8());
-                break;
+                return None;
             }
+            return Some(end);
         }
     }
-    let end = end?;
-    if text[end..]
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic())
-    {
-        return None;
-    }
-    Some(end)
+    None
 }
 
 fn python_named_end(text: &str, start: usize) -> Option<usize> {
@@ -2020,5 +2017,17 @@ mod tests {
         assert_eq!(placeholders_of("a %1!x y! b", true), ["%1"]);
         assert_eq!(placeholders_of("a %1!x! b", true), ["%1!x!"]);
         assert_eq!(placeholders_of("a %12!abc! b", true), ["%12!abc!"]);
+    }
+
+    #[test]
+    fn printf_plain_types_allow_a_letter_after_them() {
+        assert_eq!(placeholders_of("a %dpx b", false), ["%d"]);
+        assert_eq!(placeholders_of("a %dx%d b", false), ["%d", "%d"]);
+        assert_eq!(placeholders_of("a %sKB b", false), ["%s"]);
+    }
+
+    #[test]
+    fn printf_length_modifiers_still_reject_a_trailing_letter() {
+        assert!(placeholders_of("a %lldx b", false).is_empty());
     }
 }

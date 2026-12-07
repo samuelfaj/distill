@@ -603,7 +603,9 @@ pub(crate) fn delimiter_row(line: &str) -> bool {
 }
 
 pub(crate) fn cell_texts(line: &str) -> Vec<String> {
-    let trimmed = line.trim().trim_start_matches('|').trim_end_matches('|');
+    let trimmed = line.trim();
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = trimmed.strip_suffix('|').unwrap_or(trimmed);
     let mut cells = Vec::new();
     let mut current = String::new();
     let chars = trimmed.chars().peekable();
@@ -1243,5 +1245,11 @@ mod tests {
         assert_eq!(icu.branches, [("one".to_owned(), "x".to_owned())]);
         let groups = super::groups_of("{n, plural, {x} one {y}}");
         assert!(groups[0].icu.as_ref().unwrap().branches.is_empty());
+    }
+
+    #[test]
+    fn cells_strip_only_one_edge_pipe() {
+        assert_eq!(super::cell_texts("|| a | b |"), ["", " a ", " b "]);
+        assert_eq!(super::cell_texts("| a | b |"), [" a ", " b "]);
     }
 }

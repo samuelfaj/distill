@@ -795,8 +795,18 @@ pub(crate) struct Ran {
     pub(crate) seconds: f64,
 }
 
+/// How the two pipes are collected. Upstream `runCommand` reads a mutant's
+/// output as it arrives into one buffer; `spawnSync` in `runRow` keeps stdout
+/// and stderr apart, and `runRow` prints stdout first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capture {
+    Streamed,
+    Split,
+}
+
 const OUTPUT_CAP: usize = 8_000_000;
 const OUTPUT_KEEP: usize = 4_000_000;
+const ROW_OUTPUT_CAP: usize = 64 * 1024 * 1024;
 
 fn take_output(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
     if let Ok(mut bytes) = shared.lock() {
@@ -808,12 +818,24 @@ fn take_output(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
     }
 }
 
-fn read_pipe(mut stream: impl Read, shared: Arc<Mutex<Vec<u8>>>) {
+/// Keeps the head: `spawnSync` reports an overflow but keeps what it collected
+/// from the start, and an early `FAIL` line is where the reason is.
+fn take_head(shared: &Mutex<Vec<u8>>, chunk: &[u8]) {
+    if let Ok(mut bytes) = shared.lock() {
+        let room = ROW_OUTPUT_CAP.saturating_sub(bytes.len());
+        bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+}
+
+fn read_pipe(mut stream: impl Read, shared: Arc<Mutex<Vec<u8>>>, capture: Capture) {
     let mut buffer = [0_u8; 8192];
     loop {
         match stream.read(&mut buffer) {
             Ok(0) | Err(_) => break,
-            Ok(count) => take_output(&shared, &buffer[..count]),
+            Ok(count) => match capture {
+                Capture::Streamed => take_output(&shared, &buffer[..count]),
+                Capture::Split => take_head(&shared, &buffer[..count]),
+            },
         }
     }
 }
@@ -843,15 +865,29 @@ fn kill_group(pid: u32) {
     }
 }
 
-/// Runs `command` with the shell in `cwd`, in its own process group. The
-/// deadline covers the pipes too: a background process that keeps stdout open
-/// is killed with the group, and the run counts as a timeout (upstream
-/// `runCommand`).
+/// Runs `command` with the shell in `cwd`, in its own process group, and reads
+/// both pipes as they arrive (upstream `runCommand` for a mutant's check).
 #[allow(
     clippy::disallowed_methods,
     reason = "the child and its process group are waited on, or killed on timeout, before the function returns"
 )]
 pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Result<Ran, Fail> {
+    run_command_with(cwd, command, timeout, Capture::Streamed)
+}
+
+/// Runs `command`, keeping `capture`'s buffers. The deadline covers the pipes:
+/// a background process that keeps stdout open is killed with the group, and
+/// the run counts as a timeout (upstream `runRow`, `spawnSync`).
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child and its process group are waited on, or killed on timeout, before the function returns"
+)]
+pub(crate) fn run_command_with(
+    cwd: &Path,
+    command: &str,
+    timeout: Duration,
+    capture: Capture,
+) -> Result<Ran, Fail> {
     let started = Instant::now();
     let mut process = if cfg!(windows) {
         let mut process = Command::new("cmd");
@@ -877,13 +913,18 @@ pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Resul
     let pid = child.id();
     let guard = crate::signals::on_interrupt(move || kill_group(pid));
     let shared = Arc::new(Mutex::new(Vec::new()));
+    let errors = (capture == Capture::Split).then(|| Arc::new(Mutex::new(Vec::new())));
+    let out_buffer = Arc::clone(&shared);
+    let err_buffer = errors
+        .as_ref()
+        .map_or_else(|| Arc::clone(&shared), Arc::clone);
     let out_reader = child.stdout.take().map(|stream| {
-        let shared = Arc::clone(&shared);
-        std::thread::spawn(move || read_pipe(stream, shared))
+        let shared = Arc::clone(&out_buffer);
+        std::thread::spawn(move || read_pipe(stream, shared, capture))
     });
     let err_reader = child.stderr.take().map(|stream| {
-        let shared = Arc::clone(&shared);
-        std::thread::spawn(move || read_pipe(stream, shared))
+        let shared = Arc::clone(&err_buffer);
+        std::thread::spawn(move || read_pipe(stream, shared, capture))
     });
     let pipes_done = || {
         out_reader
@@ -917,7 +958,12 @@ pub(crate) fn run_command(cwd: &Path, command: &str, timeout: Duration) -> Resul
         }
     }
     drop(guard);
-    let bytes = shared.lock().map(|bytes| bytes.clone()).unwrap_or_default();
+    let mut bytes = shared.lock().map(|bytes| bytes.clone()).unwrap_or_default();
+    if let Some(errors) = &errors
+        && let Ok(tail) = errors.lock()
+    {
+        bytes.extend_from_slice(&tail);
+    }
     Ok(Ran {
         status: status.and_then(|status| status.code()),
         timed_out,
@@ -939,7 +985,7 @@ pub fn run_row(
             "the command for {id} is blank, so there is nothing to run. Set one with 100x verify amend {id} --command \"<cmd>\""
         )));
     }
-    let ran = run_command(root, &command, timeout)?;
+    let ran = run_command_with(root, &command, timeout, Capture::Split)?;
     let verdict = verdict_of(
         row,
         ran.status,
@@ -2374,6 +2420,48 @@ mod tests {
                 .stderr(Stdio::null())
                 .status();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_row_keeps_stdout_before_stderr_as_spawn_sync_does() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut value = row(&[
+            ("id", "row-out"),
+            ("kind", "state"),
+            ("covers", ""),
+            (
+                "command",
+                "printf a; sleep 0.1; printf b >&2; sleep 0.1; printf c",
+            ),
+            ("level", "sampled"),
+        ]);
+        let ran =
+            run_row(temp.path(), &mut value, Duration::from_secs(5), Utc::now()).expect("runs");
+        assert_eq!(ran.output, "acb");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_row_keeps_the_head_of_a_long_run() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut value = row(&[
+            ("id", "row-long"),
+            ("kind", "state"),
+            ("covers", ""),
+            (
+                "command",
+                "printf 'FAIL  long. broke\\n'; yes a | head -c 9000000",
+            ),
+            ("level", "sampled"),
+        ]);
+        let ran =
+            run_row(temp.path(), &mut value, Duration::from_secs(20), Utc::now()).expect("runs");
+        assert!(
+            ran.output.starts_with("FAIL  long. broke\n"),
+            "the head of the output is gone"
+        );
+        assert_eq!(ran.note, "exit 0 but the output has a FAIL line");
     }
 
     #[cfg(unix)]

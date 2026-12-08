@@ -3376,7 +3376,7 @@ fn spawn_shell_command(
         };
         distill_tty_utils::prepend_bundled_git_path(cmd.as_std_mut(), path_base);
         // The 100x shim goes before everything, after the login/system PATH is in place.
-        if super::shell_state::policy_keeps_path(active_policy)
+        if active_policy.is_none_or(|p| p.allows_with_inherit("PATH"))
             && let Some(dir) = distill_x100::harness::shim_dir()
         {
             distill_tty_utils::prepend_child_path(cmd.as_std_mut(), &dir, path_base);

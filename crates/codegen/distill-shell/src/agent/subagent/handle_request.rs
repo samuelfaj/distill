@@ -1321,15 +1321,19 @@ pub(crate) async fn run_shell_child(
             worker_model = Some(route.worker_model);
         }
     }
-    let (mut effective_sampling_config, mut effective_model_id, unavailable_worker) =
-        resolve_effective_model_config(
-            effective_runtime.model.as_deref(),
-            &request.subagent_type,
-            &definition.model,
-            worker_model.as_deref(),
-            &ctx,
-        )
-        .await;
+    let (
+        mut effective_sampling_config,
+        mut effective_model_id,
+        unavailable_worker,
+        mut effective_catalog_entry,
+    ) = resolve_effective_model_config(
+        effective_runtime.model.as_deref(),
+        &request.subagent_type,
+        &definition.model,
+        worker_model.as_deref(),
+        &ctx,
+    )
+    .await;
     let cheap_agent = crate::agent::subagent::cheap_agent_candidate(
         &request,
         !is_wake && resume_source.is_none() && request.resume_from.is_none(),
@@ -1364,6 +1368,7 @@ pub(crate) async fn run_shell_child(
             );
             effective_sampling_config = parent_config;
             effective_model_id = parent_mid;
+            effective_catalog_entry = None;
         }
     }
     if let Some(worker) = unavailable_worker.as_deref() {
@@ -1380,12 +1385,17 @@ pub(crate) async fn run_shell_child(
     let caller_effort_override = request.runtime_overrides.reasoning_effort.is_some();
     // A delegated child that landed on the worker model follows the worker's
     // effort setting, unless the caller, a role or the agent definition set one.
-    let on_worker = worker_model
+    let (on_worker, same_worker_entry) = worker_model
         .as_deref()
         .and_then(|worker| resolve_model_override_to_config(worker, &ctx))
-        .is_some_and(|(_, id)| id == effective_model_id);
+        .map_or((false, true), |(_, id, requested_entry)| {
+            // Old public model IDs can agree even when the two catalog entries share a wire slug.
+            let same_entry =
+                effective_catalog_entry.is_none_or(|entry| std::ptr::eq(entry, requested_entry));
+            (id == effective_model_id, same_entry)
+        });
     let worker_effort = crate::agent::subagent::worker_effort_policy(
-        on_worker,
+        on_worker && same_worker_entry,
         &request,
         &effective_runtime,
         ctx.parent_worker.as_ref(),
@@ -1453,17 +1463,22 @@ pub(crate) async fn run_shell_child(
             }
         }
     }
-    if let Some(Some(level)) = worker_effort
-        && ctx
+    if let Some(Some(level)) = worker_effort {
+        if let Some(entry) = effective_catalog_entry {
+            apply_worker_effort(&mut effective_sampling_config, entry, level, &request.id);
+        } else if ctx
             .models_manager
             .model_supports_reasoning_effort(effective_model_id.0.as_ref())
-    {
-        ctx.models_manager.apply_supported_effort(
-            &mut effective_sampling_config,
-            Some(level),
-            &acp::SessionId::new(request.id.clone()),
-            crate::sampling::EffortTarget::NewSession,
-        );
+        {
+            // Inherited or blocked sampling has no freshly selected entry. Keep its existing
+            // effort behavior instead of treating the requested worker as the selected model.
+            ctx.models_manager.apply_supported_effort(
+                &mut effective_sampling_config,
+                Some(level),
+                &acp::SessionId::new(request.id.clone()),
+                crate::sampling::EffortTarget::NewSession,
+            );
+        }
     }
     if effective_sampling_config.conversation_group_id.is_none() {
         let inherited_group_id = if let Some(parent_chat_state) = ctx.parent_chat_state.as_ref() {

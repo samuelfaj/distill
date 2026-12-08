@@ -1140,20 +1140,28 @@ fn apply_inherited_runtime_defaults(
     }
 }
 
+type ResolvedSubagentSampling<'a> = (
+    distill_sampler::SamplerConfig,
+    acp::ModelId,
+    Option<String>,
+    Option<&'a crate::agent::config::ModelEntry>,
+);
+
 /// Resolve the sampling config and model ID for a subagent. Precedence: `[subagents.models].{agent_name}` config override > explicit `AgentDefinition` model > the worker model for delegated work ([`delegated_worker_model`]) > the parent session's live sampling config (the main model).
 /// Unknown pins warn and fall through. The caller applies runtime model overrides before this runs.
-/// The third value names a requested worker model that could not be pinned, so the child fell back to the parent model.
+/// The third value names a requested worker the child could not use. The fourth
+/// keeps the chosen catalog entry separate from the wire model sent by the sampler.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn resolve_subagent_sampling_config(
+async fn resolve_subagent_sampling_config<'a>(
     agent_name: &str,
     agent_model: &distill_agent::config::ModelOverride,
     worker_model: Option<&str>,
-    ctx: &SubagentSpawnContext,
-) -> (distill_sampler::SamplerConfig, acp::ModelId, Option<String>) {
+    ctx: &'a SubagentSpawnContext,
+) -> ResolvedSubagentSampling<'a> {
     let (parent_config, parent_mid) = read_parent_sampling_config(ctx).await;
     let try_pin = |model_id: &str, source: &'static str, unknown_msg: &'static str| {
         match resolve_model_override_to_config(model_id, ctx) {
-            Some((mut config, canonical_id)) => {
+            Some((mut config, canonical_id, entry)) => {
                 if source != "worker_model" {
                     config
                         .extra_headers
@@ -1166,7 +1174,7 @@ async fn resolve_subagent_sampling_config(
                     &canonical_id,
                     &parent_config,
                 );
-                Some((config, canonical_id))
+                Some((config, canonical_id, entry))
             }
             None => {
                 tracing::warn!(agent = agent_name, model_id, "{unknown_msg}");
@@ -1175,22 +1183,22 @@ async fn resolve_subagent_sampling_config(
         }
     };
     if let Some(model_id) = ctx.subagent_model_overrides.get(agent_name)
-        && let Some((config, id)) = try_pin(
+        && let Some((config, id, entry)) = try_pin(
             model_id,
             "config_override",
             "Subagent model override references unknown model, falling through to inherit",
         )
     {
-        return (config, id, None);
+        return (config, id, None, Some(entry));
     }
     if let ModelOverride::Override(model_id) = agent_model
-        && let Some((config, id)) = try_pin(
+        && let Some((config, id, entry)) = try_pin(
             model_id,
             "agent_definition",
             "Agent definition model references unknown model, falling through to inherit",
         )
     {
-        return (config, id, None);
+        return (config, id, None, Some(entry));
     }
     if worker_model.is_some()
         && !parent_config
@@ -1209,7 +1217,10 @@ async fn resolve_subagent_sampling_config(
         )
         .await;
         match selected {
-            Ok((config, id)) => return (config, acp::ModelId::new(id), None),
+            Ok((config, id)) => {
+                let entry = crate::agent::config::find_model_by_id(&ctx.available_models, &id);
+                return (config, acp::ModelId::new(id), None, entry);
+            }
             Err(_) => {
                 let mut config = parent_config;
                 route.worker = true;
@@ -1217,7 +1228,12 @@ async fn resolve_subagent_sampling_config(
                     .write(&mut config)
                     .expect("serializable account route");
                 crate::agent::account_routing::block_credentials(&mut config);
-                return (config, acp::ModelId::new(route.model().to_owned()), None);
+                return (
+                    config,
+                    acp::ModelId::new(route.model().to_owned()),
+                    None,
+                    None,
+                );
             }
         }
     }
@@ -1228,7 +1244,9 @@ async fn resolve_subagent_sampling_config(
             "worker_model",
             "Worker model unavailable for delegated work, falling through to parent",
         ) {
-            Some((config, id)) if id != parent_mid => return (config, id, None),
+            Some((config, id, entry)) if id != parent_mid => {
+                return (config, id, None, Some(entry));
+            }
             Some(_) => {}
             None => unavailable_worker = Some(worker.to_owned()),
         }
@@ -1247,22 +1265,22 @@ async fn resolve_subagent_sampling_config(
         route.pinned = true;
         let _ = route.write(&mut parent_config);
     }
-    (parent_config, parent_mid, unavailable_worker)
+    (parent_config, parent_mid, unavailable_worker, None)
 }
 /// Resolve a subagent's effective sampling config and model id, honoring the model-resolution precedence.
 /// An explicit `runtime_override_model` is the goal role model or a persona override carried on `effective_runtime.model`.
 /// It is resolved HERE, BEFORE [`resolve_subagent_sampling_config`], where the user `[subagents.models]` pin and `AgentDefinition.model` apply. So a goal/persona override WINS over a user per-agent pin. An override that does not resolve to a known model warns and falls through to the pin path. Extracted from `run_shell_child` so the precedence is unit-testable without spawning a child session.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn resolve_effective_model_config(
+async fn resolve_effective_model_config<'a>(
     runtime_override_model: Option<&str>,
     subagent_type: &str,
     definition_model: &distill_agent::config::ModelOverride,
     worker_model: Option<&str>,
-    ctx: &SubagentSpawnContext,
-) -> (distill_sampler::SamplerConfig, acp::ModelId, Option<String>) {
+    ctx: &'a SubagentSpawnContext,
+) -> ResolvedSubagentSampling<'a> {
     if let Some(model_id) = runtime_override_model {
-        if let Some((config, id)) = resolve_model_override_to_config(model_id, ctx) {
-            return (config, id, None);
+        if let Some((config, id, entry)) = resolve_model_override_to_config(model_id, ctx) {
+            return (config, id, None, Some(entry));
         }
         tracing::warn!(
             model_id,
@@ -1514,12 +1532,16 @@ fn subagent_auth_type(
         distill_chat_state::AuthType::ApiKey
     }
 }
-/// Resolve a model override string (config key or model ID) to a `(SamplerConfig, ModelId)` pair.
-fn resolve_model_override_to_config(
+/// Resolve a model override to its sampler config, ACP model ID and catalog entry.
+fn resolve_model_override_to_config<'a>(
     model_id: &str,
-    ctx: &SubagentSpawnContext,
-) -> Option<(distill_sampler::SamplerConfig, acp::ModelId)> {
-    let entry = crate::agent::config::find_model_by_id(&ctx.available_models, model_id).cloned()?;
+    ctx: &'a SubagentSpawnContext,
+) -> Option<(
+    distill_sampler::SamplerConfig,
+    acp::ModelId,
+    &'a crate::agent::config::ModelEntry,
+)> {
+    let entry = crate::agent::config::find_model_by_id(&ctx.available_models, model_id)?;
     if !entry.info.user_selectable {
         let user_picker_only = ctx
             .agent_config
@@ -1536,11 +1558,11 @@ fn resolve_model_override_to_config(
     };
     let session_key = ctx.auth.as_ref().map(|a| a.key.as_str());
     let has_session_key = session_key.is_some();
-    let mut credentials = resolve_credentials(&entry, session_key);
-    credentials.auth_type = subagent_auth_type(Some(&entry), &ctx.auth_method_id);
+    let mut credentials = resolve_credentials(entry, session_key);
+    credentials.auth_type = subagent_auth_type(Some(entry), &ctx.auth_method_id);
     let resolved_auth_type = credentials.auth_type;
     let mut config = sampling_config_for_model(
-        &entry,
+        entry,
         credentials,
         ctx.alpha_test_key.clone(),
         ctx.sampling_config.client_version.clone(),
@@ -1580,7 +1602,25 @@ fn resolve_model_override_to_config(
             "auth_method_id": ctx.auth_method_id.0.as_ref(),
         })),
     );
-    Some((config, canonical_model_id))
+    Some((config, canonical_model_id, entry))
+}
+
+fn apply_worker_effort(
+    sampling: &mut distill_sampler::SamplerConfig,
+    entry: &crate::agent::config::ModelEntry,
+    effort: distill_sampling_types::ReasoningEffort,
+    session_id: &str,
+) {
+    if entry.info.supports_reasoning_effort {
+        sampling.model = entry.info.model_at(effort).to_owned();
+        sampling.reasoning_effort = Some(effort);
+        tracing::info!(
+            session_id,
+            model = %sampling.model,
+            %effort,
+            "reasoning_effort: applied worker effort"
+        );
+    }
 }
 struct InitialContext {
     source: InitialContextSource,

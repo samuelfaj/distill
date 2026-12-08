@@ -7,6 +7,31 @@ use crate::test_support::lsp_runtime::{ctx_with_toggle, test_gateway};
 use crate::upload::trace::SubagentSpawnedRef;
 use distill_sampling_types::SyntheticReason;
 use distill_tools::implementations::distill::task::backend::ChannelBackend;
+// The older precedence tests inspect the sampler, public model ID, and fallback.
+async fn resolve_subagent_sampling_config(
+    name: &str,
+    model: &distill_agent::config::ModelOverride,
+    worker: Option<&str>,
+    ctx: &SubagentSpawnContext,
+) -> (distill_sampler::SamplerConfig, acp::ModelId, Option<String>) {
+    let (sampling, id, unavailable, _) =
+        super::super::resolve_subagent_sampling_config(name, model, worker, ctx).await;
+    (sampling, id, unavailable)
+}
+
+async fn resolve_effective_model_config(
+    runtime_override: Option<&str>,
+    name: &str,
+    model: &distill_agent::config::ModelOverride,
+    worker: Option<&str>,
+    ctx: &SubagentSpawnContext,
+) -> (distill_sampler::SamplerConfig, acp::ModelId, Option<String>) {
+    let (sampling, id, unavailable, _) =
+        super::super::resolve_effective_model_config(runtime_override, name, model, worker, ctx)
+            .await;
+    (sampling, id, unavailable)
+}
+
 #[test]
 fn normalize_forked_context_strips_project_layout() {
     use distill_sampling_types::conversation::ConversationItem;
@@ -2388,7 +2413,7 @@ fn resolve_model_override_wires_resolver_for_fresh_and_hard_expired_session_keys
         ctx.auth = Some(auth);
         ctx.available_models
             .insert("grok-4.5".to_string(), test_model_entry("grok-4.5"));
-        let (config, _) = resolve_model_override_to_config("grok-4.5", &ctx).unwrap();
+        let (config, _, _) = resolve_model_override_to_config("grok-4.5", &ctx).unwrap();
         assert!(config.bearer_resolver.is_some(), "key={key}");
     }
 }
@@ -2402,7 +2427,7 @@ fn resolve_model_override_to_config_never_strips_a_fallback_key() {
     );
     ctx.auth = None;
     ctx.available_models.insert("grok-4.5".to_string(), test_model_entry("grok-4.5"));
-    let (config, _) = resolve_model_override_to_config("grok-4.5", &ctx).unwrap();
+    let (config, _, _) = resolve_model_override_to_config("grok-4.5", &ctx).unwrap();
     assert_eq!(
             config.bearer_resolver.is_some(),
             config.api_key.is_none(),
@@ -2419,7 +2444,7 @@ fn resolve_model_override_to_config_no_resolver_for_byok_model() {
     let mut byok = test_model_entry("byok-model");
     byok.api_key = Some("sk-byok".to_string());
     ctx.available_models.insert("byok-model".to_string(), byok);
-    let (config, _) = resolve_model_override_to_config("byok-model", &ctx).unwrap();
+    let (config, _, _) = resolve_model_override_to_config("byok-model", &ctx).unwrap();
     assert!(config.bearer_resolver.is_none());
     assert_eq!(config.api_key.as_deref(), Some("sk-byok"));
 }
@@ -2448,7 +2473,7 @@ fn resolve_model_override_preserves_chatgpt_oauth_resolver() {
     let mut model = test_model_entry("subscription-worker");
     model.info.base_url = crate::codex_auth::CODEX_BACKEND_BASE_URL.to_owned();
     ctx.available_models.insert("subscription-worker".to_owned(), model);
-    let (config, _) = resolve_model_override_to_config("subscription-worker", &ctx).unwrap();
+    let (config, _, _) = resolve_model_override_to_config("subscription-worker", &ctx).unwrap();
     assert!(config.bearer_resolver.is_some(), "direct child side-calls must retain OAuth");
     assert!(config.api_key.is_none());
     assert_eq!(config.api_backend, distill_sampler::ApiBackend::Responses);
@@ -2591,6 +2616,64 @@ async fn runtime_override_wins_over_subagents_models_pin_in_precedence_path() {
             "an unknown override falls through to the pin",
         );
 }
+#[tokio::test]
+async fn delegated_worker_effort_uses_the_selected_catalog_entry() {
+    use crate::agent::config::ModelVariant;
+    use distill_agent::config::ModelOverride;
+    use distill_sampling_types::ReasoningEffort;
+
+    let mut ctx = ctx_with_toggle(HashMap::new());
+    for (id, wire_variant, endpoint) in [
+        ("first", "first-low", "https://worker-first.invalid/v1"),
+        ("second", "second-low", "https://worker-second.invalid/v1"),
+    ] {
+        let mut entry = byok_model_entry("shared-worker");
+        entry.info.base_url = endpoint.to_owned();
+        entry.api_base_url = Some(endpoint.to_owned());
+        entry.info.supports_reasoning_effort = true;
+        entry.info.variants = vec![ModelVariant {
+            effort: ReasoningEffort::Low,
+            model_id: wire_variant.to_owned(),
+        }];
+        ctx.available_models.insert(id.to_owned(), entry);
+    }
+    ctx.models_manager = crate::agent::remote_config::ModelsManager::new(
+        None,
+        ctx.available_models.clone(),
+        ctx.model_id.clone(),
+        ctx.auth_manager.clone(),
+        crate::agent::config::Config::default(),
+    );
+    for (requested, actual_key, wire_variant, endpoint) in [
+        ("shared-worker", "first", "first-low", "https://worker-first.invalid/v1"),
+        ("second", "second", "second-low", "https://worker-second.invalid/v1"),
+    ] {
+        let (mut config, _, unavailable, entry) = super::super::resolve_effective_model_config(
+            None,
+            "general-purpose",
+            &ModelOverride::Inherit,
+            Some(requested),
+            &ctx,
+        )
+        .await;
+        assert!(unavailable.is_none());
+        let entry = entry.unwrap();
+        assert!(std::ptr::eq(entry, &ctx.available_models[actual_key]));
+        assert_eq!(config.model, "shared-worker");
+        assert_eq!(config.base_url, endpoint);
+        let headers = config.extra_headers.clone();
+        let api_key = config.api_key.clone();
+
+        apply_worker_effort(&mut config, entry, ReasoningEffort::Low, "worker-session");
+
+        assert_eq!(config.reasoning_effort, Some(ReasoningEffort::Low));
+        assert_eq!(config.model, wire_variant);
+        assert_eq!(config.base_url, endpoint);
+        assert_eq!(config.extra_headers, headers);
+        assert_eq!(config.api_key, api_key);
+    }
+}
+
 /// Work the main model delegates runs on the current worker model, including
 /// resumed children; planning and review stay on the main model, while forks,
 /// explicit models and harness roles keep their established routing.

@@ -909,3 +909,56 @@ fn handler_answers_ext_method_instead_of_dropping() {
         serde_json::from_str(resp.0.get()).expect("typed wire reply");
     assert!(matches!(parsed, AskUserQuestionExtResponse::Cancelled));
 }
+
+/// A supervisor re-authenticates on 77, so an ACP auth_required error must not fall through to generic 1.
+#[test]
+fn auth_required_turn_error_maps_to_sign_in_exit() {
+    let err = acp::Error::auth_required();
+    assert_eq!(super::exit_code_for_turn_error(&err), 77);
+}
+
+/// A 401 that arrives as an internal error still means re-login, not a generic failure.
+#[test]
+fn unauthorized_message_maps_to_sign_in_exit() {
+    let err = acp::Error::internal_error().data(serde_json::json!({
+        "message": "Unauthorized (401) from https://example.test: Invalid or expired credentials",
+        "promptUsage": {},
+    }));
+    assert_eq!(super::exit_code_for_turn_error(&err), 77);
+}
+
+/// A supervisor retries on 75 instead of failing the job on a transient 429.
+#[test]
+fn rate_limited_status_or_code_maps_to_retry_exit() {
+    let status = acp::Error::internal_error()
+        .data(serde_json::json!({"message": "slow down", "http_status": 429}));
+    assert_eq!(super::exit_code_for_turn_error(&status), 75);
+    let coded =
+        acp::Error::new(RATE_LIMITED_ERROR_CODE, "Rate limited".to_string()).data("slow down");
+    assert_eq!(super::exit_code_for_turn_error(&coded), 75);
+}
+
+/// Free usage is a paywall, not a throttle: re-running the same request cannot succeed.
+#[test]
+fn free_usage_exhaustion_wins_over_rate_limit() {
+    let err = acp::Error::new(RATE_LIMITED_ERROR_CODE, "Rate limited".to_string())
+        .data("subscription:free-usage-exhausted quota hit");
+    assert_eq!(super::exit_code_for_turn_error(&err), 4);
+}
+
+/// An unexpected failure keeps the generic exit code scripts already handle.
+#[test]
+fn plain_internal_error_keeps_generic_exit() {
+    let err = acp::Error::internal_error().data("boom");
+    assert_eq!(super::exit_code_for_turn_error(&err), 1);
+}
+
+/// The printed error text must not change: only the exit code tells a supervisor what happened.
+#[test]
+fn headless_exit_display_is_the_message() {
+    let exit = super::HeadlessExit {
+        code: 3,
+        message: "max turns reached".to_string(),
+    };
+    assert_eq!(exit.to_string(), "max turns reached");
+}

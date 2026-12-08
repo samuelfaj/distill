@@ -2147,9 +2147,14 @@ fn main() {
             Some(startup) => startup.user_report(),
             None => format!("Error: {e:#}"),
         };
+        // Headless failures carry their own code so a supervisor can tell retry from re-login.
+        let exit_code = e
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<distill_pager::headless::HeadlessExit>())
+            .map_or(1, |headless| headless.code);
         distill_pager::best_effort_stderr::eprint_line(&report);
         drop(_sentry_guard);
-        std::process::exit(1);
+        std::process::exit(exit_code);
     }
     finalize_span_profile();
 }

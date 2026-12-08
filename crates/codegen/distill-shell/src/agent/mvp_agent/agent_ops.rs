@@ -3465,12 +3465,24 @@ impl MvpAgent {
         state: &acp::SessionModelState,
     ) -> Vec<acp::SessionConfigOption> {
         let inputs = self.session_config_inputs(session_id, state);
-        session_config::build_acp_config_options(
+        let mut options = session_config::build_acp_config_options(
             &state.available_models,
             &inputs.model_id,
             &inputs.effort_options,
             inputs.current_effort,
-        )
+        );
+        if let Some(handle) = session_id.and_then(|id| self.resident_handle(id))
+            && handle.tool_context.subagent_depth == 0
+        {
+            options.push(session_config::execution_mode_option(handle.execution_mode.choice()));
+            session_config::append_worker_options(
+                &mut options,
+                &self.models_manager,
+                &state.available_models,
+                &handle.worker_override,
+            );
+        }
+        options
     }
     /// Resolve an effort selector against `model_id`'s menu (not a fresh session lookup, which
     /// falls back to the global model when the session isn't resident). `session_id` still gates

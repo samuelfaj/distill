@@ -308,6 +308,118 @@ fn execution_modes_replace_each_other_and_persist_without_changing_pins() {
     });
 }
 
+#[test]
+fn acp_execution_mode_select_uses_and_preserves_the_private_mode_contract() {
+    if run_in_isolated_home(
+        "acp_execution_mode_select_uses_and_preserves_the_private_mode_contract",
+    ) {
+        return;
+    }
+    run_local_for_bridge_test(|| async {
+        use acp::Agent as _;
+        use distill_tool_types::ExecutionModeChoice as Choice;
+
+        let agent = agent_with_session();
+        let sid = acp::SessionId::new(SESSION);
+        let root = agent.resident_handle(&sid).unwrap();
+        root.execution_mode.store_auto(ExecutionMode::Normal);
+
+        fn execution_option(options: Vec<acp::SessionConfigOption>) -> serde_json::Value {
+            serde_json::to_value(
+                options
+                    .into_iter()
+                    .find(|option| option.id.0.as_ref() == "execution_mode")
+                    .expect("root session must advertise an execution-mode selector"),
+            )
+            .unwrap()
+        }
+
+        let initial = execution_option(agent.acp_config_options_for_session(&sid).await);
+        assert_eq!(initial["currentValue"], "auto");
+        assert_eq!(initial["type"], "select");
+        assert!(initial.get("category").is_none());
+        let advertised = initial["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|option| option["value"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            advertised,
+            [
+                "auto",
+                "normal",
+                "ultrafast",
+                "ultracode",
+                "ultrasave",
+                "100x"
+            ]
+        );
+
+        for choice in [
+            Choice::Normal,
+            Choice::Ultrafast,
+            Choice::Ultracode,
+            Choice::Ultrasave,
+            Choice::X100,
+            Choice::Auto,
+        ] {
+            let response = agent
+                .set_session_config_option(acp::SetSessionConfigOptionRequest::new(
+                    sid.clone(),
+                    "execution_mode",
+                    choice.id(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(
+                execution_option(response.config_options)["currentValue"],
+                choice.id()
+            );
+            assert_eq!(root.execution_mode.choice(), choice);
+            assert_eq!(
+                crate::extensions::session_ultracode::load_mode(&root.info)
+                    .unwrap()
+                    .0,
+                choice
+            );
+        }
+
+        let error = agent
+            .set_session_config_option(acp::SetSessionConfigOptionRequest::new(
+                sid.clone(),
+                "execution_mode",
+                "invalid",
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, acp::Error::invalid_params().code);
+        assert_eq!(root.execution_mode.choice(), Choice::Auto);
+
+        let params = serde_json::json!({
+            "sessionId": SESSION,
+            "mode": "ultrasave",
+            "operation": "set",
+        });
+        let response = agent
+            .ext_method(acp::ExtRequest::new(
+                crate::extensions::session_ultracode::MODE_SET_METHOD,
+                serde_json::value::to_raw_value(&params).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_str(response.0.get()).unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!({"mode": "ultrasave", "choice": "ultrasave"})
+        );
+        assert_eq!(
+            execution_option(agent.acp_config_options_for_session(&sid).await)["currentValue"],
+            "ultrasave"
+        );
+    });
+}
+
 /// A user's `/mode` that changes the effective mode is one `mode_switched`
 /// fact with the `user` trigger, written to that session's events; a choice
 /// that leaves the effective mode as it was (the same mode again, or Auto,

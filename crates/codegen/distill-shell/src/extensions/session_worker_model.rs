@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{ExtResult, parse_params, to_raw_response};
 use crate::agent::MvpAgent;
-use crate::agent::remote_config::resolve_catalog_key;
 use crate::session::handle::{SessionWorker, SessionWorkerState};
 
 pub const SET_METHOD: &str = "x.ai/session/worker_model/set";
@@ -229,19 +228,28 @@ pub(crate) async fn set_worker(
             .data("Worker configuration can only be changed on the root session"));
     }
     let models_manager = &agent.models_manager;
+    let update_pin = !matches!(update, WorkerUpdate::Effort(_));
     let next = match update {
         WorkerUpdate::Both { model_id, effort } => {
             validated_worker(models_manager, model_id, effort)
         }
         WorkerUpdate::Model(model_id) => {
             let worker = effective_worker(&handle.worker_override);
-            let current_model = worker.model_id.as_ref().and_then(|id| {
-                resolve_catalog_key(&models_manager.models(), &acp::ModelId::new(id.clone()))
-            });
+            let current_model = worker
+                .model_id
+                .as_deref()
+                .and_then(|id| models_manager.worker_catalog_key(id));
+            let model_id = model_id.trim();
+            let model_key = if model_id.is_empty() {
+                None
+            } else {
+                models_manager.worker_catalog_key(model_id)
+            };
+            let model_id = model_key.as_deref().unwrap_or(model_id);
             // Reapplying the current model keeps a valid explicit effort. A different
             // model uses Auto until the client chooses an effort for that model.
             let effort = current_model
-                .filter(|current| current.0.as_ref() == model_id)
+                .filter(|current| current == model_id)
                 .and(parse_effort(Some(&worker.effort))?)
                 .filter(|effort| {
                     models_manager.model_supports_reasoning_effort_value(model_id, *effort)
@@ -254,12 +262,19 @@ pub(crate) async fn set_worker(
             let model_id = worker.model_id.as_deref().ok_or_else(|| {
                 acp::Error::invalid_params().data("Select a worker model before setting its effort")
             })?;
-            validated_worker(models_manager, Some(model_id), Some(effort))
+            let model_key = models_manager.worker_catalog_key(model_id);
+            let validation_id = model_key.as_deref().unwrap_or(model_id);
+            validated_worker(models_manager, Some(validation_id), Some(effort)).map(|next| {
+                next.map(|mut next| {
+                    next.model_id = worker.model_id;
+                    next
+                })
+            })
         }
     }?;
     let pinned = next.is_some();
     *handle.worker_override.write() = next;
-    if let Some(mut config) = handle.chat_state_handle.get_sampling_config().await {
+    if update_pin && let Some(mut config) = handle.chat_state_handle.get_sampling_config().await {
         if pinned {
             config
                 .extra_headers

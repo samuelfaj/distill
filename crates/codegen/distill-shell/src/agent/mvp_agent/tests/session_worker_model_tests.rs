@@ -445,6 +445,128 @@ async fn acp_worker_options_follow_the_selected_model_and_preserve_the_private_c
     clear_config_worker();
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn acp_worker_effort_uses_the_delegated_model_and_preserves_its_routing() {
+    use acp::Agent as _;
+
+    let agent = build_minimal_agent_for_tests();
+    let slug = "shared-worker";
+    for (key, effort) in [
+        ("first-worker-key", ReasoningEffort::Low),
+        ("second-worker-key", ReasoningEffort::High),
+    ] {
+        let mut entry = ModelEntry::fallback(slug, &EndpointsConfig::default());
+        entry.info.supports_reasoning_effort = true;
+        entry.info.reasoning_efforts = vec![effort_option(effort)];
+        agent.models_manager.insert_test_entry(key, entry);
+    }
+    let sid = acp::SessionId::new(SESSION);
+    let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let chat_state = distill_chat_state::ChatStateActor::spawn(
+        Vec::new(),
+        distill_sampling_types::SamplingConfig::default(),
+        Box::new(distill_chat_state::NullChatPersistence),
+        event_tx,
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let mut session = make_test_handle("test-model", false, None);
+    session.info.id = sid.clone();
+    session.chat_state_handle = chat_state.clone();
+    *session.worker_override.write() = Some(SessionWorker {
+        model_id: Some(slug.into()),
+        effort: None,
+    });
+    agent.insert_resident(&sid, session);
+
+    let set_option = |id, value| {
+        agent.set_session_config_option(acp::SetSessionConfigOptionRequest::new(
+            sid.clone(),
+            id,
+            value,
+        ))
+    };
+    let option = |options: &[acp::SessionConfigOption], id: &str| {
+        serde_json::to_value(
+            options
+                .iter()
+                .find(|option| option.id.0.as_ref() == id)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let pin = || async {
+        chat_state
+            .get_sampling_config()
+            .await
+            .unwrap()
+            .extra_headers
+            .get("x-distill-worker-pin")
+            .cloned()
+    };
+
+    let options = agent.acp_config_options_for_session(&sid).await;
+    assert_eq!(
+        option(&options, "worker_model")["currentValue"],
+        "first-worker-key"
+    );
+    let effort = option(&options, "worker_effort");
+    assert_eq!(effort["options"].as_array().unwrap().len(), 2);
+    assert_eq!(effort["options"][1]["value"], "low");
+
+    set_option("worker_effort", "low").await.unwrap();
+    let chosen = stored(&agent).unwrap();
+    assert_eq!(chosen.model_id.as_deref(), Some(slug));
+    assert_eq!(chosen.effort, Some(ReasoningEffort::Low));
+    assert_eq!(
+        pin().await,
+        None,
+        "effort must not replace automatic routing"
+    );
+    invalid_params_message(&set_option("worker_effort", "high").await.unwrap_err());
+    assert_eq!(stored(&agent), Some(chosen));
+
+    set_option("worker_model", "first-worker-key")
+        .await
+        .unwrap();
+    assert_eq!(stored(&agent).unwrap().effort, Some(ReasoningEffort::Low));
+    assert_eq!(pin().await.as_deref(), Some("1"));
+    set_option("worker_effort", "auto").await.unwrap();
+    assert_eq!(
+        pin().await.as_deref(),
+        Some("1"),
+        "effort must not clear an explicit pin"
+    );
+
+    let second = set_option("worker_model", "second-worker-key")
+        .await
+        .unwrap();
+    let effort = option(&second.config_options, "worker_effort");
+    assert_eq!(effort["currentValue"], "auto");
+    assert_eq!(effort["options"].as_array().unwrap().len(), 2);
+    assert_eq!(effort["options"][1]["value"], "high");
+    set_option("worker_effort", "high").await.unwrap();
+    assert_eq!(stored(&agent).unwrap().effort, Some(ReasoningEffort::High));
+
+    set_option("worker_model", slug).await.unwrap();
+    let canonical = stored(&agent).unwrap();
+    assert_eq!(canonical.model_id.as_deref(), Some("first-worker-key"));
+    assert_eq!(canonical.effort, None);
+
+    let legacy = set_worker(&agent, slug.into(), serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(legacy["modelId"], slug);
+    assert_eq!(pin().await.as_deref(), Some("1"));
+    set_worker(&agent, serde_json::Value::Null, serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
+        pin().await,
+        None,
+        "the private clear request still removes its pin"
+    );
+}
+
 /// The prompt must name the worker this session's children run on: the session's
 /// choice beats `[models] worker`, and the session's own main model is no worker,
 /// whether it is named by catalog key or routing slug.

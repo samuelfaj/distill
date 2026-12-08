@@ -4,7 +4,7 @@ use distill_sampling_types::{ReasoningEffort, ReasoningEffortOption};
 use distill_tool_types::ExecutionModeChoice;
 use serde::Serialize;
 
-use crate::agent::remote_config::{ModelsManager, resolve_catalog_key};
+use crate::agent::remote_config::ModelsManager;
 use crate::extensions::session_worker_model::effective_worker;
 use crate::session::handle::SessionWorkerState;
 use crate::session::unified_list::SessionKind;
@@ -233,8 +233,9 @@ pub(crate) fn append_worker_options(
 ) {
     let worker = effective_worker(worker_state);
     let worker_id = worker.model_id.as_deref().map(|id| {
-        let model_id = acp::ModelId::new(id.to_owned());
-        resolve_catalog_key(&models_manager.models(), &model_id).unwrap_or(model_id)
+        models_manager
+            .worker_catalog_key(id)
+            .unwrap_or_else(|| id.to_owned())
     });
     let worker_choices = std::iter::once(acp::SessionConfigSelectOption::new("", "Disabled"))
         .chain(
@@ -252,24 +253,21 @@ pub(crate) fn append_worker_options(
     options.push(acp::SessionConfigOption::select(
         CONFIG_ID_WORKER_MODEL,
         "Worker Model",
-        worker_id
-            .as_ref()
-            .map_or_else(String::new, |id| id.0.to_string()),
+        worker_id.clone().unwrap_or_default(),
         worker_choices,
     ));
 
     let Some(model_id) = worker_id else {
         return;
     };
-    let model_id = model_id.0.as_ref();
-    let raw_efforts = models_manager.model_reasoning_efforts(model_id);
+    let raw_efforts = models_manager.model_reasoning_efforts(&model_id);
     let mut effort_choices = vec![acp::SessionConfigSelectOption::new("auto", "Auto")];
     if raw_efforts.is_empty() {
         effort_choices.extend(
             legacy_session_effort_options()
                 .into_iter()
                 .filter(|effort| {
-                    models_manager.model_supports_reasoning_effort_value(model_id, effort.value)
+                    models_manager.model_supports_reasoning_effort_value(&model_id, effort.value)
                 })
                 .map(|effort| {
                     acp::SessionConfigSelectOption::new(effort.value.to_string(), effort.label)

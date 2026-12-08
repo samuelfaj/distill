@@ -1,8 +1,12 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 use agent_client_protocol as acp;
 use distill_sampling_types::{ReasoningEffort, ReasoningEffortOption};
+use distill_tool_types::ExecutionModeChoice;
 use serde::Serialize;
 
+use crate::agent::remote_config::ModelsManager;
+use crate::extensions::session_worker_model::effective_worker;
+use crate::session::handle::SessionWorkerState;
 use crate::session::unified_list::SessionKind;
 
 pub(crate) const SELECTABLE_REASONING_EFFORTS: [ReasoningEffort; 5] = [
@@ -15,6 +19,33 @@ pub(crate) const SELECTABLE_REASONING_EFFORTS: [ReasoningEffort; 5] = [
 
 pub(crate) const CONFIG_ID_MODEL: &str = "model";
 pub(crate) const CONFIG_ID_REASONING_EFFORT: &str = "reasoning_effort";
+pub(crate) const CONFIG_ID_EXECUTION_MODE: &str = "execution_mode";
+pub(crate) const CONFIG_ID_WORKER_MODEL: &str = "worker_model";
+pub(crate) const CONFIG_ID_WORKER_EFFORT: &str = "worker_effort";
+
+pub(crate) const EXECUTION_MODE_CHOICES: [ExecutionModeChoice; 6] = [
+    ExecutionModeChoice::Auto,
+    ExecutionModeChoice::Normal,
+    ExecutionModeChoice::Ultrafast,
+    ExecutionModeChoice::Ultracode,
+    ExecutionModeChoice::Ultrasave,
+    ExecutionModeChoice::X100,
+];
+
+pub(crate) fn execution_mode_option(choice: ExecutionModeChoice) -> acp::SessionConfigOption {
+    let values = EXECUTION_MODE_CHOICES
+        .into_iter()
+        .map(|mode| acp::SessionConfigSelectOption::new(mode.id(), mode.label()))
+        .collect::<Vec<_>>();
+    // Distill execution modes tune its strategy and cost. ACP clients may use the
+    // "mode" category for their permission or interaction policy.
+    acp::SessionConfigOption::select(
+        CONFIG_ID_EXECUTION_MODE,
+        "Execution Mode",
+        choice.id(),
+        values,
+    )
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -192,6 +223,78 @@ pub(crate) fn build_acp_config_options(
     }
 
     options
+}
+
+pub(crate) fn append_worker_options(
+    options: &mut Vec<acp::SessionConfigOption>,
+    models_manager: &ModelsManager,
+    available_models: &[acp::ModelInfo],
+    worker_state: &SessionWorkerState,
+) {
+    let worker = effective_worker(worker_state);
+    let worker_id = worker.model_id.as_deref().map(|id| {
+        models_manager
+            .worker_catalog_key(id)
+            .unwrap_or_else(|| id.to_owned())
+    });
+    let worker_choices = std::iter::once(acp::SessionConfigSelectOption::new("", "Disabled"))
+        .chain(
+            available_models
+                .iter()
+                .filter(|model| !matches!(model.model_id.0.as_ref(), "" | "auto"))
+                .map(|model| {
+                    acp::SessionConfigSelectOption::new(
+                        model.model_id.0.to_string(),
+                        model_display_name(model),
+                    )
+                }),
+        )
+        .collect::<Vec<_>>();
+    options.push(acp::SessionConfigOption::select(
+        CONFIG_ID_WORKER_MODEL,
+        "Worker Model",
+        worker_id.clone().unwrap_or_default(),
+        worker_choices,
+    ));
+
+    let Some(model_id) = worker_id else {
+        return;
+    };
+    let raw_efforts = models_manager.model_reasoning_efforts(&model_id);
+    let mut effort_choices = vec![acp::SessionConfigSelectOption::new("auto", "Auto")];
+    if raw_efforts.is_empty() {
+        effort_choices.extend(
+            legacy_session_effort_options()
+                .into_iter()
+                .filter(|effort| {
+                    models_manager.model_supports_reasoning_effort_value(&model_id, effort.value)
+                })
+                .map(|effort| {
+                    acp::SessionConfigSelectOption::new(effort.value.to_string(), effort.label)
+                }),
+        );
+    } else {
+        let mut seen = std::collections::HashSet::new();
+        for effort in raw_efforts
+            .into_iter()
+            .filter(|effort| seen.insert(effort.value.to_string()))
+        {
+            let mut choice =
+                acp::SessionConfigSelectOption::new(effort.value.to_string(), effort.label);
+            if let Some(description) = effort.description {
+                choice = choice.description(description);
+            }
+            effort_choices.push(choice);
+        }
+    }
+    if effort_choices.len() > 1 {
+        options.push(acp::SessionConfigOption::select(
+            CONFIG_ID_WORKER_EFFORT,
+            "Worker Effort",
+            worker.effort,
+            effort_choices,
+        ));
+    }
 }
 
 #[cfg(test)]

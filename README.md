@@ -127,6 +127,23 @@ directly:
 /utility-model openrouter-qwen37 auto
 ```
 
+## Use Distill in T3 Code
+
+In T3 Code, open **Settings → Providers → Add provider → Show more → Local ACP
+command**. Enter the absolute path to your Distill executable, add `agent` and
+`stdio` on separate argument rows, and choose **Distill** as the display name.
+Use the executable on the machine that runs the T3 Code server.
+
+Select Distill in the model picker. Its model options include **Execution
+Mode** and **Worker Model**. Choose a worker before setting **Worker Effort**,
+which appears for workers with supported levels. Changing to another worker
+starts its effort at Auto. After changing the worker, reopen the model options
+to refresh its effort choices. When T3 reconnects to a fresh Distill process
+with a different initial worker, you may need to select the effort again.
+
+Use Distill's CLI for account sign-in and its Model tiers screen (`/tiers
+utility`) to select your utility model. [Accounts and local models](docs/local-models.md)
+
 ## Web search
 
 Configure the [OpenRouter Web Plugin or DeepSeek Search & Fetch](docs/web-search.md) for Distill's built-in web tools.

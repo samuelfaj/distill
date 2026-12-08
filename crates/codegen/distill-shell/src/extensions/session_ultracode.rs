@@ -65,12 +65,55 @@ pub(crate) async fn handle_with_config(
         }
         _ => return Err(acp::Error::method_not_found()),
     };
-    let Some(handle) = agent
-        .session_handle_waiting_for_load(&acp::SessionId::new(session_id.as_str()))
-        .await
-    else {
+    let (choice, mode) = update_mode(
+        agent,
+        &acp::SessionId::new(session_id.as_str()),
+        requested_mode,
+        enabled,
+        root,
+    )
+    .await?;
+    if requested_mode.is_some() {
+        to_raw_response(&ModeState {
+            mode,
+            choice: Some(choice),
+        })
+    } else {
+        to_raw_response(&SetSessionUltracodeResponse {
+            enabled: mode == ExecutionMode::Ultracode,
+        })
+    }
+}
+
+/// Apply a fixed user selection from a standard ACP configuration request.
+pub(crate) async fn set_choice(
+    agent: &MvpAgent,
+    session_id: &acp::SessionId,
+    choice: ExecutionModeChoice,
+) -> Result<(), acp::Error> {
+    let config = crate::config::load_effective_config().ok();
+    update_mode(
+        agent,
+        session_id,
+        Some((choice, ExecutionModeOperation::Set)),
+        None,
+        config.as_ref(),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn update_mode(
+    agent: &MvpAgent,
+    session_id: &acp::SessionId,
+    requested_mode: Option<(ExecutionModeChoice, ExecutionModeOperation)>,
+    enabled: Option<bool>,
+    root: Option<&toml::Value>,
+) -> Result<(ExecutionModeChoice, ExecutionMode), acp::Error> {
+    let Some(handle) = agent.session_handle_waiting_for_load(session_id).await else {
         return Err(acp::Error::resource_not_found(Some(format!(
-            "session not found: {session_id}"
+            "session not found: {}",
+            session_id.0
         ))));
     };
     if handle.tool_context.subagent_depth > 0 {
@@ -121,16 +164,7 @@ pub(crate) async fn handle_with_config(
         notify_mode_switch_cache_cost(agent, &handle.info.id, &handle.chat_state_handle, choice)
             .await;
     }
-    if requested_mode.is_some() {
-        to_raw_response(&ModeState {
-            mode,
-            choice: Some(choice),
-        })
-    } else {
-        to_raw_response(&SetSessionUltracodeResponse {
-            enabled: mode == ExecutionMode::Ultracode,
-        })
-    }
+    Ok((choice, mode))
 }
 
 /// Stores a loaded selection into the session's shared mode.

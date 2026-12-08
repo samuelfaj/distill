@@ -3967,9 +3967,18 @@ pub(crate) fn find_model_by_id<'a>(
     models: &'a IndexMap<String, ModelEntry>,
     model_id: &str,
 ) -> Option<&'a ModelEntry> {
-    models
-        .get(model_id)
-        .or_else(|| models.values().find(|m| m.info.has_model_id(model_id)))
+    find_model_with_key_by_id(models, model_id).map(|(_, model)| model)
+}
+
+pub(crate) fn find_model_with_key_by_id<'a>(
+    models: &'a IndexMap<String, ModelEntry>,
+    model_id: &str,
+) -> Option<(&'a String, &'a ModelEntry)> {
+    models.get_key_value(model_id).or_else(|| {
+        models
+            .iter()
+            .find(|(_, model)| model.info.has_model_id(model_id))
+    })
 }
 
 /// Resolve a configured model's catalog key from its key or routing id.

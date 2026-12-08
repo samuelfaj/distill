@@ -187,20 +187,95 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     }
     let request: SetSessionWorkerModelRequest = parse_params(args)?;
     let session_id = acp::SessionId::new(request.session_id.as_str());
-    let Some(handle) = agent.session_handle_waiting_for_load(&session_id).await else {
-        return Err(acp::Error::resource_not_found(Some(format!(
-            "session not found: {}",
-            request.session_id
-        ))));
-    };
-    let next = validated_worker(
-        &agent.models_manager,
-        request.model_id.as_deref(),
-        request.effort.as_deref(),
-    )?;
+    let worker = set_worker(
+        agent,
+        &session_id,
+        WorkerUpdate::Both {
+            model_id: request.model_id.as_deref(),
+            effort: request.effort.as_deref(),
+        },
+    )
+    .await?;
+    to_raw_response(&worker)
+}
+
+pub(crate) enum WorkerUpdate<'a> {
+    Both {
+        model_id: Option<&'a str>,
+        effort: Option<&'a str>,
+    },
+    Model(&'a str),
+    Effort(&'a str),
+}
+
+pub(crate) async fn set_worker(
+    agent: &MvpAgent,
+    session_id: &acp::SessionId,
+    update: WorkerUpdate<'_>,
+) -> Result<EffectiveWorker, acp::Error> {
+    let missing_session =
+        || acp::Error::resource_not_found(Some(format!("session not found: {}", session_id.0)));
+    agent
+        .session_handle_waiting_for_load(session_id)
+        .await
+        .ok_or_else(missing_session)?;
+    let _config_guard = agent.config_mutation_lock(session_id).lock_owned().await;
+    let handle = agent
+        .resident_handle(session_id)
+        .ok_or_else(missing_session)?;
+    if !matches!(update, WorkerUpdate::Both { .. }) && handle.tool_context.subagent_depth > 0 {
+        return Err(acp::Error::invalid_params()
+            .data("Worker configuration can only be changed on the root session"));
+    }
+    let models_manager = &agent.models_manager;
+    let update_pin = !matches!(update, WorkerUpdate::Effort(_));
+    let next = match update {
+        WorkerUpdate::Both { model_id, effort } => {
+            validated_worker(models_manager, model_id, effort)
+        }
+        WorkerUpdate::Model(model_id) => {
+            let worker = effective_worker(&handle.worker_override);
+            let current_model = worker
+                .model_id
+                .as_deref()
+                .and_then(|id| models_manager.worker_catalog_key(id));
+            let model_id = model_id.trim();
+            let model_key = if model_id.is_empty() {
+                None
+            } else {
+                models_manager.worker_catalog_key(model_id)
+            };
+            let model_id = model_key.as_deref().unwrap_or(model_id);
+            // Reapplying the current model keeps a valid explicit effort. A different
+            // model uses Auto until the client chooses an effort for that model.
+            let effort = current_model
+                .filter(|current| current == model_id)
+                .and(parse_effort(Some(&worker.effort))?)
+                .filter(|effort| {
+                    models_manager.model_supports_reasoning_effort_value(model_id, *effort)
+                })
+                .map(|effort| effort.to_string());
+            validated_worker(models_manager, Some(model_id), effort.as_deref())
+        }
+        WorkerUpdate::Effort(effort) => {
+            let worker = effective_worker(&handle.worker_override);
+            let model_id = worker.model_id.as_deref().ok_or_else(|| {
+                acp::Error::invalid_params().data("Select a worker model before setting its effort")
+            })?;
+            let model_key = models_manager.worker_catalog_key(model_id);
+            let validation_id = model_key.as_deref().unwrap_or(model_id);
+            validated_worker(models_manager, Some(validation_id), Some(effort)).map(|next| {
+                next.map(|mut next| {
+                    next.model_id = worker.model_id;
+                    next
+                })
+            })
+        }
+    }?;
+    let pinned = next.is_some();
     *handle.worker_override.write() = next;
-    if let Some(mut config) = handle.chat_state_handle.get_sampling_config().await {
-        if request.model_id.is_some() {
+    if update_pin && let Some(mut config) = handle.chat_state_handle.get_sampling_config().await {
+        if pinned {
             config
                 .extra_headers
                 .insert("x-distill-worker-pin".into(), "1".into());
@@ -212,7 +287,7 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     let _ = handle
         .cmd_tx
         .send(crate::session::SessionCommand::RefreshWorkerPrompt);
-    to_raw_response(&effective_worker(&handle.worker_override))
+    Ok(effective_worker(&handle.worker_override))
 }
 
 /// `Ok(None)` clears the override; validation failures leave the session untouched.

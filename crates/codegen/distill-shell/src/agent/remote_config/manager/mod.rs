@@ -437,6 +437,12 @@ impl ModelsManager {
         self.inner.catalog.read().models.clone()
     }
 
+    /// Resolve a worker using the same exact-key, then first-slug lookup as delegation.
+    pub(crate) fn worker_catalog_key(&self, model_id: &str) -> Option<String> {
+        let catalog = self.inner.catalog.read();
+        config::find_model_with_key_by_id(&catalog.models, model_id).map(|(key, _)| key.clone())
+    }
+
     /// One name without cloning the catalog, for callers on a hot path.
     pub fn display_name(&self, id: &str) -> Option<String> {
         self.inner

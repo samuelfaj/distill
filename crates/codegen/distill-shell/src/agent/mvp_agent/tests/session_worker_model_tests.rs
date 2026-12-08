@@ -329,6 +329,244 @@ async fn set_worker_model_rejects_unknown_models_and_unsupported_efforts() {
     clear_config_worker();
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn acp_worker_options_follow_the_selected_model_and_preserve_the_private_contract() {
+    use acp::Agent as _;
+
+    let agent = agent_with_session();
+    let sid = acp::SessionId::new(SESSION);
+    let other_id = acp::SessionId::new("other-worker-model-sess");
+    let mut other = make_test_handle("test-model", false, None);
+    other.info.id = other_id.clone();
+    agent.insert_resident(&other_id, other);
+    pin_config_worker(None, None);
+
+    let set_option = |config, value| {
+        agent.set_session_config_option(acp::SetSessionConfigOptionRequest::new(
+            sid.clone(),
+            config,
+            value,
+        ))
+    };
+    let option = |options: Vec<acp::SessionConfigOption>, id: &str| {
+        options
+            .into_iter()
+            .find(|option| option.id.0.as_ref() == id)
+            .map(|option| serde_json::to_value(option).unwrap())
+    };
+    let initial = agent.acp_config_options_for_session(&sid).await;
+    assert!(option(initial.clone(), "worker_effort").is_none());
+    let worker = option(initial, "worker_model").unwrap();
+    assert_eq!(worker["currentValue"], "");
+    assert!(worker.get("category").is_none());
+    let worker_values = worker["options"].as_array().unwrap();
+    assert!(worker_values.iter().any(|choice| choice["value"] == ""));
+    assert!(
+        worker_values
+            .iter()
+            .any(|choice| choice["value"] == "effort-worker")
+    );
+    assert!(worker_values.iter().all(|choice| choice["value"] != "auto"));
+
+    let selected = set_option("worker_model", "effort-worker").await.unwrap();
+    let effort = option(selected.config_options, "worker_effort").unwrap();
+    assert_eq!(effort["currentValue"], "auto");
+    assert!(effort.get("category").is_none());
+    let values = effort["options"].as_array().unwrap();
+    let offered = values
+        .iter()
+        .map(|choice| choice["value"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(offered, ["auto", "low", "high"]);
+
+    let reply = set_option("worker_effort", "high").await.unwrap();
+    assert_eq!(
+        option(reply.config_options, "worker_effort").unwrap()["currentValue"],
+        "high"
+    );
+    let same_model = set_option("worker_model", "effort-worker").await.unwrap();
+    assert_eq!(
+        option(same_model.config_options, "worker_effort").unwrap()["currentValue"],
+        "high",
+        "reselecting a worker keeps a supported effort",
+    );
+    let err = set_option("worker_effort", "medium").await.unwrap_err();
+    assert!(invalid_params_message(&err).contains("medium"));
+    let err = set_option("worker_model", "missing").await.unwrap_err();
+    assert!(invalid_params_message(&err).contains("missing"));
+    assert_eq!(
+        stored(&agent),
+        Some(SessionWorker {
+            model_id: Some("effort-worker".into()),
+            effort: Some(ReasoningEffort::High),
+        })
+    );
+    let other_opts = agent.acp_config_options_for_session(&other_id).await;
+    assert_eq!(
+        option(other_opts, "worker_model").unwrap()["currentValue"],
+        ""
+    );
+
+    let plain = set_option("worker_model", "plain-worker").await.unwrap();
+    assert!(option(plain.config_options, "worker_effort").is_none());
+    assert_eq!(stored(&agent).unwrap().effort, None);
+    let disabled = set_option("worker_model", "").await.unwrap();
+    assert_eq!(
+        option(disabled.config_options, "worker_model").unwrap()["currentValue"],
+        ""
+    );
+    assert_eq!(
+        stored(&agent),
+        Some(SessionWorker {
+            model_id: None,
+            effort: None
+        })
+    );
+    invalid_params_message(&set_option("worker_effort", "high").await.unwrap_err());
+
+    let legacy = agent
+        .ext_method(set_request(serde_json::json!({
+            "sessionId": SESSION,
+            "modelId": "effort-worker",
+            "effort": "low",
+        })))
+        .await
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(legacy.0.get()).unwrap();
+    assert_eq!(
+        reply,
+        serde_json::json!({"modelId": "effort-worker", "effort": "low", "source": "session"})
+    );
+    let options = agent.acp_config_options_for_session(&sid).await;
+    assert_eq!(
+        option(options, "worker_effort").unwrap()["currentValue"],
+        "low"
+    );
+    clear_config_worker();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn acp_worker_effort_uses_the_delegated_model_and_preserves_its_routing() {
+    use acp::Agent as _;
+
+    let agent = build_minimal_agent_for_tests();
+    let slug = "shared-worker";
+    for (key, effort) in [
+        ("first-worker-key", ReasoningEffort::Low),
+        ("second-worker-key", ReasoningEffort::High),
+    ] {
+        let mut entry = ModelEntry::fallback(slug, &EndpointsConfig::default());
+        entry.info.supports_reasoning_effort = true;
+        entry.info.reasoning_efforts = vec![effort_option(effort)];
+        agent.models_manager.insert_test_entry(key, entry);
+    }
+    let sid = acp::SessionId::new(SESSION);
+    let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let chat_state = distill_chat_state::ChatStateActor::spawn(
+        Vec::new(),
+        distill_sampling_types::SamplingConfig::default(),
+        Box::new(distill_chat_state::NullChatPersistence),
+        event_tx,
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let mut session = make_test_handle("test-model", false, None);
+    session.info.id = sid.clone();
+    session.chat_state_handle = chat_state.clone();
+    *session.worker_override.write() = Some(SessionWorker {
+        model_id: Some(slug.into()),
+        effort: None,
+    });
+    agent.insert_resident(&sid, session);
+
+    let set_option = |id, value| {
+        agent.set_session_config_option(acp::SetSessionConfigOptionRequest::new(
+            sid.clone(),
+            id,
+            value,
+        ))
+    };
+    let option = |options: &[acp::SessionConfigOption], id: &str| {
+        serde_json::to_value(
+            options
+                .iter()
+                .find(|option| option.id.0.as_ref() == id)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let pin = || async {
+        chat_state
+            .get_sampling_config()
+            .await
+            .unwrap()
+            .extra_headers
+            .get("x-distill-worker-pin")
+            .cloned()
+    };
+
+    let options = agent.acp_config_options_for_session(&sid).await;
+    assert_eq!(
+        option(&options, "worker_model")["currentValue"],
+        "first-worker-key"
+    );
+    let effort = option(&options, "worker_effort");
+    assert_eq!(effort["options"].as_array().unwrap().len(), 2);
+    assert_eq!(effort["options"][1]["value"], "low");
+
+    set_option("worker_effort", "low").await.unwrap();
+    let chosen = stored(&agent).unwrap();
+    assert_eq!(chosen.model_id.as_deref(), Some(slug));
+    assert_eq!(chosen.effort, Some(ReasoningEffort::Low));
+    assert_eq!(
+        pin().await,
+        None,
+        "effort must not replace automatic routing"
+    );
+    invalid_params_message(&set_option("worker_effort", "high").await.unwrap_err());
+    assert_eq!(stored(&agent), Some(chosen));
+
+    set_option("worker_model", "first-worker-key")
+        .await
+        .unwrap();
+    assert_eq!(stored(&agent).unwrap().effort, Some(ReasoningEffort::Low));
+    assert_eq!(pin().await.as_deref(), Some("1"));
+    set_option("worker_effort", "auto").await.unwrap();
+    assert_eq!(
+        pin().await.as_deref(),
+        Some("1"),
+        "effort must not clear an explicit pin"
+    );
+
+    let second = set_option("worker_model", "second-worker-key")
+        .await
+        .unwrap();
+    let effort = option(&second.config_options, "worker_effort");
+    assert_eq!(effort["currentValue"], "auto");
+    assert_eq!(effort["options"].as_array().unwrap().len(), 2);
+    assert_eq!(effort["options"][1]["value"], "high");
+    set_option("worker_effort", "high").await.unwrap();
+    assert_eq!(stored(&agent).unwrap().effort, Some(ReasoningEffort::High));
+
+    set_option("worker_model", slug).await.unwrap();
+    let canonical = stored(&agent).unwrap();
+    assert_eq!(canonical.model_id.as_deref(), Some("first-worker-key"));
+    assert_eq!(canonical.effort, None);
+
+    let legacy = set_worker(&agent, slug.into(), serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(legacy["modelId"], slug);
+    assert_eq!(pin().await.as_deref(), Some("1"));
+    set_worker(&agent, serde_json::Value::Null, serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
+        pin().await,
+        None,
+        "the private clear request still removes its pin"
+    );
+}
+
 /// The prompt must name the worker this session's children run on: the session's
 /// choice beats `[models] worker`, and the session's own main model is no worker,
 /// whether it is named by catalog key or routing slug.

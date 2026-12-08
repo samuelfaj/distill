@@ -346,7 +346,8 @@ impl MockInferenceServer {
             .set(conversations);
     }
 
-    /// Each violation once: those recorded, then every script not served through or never opened.
+    /// Each violation once: those recorded, then every script not served through, over-served or
+    /// never opened.
     #[must_use]
     pub fn script_violations(&self) -> Vec<ScriptViolation> {
         self.state.overrides.conversation_scripts().violations()

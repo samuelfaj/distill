@@ -27,6 +27,45 @@ A hook is a shell command or HTTP endpoint that Grok calls when a specific lifec
 
 ---
 
+## Example: Format Files After Edits
+
+Every write or edit tool that changes one file names it in its `toolInput`, so one `PostToolUse` hook can format the file just changed. `apply_patch` is left out: its input is a patch body that can span many files, so there is no single path to format.
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "write|search_replace|edit|hashline_edit",
+        "hooks": [
+          { "type": "command", "command": "bin/format-edited.sh" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Save the script as `bin/format-edited.sh` in the workspace root (hooks run there) and make it executable (`chmod +x`):
+
+```sh
+#!/bin/sh
+# Formats the file a write/edit tool just changed. Runs in the workspace root.
+f=$(jq -r '.toolInput.file_path // .toolInput.filePath // empty' 2>/dev/null)
+[ -n "$f" ] || exit 0
+case "$f" in
+  *.rs) command -v rustfmt >/dev/null && rustfmt --edition 2024 "$f" 2>/dev/null ;;
+  *.ts|*.tsx|*.js|*.json|*.md) command -v prettier >/dev/null && prettier --write "$f" >/dev/null 2>&1 ;;
+esac
+exit 0
+```
+
+`edit` (the OpenCode flavor of the tool) spells the field `filePath`, so the script reads both. Set `--edition` to your crate's edition; rustfmt otherwise reads it from `rustfmt.toml`. A formatter missing from `PATH`, or one whose toolchain has no `rustfmt` component, leaves the file untouched: the hook is a no-op, and hook failures fail open, so formatting never blocks the tool call. Keep the trailing `exit 0` — a hook that exits 2 feeds its stderr to the model instead.
+
+The model does not see what the formatter changed. Its next `search_replace` on that file can miss text the formatter moved, and a whole-file `write` over it is refused until the file is read again, so prefer formatters whose output rarely differs from what the model writes.
+
+---
+
 ## Quick Start
 
 1. Create the hooks directory:

@@ -34,10 +34,14 @@ fn dead_stderr() -> std::io::PipeWriter {
     writer
 }
 
-/// Run once with a live stderr to confirm the invocation exits 1 and writes a line starting with
-/// each of `expected_lines`, then again with a dead stderr and assert it still exits 1 instead of
-/// dying by signal.
-fn assert_exit_error_survives_dead_stderr(args: &[&str], expected_lines: &[&str]) {
+/// Run once with a live stderr to confirm the invocation exits `expected_code` and writes a line
+/// starting with each of `expected_lines`, then again with a dead stderr and assert it still exits
+/// `expected_code` instead of dying by signal.
+fn assert_exit_error_survives_dead_stderr(
+    args: &[&str],
+    expected_code: i32,
+    expected_lines: &[&str],
+) {
     let home = tempfile::tempdir().unwrap();
 
     let control = grok_command(home.path(), args)
@@ -47,8 +51,8 @@ fn assert_exit_error_survives_dead_stderr(args: &[&str], expected_lines: &[&str]
     let control_stderr = String::from_utf8_lossy(&control.stderr);
     assert_eq!(
         control.status.code(),
-        Some(1),
-        "control run {args:?} must exit 1\nstderr:\n{control_stderr}"
+        Some(expected_code),
+        "control run {args:?} must exit {expected_code}\nstderr:\n{control_stderr}"
     );
     for expected in expected_lines {
         // Line-anchored so `main()`'s `Error: `-prefixed copy cannot stand in for the emitter's line.
@@ -64,8 +68,8 @@ fn assert_exit_error_survives_dead_stderr(args: &[&str], expected_lines: &[&str]
         .expect("spawn run with dead stderr");
     assert_eq!(
         status.code(),
-        Some(1),
-        "{args:?} reporting to a dead stderr must still exit 1, got {status}"
+        Some(expected_code),
+        "{args:?} reporting to a dead stderr must still exit {expected_code}, got {status}"
     );
 }
 
@@ -73,6 +77,7 @@ fn assert_exit_error_survives_dead_stderr(args: &[&str], expected_lines: &[&str]
 fn exit_error_report_survives_dead_stderr() {
     assert_exit_error_survives_dead_stderr(
         &["--memory-flush"],
+        1,
         &["Error: --memory-flush without a prompt"],
     );
 }
@@ -87,6 +92,7 @@ fn headless_error_report_survives_dead_stderr() {
             "plain",
             "--include-partial-messages",
         ],
+        77,
         &["warning: --include-partial-messages", "Not signed in"],
     );
 }

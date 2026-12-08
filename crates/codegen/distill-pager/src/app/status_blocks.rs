@@ -220,6 +220,7 @@ pub(crate) fn session_usage_block_text(
                 cache_break.changed_kind.as_deref(),
                 cache_break.secs_since_previous,
                 cache_break.settings_changed,
+                &cache_break.changed_settings,
                 cache_break.cache_lifetime_secs,
             )
         ));
@@ -303,16 +304,31 @@ fn format_cache_break(
     changed_kind: Option<&str>,
     secs_since_previous: u64,
     settings_changed: bool,
+    changed_settings: &[String],
     cache_lifetime_secs: Option<u64>,
 ) -> String {
     let gap = format_duration(std::time::Duration::from_secs(secs_since_previous));
+    let named = changed_settings.join(", ");
+    // A record from before the report named them only says that some setting moved.
+    let what = if named.is_empty() {
+        "tools or settings".to_owned()
+    } else {
+        named
+    };
+    let also = if changed_settings.is_empty() {
+        String::new()
+    } else {
+        format!(", {what} also changed")
+    };
     match (first_changed_index, changed_kind) {
         (Some(index), Some(kind)) => {
-            format!("item {index} ({kind}) changed · {gap} after the previous call")
+            format!("item {index} ({kind}) changed{also} · {gap} after the previous call")
         }
-        (Some(index), None) => format!("item {index} changed · {gap} after the previous call"),
+        (Some(index), None) => {
+            format!("item {index} changed{also} · {gap} after the previous call")
+        }
         (None, _) if settings_changed => {
-            format!("tools or settings changed (items intact) · {gap} after the previous call")
+            format!("{what} changed (items intact) · {gap} after the previous call")
         }
         (None, _) if cache_lifetime_secs.is_some_and(|lifetime| secs_since_previous < lifetime) => {
             format!("items intact, not expired (request changed or evicted) · {gap} after the previous call")
@@ -510,12 +526,37 @@ mod tests {
         let text = session_usage_block_text(&usage);
         assert!(!text.contains("expired (prefix intact)"), "{text}");
         assert!(text.contains("not expired"), "{text}");
+        // A record from an older shell names no setting: keep the old wording rather than invent one.
         if let Some(cache_break) = usage.last_cache_break.as_mut() {
             cache_break.settings_changed = true;
         }
         let text = session_usage_block_text(&usage);
         assert!(
             text.contains("  Cache break:    tools or settings changed (items intact) · 3.0s"),
+            "{text}"
+        );
+        // Named settings say what to undo; a break that also moved an item keeps item first.
+        if let Some(cache_break) = usage.last_cache_break.as_mut() {
+            cache_break.changed_settings = vec!["model".into(), "reasoning_effort".into()];
+            cache_break.first_changed_index = Some(12);
+            cache_break.changed_kind = Some("tool_result".into());
+        }
+        let text = session_usage_block_text(&usage);
+        assert!(
+            text.contains(
+                "  Cache break:    item 12 (tool_result) changed, model, reasoning_effort also changed · 3.0s"
+            ),
+            "{text}"
+        );
+        if let Some(cache_break) = usage.last_cache_break.as_mut() {
+            cache_break.first_changed_index = None;
+            cache_break.changed_kind = None;
+        }
+        let text = session_usage_block_text(&usage);
+        assert!(
+            text.contains(
+                "  Cache break:    model, reasoning_effort changed (items intact) · 3.0s"
+            ),
             "{text}"
         );
     }

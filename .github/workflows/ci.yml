@@ -1,0 +1,52 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install build dependencies (Linux)
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config cmake clang libssl-dev libasound2-dev libdbus-1-dev
+      - name: Install pinned Protocol Buffers compiler (Linux)
+        env:
+          DISTILL_PLATFORM: linux-x86_64
+        run: |
+          python3 - <<'PYCODE'
+          import hashlib, io, json, os, pathlib, urllib.request, zipfile
+          spec = json.loads(pathlib.Path('bin/protoc').read_text().split('\n', 1)[1])['platforms'][os.environ['DISTILL_PLATFORM']]
+          data = urllib.request.urlopen(spec['providers'][0]['url']).read()
+          assert hashlib.sha256(data).hexdigest() == spec['digest'], 'protoc checksum mismatch'
+          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'protoc'
+          zipfile.ZipFile(io.BytesIO(data)).extractall(root)
+          protoc = root / 'bin/protoc'
+          protoc.chmod(0o755)
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              env.write(f'PROTOC={protoc}\n')
+          PYCODE
+      - name: Install Rust
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      # scripts/gate.py needs tomllib (Python 3.11+); ubuntu-22.04 ships 3.10.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test the quality gate
+        run: python3 tests/test_gate.py
+      - name: Run the quality gate
+        run: python3 scripts/gate.py --base origin/${{ github.base_ref }}

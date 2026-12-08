@@ -356,6 +356,10 @@ pub struct CacheBreak {
     /// The tools sent beside the items changed (a part of `settings_changed`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tools_changed: bool,
+    /// Which request settings changed, in a fixed order (`tools`, `deferred_tools`, `model`,
+    /// `reasoning_effort`, `max_output_tokens`); empty on records written before the split.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_settings: Vec<String>,
     /// The request answers a round that ended with an appended reminder.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_reminder: bool,
@@ -1448,5 +1452,19 @@ mod tests {
         }))
         .expect("old row parses");
         assert_eq!(row.cache_lifetime_secs, None);
+
+        // A break written before the report named the settings still parses, and an empty list
+        // is not written back.
+        let old_break: CacheBreak = serde_json::from_value(serde_json::json!({
+            "secsSincePrevious": 400, "settingsChanged": true
+        }))
+        .expect("old break parses");
+        assert!(old_break.settings_changed && old_break.changed_settings.is_empty());
+        assert!(
+            serde_json::to_value(&old_break)
+                .unwrap()
+                .get("changedSettings")
+                .is_none()
+        );
     }
 }

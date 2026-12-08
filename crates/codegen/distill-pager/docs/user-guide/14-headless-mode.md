@@ -559,12 +559,20 @@ grok -p "Run the test suite" --yolo
 
 ## Exit Codes
 
-| Code | Meaning                              |
-| ---- | ------------------------------------ |
-| `0`  | Success. The prompt completed normally |
-| `1`  | Error. Authentication failure, network error, or runtime error |
-| `130` | Interrupted by SIGINT (Ctrl+C)                                   |
-| `143` | Terminated by SIGTERM                                            |
+| Code | Meaning                              | Supervisor action |
+| ---- | ------------------------------------ | ----------------- |
+| `0`  | The turn completed normally          | Continue |
+| `1`  | Any other failure                    | Inspect the error report |
+| `2`  | Invalid command-line usage, or the version policy rejects this build | Fix the invocation or install an allowed version |
+| `3`  | `--max-turns` reached                | Treat as an incomplete result; raise the limit or split the task |
+| `4`  | Usage quota exhausted (free usage)   | Stop; retrying will not help |
+| `75` | Rate limited (HTTP 429)              | Retry later with backoff |
+| `77` | Not signed in, or credentials expired | Sign in again, then rerun |
+| `78` | Configuration error                  | Fix `config.toml`, then rerun |
+| `130` | Interrupted by SIGINT (Ctrl+C)      | Resume the session if needed |
+| `143` | Terminated by SIGTERM               | Resume the session if needed |
+
+Only headless prompt runs (`-p`/`--single`, `--prompt-json`, `--prompt-file`) return `3`, `4`, `75`, `77` and `78`; other commands use `0`, `1` or `2`.
 
 ---
 

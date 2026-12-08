@@ -104,7 +104,8 @@ pub(crate) struct ScriptEntry {
     pub(crate) failures: Vec<Failure>,
 }
 
-/// The last entry repeats once the script is served through, so there is always one to answer from.
+/// The last entry answers a request that arrives once the script is served through, so the run under
+/// test does not hang; the replay reports that extra answer as an overrun.
 #[derive(Debug, Clone)]
 pub(crate) struct ScriptEntries {
     earlier: Vec<ScriptEntry>,
@@ -368,6 +369,12 @@ pub enum ScriptViolation {
         superseded: usize,
         entry_count: usize,
     },
+    Overrun {
+        conversation: usize,
+        /// Every reply the script answered with, repeats of the last entry included.
+        replies_served: usize,
+        entry_count: usize,
+    },
     Unopened {
         expected: String,
     },
@@ -409,6 +416,14 @@ impl fmt::Display for ScriptViolation {
                 }
                 Ok(())
             }
+            ScriptViolation::Overrun {
+                conversation,
+                replies_served,
+                entry_count,
+            } => write!(
+                f,
+                "conversation {conversation}: {replies_served} replies served from a script of {entry_count} entries; the last entry answered again"
+            ),
             ScriptViolation::Unopened { expected } => {
                 write!(f, "no conversation opened with {expected:?}")
             }

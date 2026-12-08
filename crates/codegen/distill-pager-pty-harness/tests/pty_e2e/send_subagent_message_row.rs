@@ -82,7 +82,9 @@ impl SendMessageScenario {
                         "description": "hold until released",
                     }),
                 )])
-                .reply("CHILD_DONE"),
+                .reply("CHILD_DONE")
+                // The queued message is delivered once that turn ends and starts a second child turn.
+                .reply("CHILD_QUEUE_DONE"),
         ]);
 
         let binary = pager_binary().expect("resolve pager binary");

@@ -185,13 +185,49 @@ fn request_after_a_reply_starts_the_next_entry() {
 }
 
 #[test]
-fn last_reply_repeats_once_the_script_is_served_through() {
-    let respond = chat_scripts(vec![Conversation::nth(1).reply("ONE")]);
+fn last_reply_answers_past_the_script_and_the_overrun_is_reported() {
+    let replay = ConversationReplay::default();
+    replay.set(vec![Conversation::nth(1).reply("ONE")]);
+    let body = |turns: Vec<Value>| chat_body("s", &DISTILL_TOOLS, turns);
 
-    let first = respond(ConversationId::nth(1), vec![]);
-    let next_turn = respond(ConversationId::nth(1), chat_turn("ONE", "more").to_vec());
+    let first = respond(&replay, ConversationId::nth(1), &body(vec![]));
+    let past_the_end = respond(
+        &replay,
+        ConversationId::nth(1),
+        &body(chat_turn("ONE", "more").to_vec()),
+    );
 
-    assert_eq!([reply("ONE"), reply("ONE")], [first, next_turn]);
+    assert_eq!(
+        (
+            Some(reply("ONE")),
+            Some(reply("ONE")),
+            vec![ScriptViolation::Overrun {
+                conversation: 1,
+                replies_served: 2,
+                entry_count: 1,
+            }],
+        ),
+        (first, past_the_end, replay.violations())
+    );
+}
+
+#[test]
+fn script_consumed_exactly_is_reported_clean() {
+    let replay = ConversationReplay::default();
+    replay.set(vec![Conversation::nth(1).reply("ONE").reply("TWO")]);
+    let body = |turns: Vec<Value>| chat_body("s", &DISTILL_TOOLS, turns);
+
+    let first = respond(&replay, ConversationId::nth(1), &body(vec![]));
+    let second = respond(
+        &replay,
+        ConversationId::nth(1),
+        &body(chat_turn("ONE", "more").to_vec()),
+    );
+
+    assert_eq!(
+        (Some(reply("ONE")), Some(reply("TWO")), Vec::new()),
+        (first, second, replay.violations())
+    );
 }
 
 #[test]

@@ -23,6 +23,7 @@ use distill_shell::extensions::memory::MemoryFlushResponse;
 use distill_shell::extensions::task::{CancelSubagentRequest, KillTaskRequest};
 use distill_shell::sampling::error::{
     RATE_LIMITED_ERROR_CODE, error_detail_from_data, format_rate_limited_user_message,
+    is_free_usage_exhausted_error,
 };
 use distill_shell::sampling::types::{
     REASONING_EFFORT_META_KEY, parse_canonical_effort_token, reasoning_effort_meta_value,
@@ -882,6 +883,59 @@ async fn send_headless_prompt(
     acp_send(request, acp_tx).await
 }
 
+/// Failed headless run that carries the process exit code a supervising script acts on.
+#[derive(Debug)]
+pub struct HeadlessExit {
+    pub code: i32,
+    message: String,
+}
+
+impl std::fmt::Display for HeadlessExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HeadlessExit {}
+
+/// Exit code for a failed turn: a supervisor retries rate limits, re-authenticates on 401, and stops on quota exhaustion.
+pub fn exit_code_for_turn_error(err: &acp::Error) -> i32 {
+    let status = error_http_status(err);
+    let detail = err.data.as_ref().and_then(error_detail_from_data);
+    if detail.as_deref().is_some_and(is_free_usage_exhausted_error) || status == Some(402) {
+        4
+    } else if i32::from(err.code) == RATE_LIMITED_ERROR_CODE || status == Some(429) {
+        75
+    } else if i32::from(err.code) == i32::from(acp::Error::auth_required().code)
+        || status == Some(401)
+    {
+        77
+    } else {
+        1
+    }
+}
+
+/// HTTP status for an ACP turn error: explicit `http_status` first, then a 4xx/5xx status in the message text.
+fn error_http_status(err: &acp::Error) -> Option<u16> {
+    if let Some(data) = err.data.as_ref() {
+        if let Some(status) = data.get("http_status").and_then(|v| v.as_u64()) {
+            return u16::try_from(status).ok();
+        }
+        let from_text = data
+            .get("message")
+            .and_then(|v| v.as_str())
+            .and_then(crate::app::error_display::parse_http_status)
+            .or_else(|| {
+                data.as_str()
+                    .and_then(crate::app::error_display::parse_http_status)
+            });
+        if from_text.is_some() {
+            return from_text;
+        }
+    }
+    crate::app::error_display::parse_http_status(&err.message)
+}
+
 /// Run a headless single-turn prompt: spawn the agent, drive the ACP lifecycle, stream to stdout.
 pub async fn run_single_turn(
     prompt: Option<HeadlessPrompt>,
@@ -907,10 +961,15 @@ pub async fn run_single_turn(
     }
 
     let t_spawn = Instant::now();
-    let raw_config = distill_shell::config::load_effective_config()
-        .map_err(|e| anyhow::anyhow!("Failed to load config: {e}"))?;
-    let mut agent_config = AgentConfig::new_from_toml_cfg(&raw_config)
-        .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
+    let raw_config = distill_shell::config::load_effective_config().map_err(|e| HeadlessExit {
+        code: 78,
+        message: format!("Failed to load config: {e}"),
+    })?;
+    let mut agent_config =
+        AgentConfig::new_from_toml_cfg(&raw_config).map_err(|e| HeadlessExit {
+            code: 78,
+            message: format!("Failed to create agent config: {e}"),
+        })?;
 
     // Only canonical tokens are stamped early; remapped menu ids need the post-session catalog resolve below
     if let Some(ref token) = options.reasoning_effort
@@ -1529,7 +1588,11 @@ pub async fn run_single_turn(
             if is_max_turns {
                 emitter.on_max_turns();
                 emitter.on_end(&stop_reason, sid, rid);
-                Err(anyhow::anyhow!("max turns reached"))
+                Err(HeadlessExit {
+                    code: 3,
+                    message: "max turns reached".to_string(),
+                }
+                .into())
             } else {
                 emitter.on_end(&stop_reason, sid, rid);
                 Ok(())
@@ -1559,7 +1622,11 @@ pub async fn run_single_turn(
                 (distill_shell::sampling::error::stop_reason_for_turn_error(&err) == "MaxTokens")
                     .then_some("max_tokens");
             emitter.on_error(&msg, stop_reason_override);
-            Err(anyhow::anyhow!("{msg}"))
+            Err(HeadlessExit {
+                code: exit_code_for_turn_error(&err),
+                message: msg,
+            }
+            .into())
         }
         None => Ok(()),
     };

@@ -1199,6 +1199,32 @@ async fn dropping_the_server_with_an_unserved_script_panics() {
 }
 
 #[tokio::test]
+#[should_panic(expected = "conversation 1: 2 replies served from a script of 1 entries")]
+async fn dropping_the_server_after_an_over_consumed_script_panics() {
+    let server = MockInferenceServer::start().await.unwrap();
+    server.set_conversations(vec![Conversation::nth(1).reply("ONE")]);
+    let mut second = chat_body("s");
+    second["messages"].as_array_mut().unwrap().extend([
+        json!({ "role": "assistant", "content": "ONE" }),
+        json!({ "role": "user", "content": "more" }),
+    ]);
+
+    let first = post_chat_turn(&server, "s").await;
+    let past_the_end =
+        read_foreground_body(&server, InferenceEndpoint::ChatCompletions, "turn", second).await;
+
+    assert_eq!(
+        ("ONE", "ONE", StatusCode::OK),
+        (
+            chat_stream_text(&first).as_str(),
+            chat_stream_text(&past_the_end.1).as_str(),
+            past_the_end.0
+        )
+    );
+    drop(server);
+}
+
+#[tokio::test]
 async fn finishing_the_scripts_reports_them_once_and_disarms_the_drop_check() {
     let server = MockInferenceServer::start().await.unwrap();
     server.set_conversations(vec![Conversation::nth(1).reply("never reached")]);

@@ -241,6 +241,10 @@ struct ReplayingScript {
     superseded: BTreeSet<usize>,
     progress: Progress,
     failures: Vec<EntryFailures>,
+    /// Every reply answered, resends and repeats of the last entry included.
+    replies_served: usize,
+    /// A fresh request met a served-through script and the last entry answered it again.
+    overran: bool,
 }
 
 impl ReplayingScript {
@@ -256,6 +260,8 @@ impl ReplayingScript {
             superseded: BTreeSet::new(),
             progress: Progress::Unserved,
             failures,
+            replies_served: 0,
+            overran: false,
         }
     }
 
@@ -263,10 +269,14 @@ impl ReplayingScript {
     fn serve(&mut self, request: &ScriptRequest) -> Option<ServedRequest> {
         let mut violations = Vec::new();
         violations.extend(self.run_pending_check(request));
-        if !self.repeats_last_reply(request) {
+        let resend = self.repeats_last_reply(request);
+        if !resend {
             self.admit();
         }
         let step = self.next_step(request)?;
+        if !resend && matches!(&self.progress, Progress::Replied { next: None, .. }) {
+            self.overran = true;
+        }
         self.record(&step, request);
         let entry = self.entries.at(step.entry_index());
         let hold = entry.stall;
@@ -461,7 +471,7 @@ impl ReplayingScript {
 
     fn record(&mut self, step: &NextStep, request: &ScriptRequest) {
         match step {
-            NextStep::RepeatReply { .. } => {}
+            NextStep::RepeatReply { .. } => self.replies_served += 1,
             NextStep::Failure {
                 entry_index,
                 failure_index,
@@ -490,6 +500,7 @@ impl ReplayingScript {
             }
             NextStep::Reply { entry_index, .. } | NextStep::NotOffered { entry_index, .. } => {
                 self.accounted.insert(*entry_index);
+                self.replies_served += 1;
                 self.progress = Progress::Replied {
                     entry_index: *entry_index,
                     taken_by: request.body_hash,
@@ -504,6 +515,15 @@ impl ReplayingScript {
             conversation: conversation.number(),
             replies_served: self.accounted.len() - self.superseded.len(),
             superseded: self.superseded.len(),
+            entry_count: self.entries.len(),
+        })
+    }
+
+    /// The last entry answered a request the script had nothing left for; reported once.
+    fn overrun(&self, conversation: ConversationId) -> Option<ScriptViolation> {
+        self.overran.then_some(ScriptViolation::Overrun {
+            conversation: conversation.number(),
+            replies_served: self.replies_served,
             entry_count: self.entries.len(),
         })
     }
@@ -552,6 +572,11 @@ impl ReplayState {
                 self.scripts
                     .iter()
                     .filter_map(|(conversation, script)| script.unfinished(*conversation)),
+            )
+            .chain(
+                self.scripts
+                    .iter()
+                    .filter_map(|(conversation, script)| script.overrun(*conversation)),
             )
             .chain(
                 self.waiting

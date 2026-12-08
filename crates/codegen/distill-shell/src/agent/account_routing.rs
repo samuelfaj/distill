@@ -8,7 +8,7 @@ use crate::accounts::{
 use anyhow::{Result, anyhow, ensure};
 use chrono::{Duration, Utc};
 use distill_sampler::SamplerConfig;
-use distill_sampling_types::ConversationItem;
+use distill_sampling_types::{ConversationItem, ReasoningEffort};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -71,6 +71,18 @@ impl AccountRoute {
             (None, None) => self.model() == other.model(),
             (left, right) => left == right,
         }
+    }
+    fn is_unpinned_auto_worker(&self) -> bool {
+        self.worker && self.option_id.is_some() && !self.pinned
+    }
+    fn same_auto_worker(&self, other: &Self) -> bool {
+        self.is_unpinned_auto_worker()
+            && other.is_unpinned_auto_worker()
+            && self.option_id == other.option_id
+            && self.account_id == other.account_id
+            && self.worker_credential == other.worker_credential
+            && self.using_worker_fallback == other.using_worker_fallback
+            && self.model() == other.model()
     }
     pub(crate) fn model(&self) -> &str {
         if self.worker && self.using_worker_fallback {
@@ -641,7 +653,7 @@ pub(crate) async fn config_for_route(
     route: &AccountRoute,
 ) -> Result<SamplerConfig> {
     let mut route = route.clone();
-    if route.worker && route.option_id.is_some() && !route.pinned {
+    if route.is_unpinned_auto_worker() {
         let model = find_model_by_id(models, route.model())
             .filter(|model| model.info.user_selectable)
             .ok_or_else(|| anyhow!("Worker model is unavailable"))?;
@@ -673,9 +685,14 @@ pub(crate) async fn config_for_route(
         };
     }
     let mut config = model_config_for_route(store, models, previous, &route)?;
-    if previous.base_url == config.base_url
-        && AccountRoute::read(&previous.extra_headers)?
-            .is_some_and(|old| old.same_credential(&route))
+    let previous_route = if previous.base_url == config.base_url {
+        AccountRoute::read(&previous.extra_headers)?
+    } else {
+        None
+    };
+    if previous_route
+        .as_ref()
+        .is_some_and(|old| old.same_credential(&route))
     {
         config.extra_headers.extend(
             previous
@@ -686,7 +703,70 @@ pub(crate) async fn config_for_route(
         );
     }
     restore_credentials(store, models, &mut config).await?;
+    // The route admits a model and its credential authority, but may use a
+    // different wire model at each effort level. Keep the proven variant only
+    // after readmitting the same worker with the same provider and credentials.
+    if route.is_unpinned_auto_worker()
+        && previous.base_url == config.base_url
+        && AccountRoute::read(&previous.extra_headers)
+            .ok()
+            .flatten()
+            .is_some_and(|old| old.same_auto_worker(&route))
+        && !previous.extra_headers.contains_key(PIN_HEADER)
+        && previous.api_backend == config.api_backend
+        && previous.auth_scheme == config.auth_scheme
+        && previous.mtls_cert_dir == config.mtls_cert_dir
+        && same_worker_credential_identity(previous, &config, &route)
+        && let Some(model) = find_model_by_id(models, route.model())
+        && let Some(effort) = worker_wire_effort(model, previous)
+    {
+        config.model = model.info.model_at(effort).to_owned();
+        config.reasoning_effort = Some(effort);
+    }
     Ok(config)
+}
+
+fn same_worker_credential_identity(
+    previous: &SamplerConfig,
+    next: &SamplerConfig,
+    route: &AccountRoute,
+) -> bool {
+    let model_owned = route.credential_account().is_none();
+    let same_headers = |left: &SamplerConfig, right: &SamplerConfig| {
+        left.extra_headers
+            .iter()
+            .filter(|(name, _)| is_identity_anchor(name) || model_owned && model_auth_header(name))
+            .all(|(name, value)| right.extra_headers.get(name) == Some(value))
+    };
+    same_headers(previous, next)
+        && same_headers(next, previous)
+        && (!model_owned
+            || (previous.api_key == next.api_key
+                && previous.env_http_headers == next.env_http_headers))
+}
+
+fn model_auth_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("x-api-key")
+}
+
+fn worker_wire_effort(model: &ModelEntry, config: &SamplerConfig) -> Option<ReasoningEffort> {
+    let effort = config.reasoning_effort?;
+    let info = model.info();
+    let allowed = if info.reasoning_efforts.is_empty() {
+        matches!(
+            effort,
+            ReasoningEffort::Low
+                | ReasoningEffort::Medium
+                | ReasoningEffort::High
+                | ReasoningEffort::Xhigh
+        )
+    } else {
+        info.reasoning_efforts
+            .iter()
+            .any(|option| option.value == effort)
+    };
+    (info.supports_reasoning_effort && allowed && info.model_at(effort) == config.model)
+        .then_some(effort)
 }
 
 fn model_config_for_route(
@@ -905,14 +985,16 @@ pub(crate) async fn restore_credentials(
     let Some(account_id) = route.credential_account() else {
         let model = find_model_by_id(models, route.model())
             .filter(|model| {
-                model.info.base_url == config.base_url && model.info.model == config.model
+                model.info.base_url == config.base_url
+                    && (model.info.model == config.model
+                        || (route.is_unpinned_auto_worker()
+                            && !config.extra_headers.contains_key(PIN_HEADER)
+                            && model.info.api_backend == config.api_backend
+                            && worker_wire_effort(model, config).is_some()))
             })
             .ok_or_else(|| anyhow!("Worker model or endpoint changed"))?;
         // Rehydrate only this catalog entry's credentials, including on a live
         // reconstruction where the chat state supplies no trusted bearer.
-        let auth_header = |name: &str| {
-            name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("x-api-key")
-        };
         config
             .extra_headers
             .retain(|name, _| !credential_header(name));
@@ -921,13 +1003,13 @@ pub(crate) async fn restore_credentials(
                 .info
                 .extra_headers
                 .iter()
-                .filter(|(name, _)| auth_header(name))
+                .filter(|(name, _)| model_auth_header(name))
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
         config.env_http_headers = model.info.env_http_headers.clone();
         config
             .env_http_headers
-            .retain(|name, _| !credential_header(name) || auth_header(name));
+            .retain(|name, _| !credential_header(name) || model_auth_header(name));
         config.bearer_resolver = None;
         config.attribution_callback = None;
         config.auth_scheme = model.info.auth_scheme;
@@ -943,11 +1025,11 @@ pub(crate) async fn restore_credentials(
                 || config
                     .extra_headers
                     .iter()
-                    .any(|(name, value)| auth_header(name) && !value.trim().is_empty())
+                    .any(|(name, value)| model_auth_header(name) && !value.trim().is_empty())
                 || config
                     .env_http_headers
                     .iter()
-                    .any(|(name, var)| auth_header(name)
+                    .any(|(name, var)| model_auth_header(name)
                         && std::env::var(var).is_ok_and(|v| !v.trim().is_empty())),
             "Worker model has no usable credential"
         );

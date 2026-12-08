@@ -204,6 +204,172 @@ impl NamedAccounts {
 
 #[test]
 #[serial_test::serial]
+fn account_routing_readmits_only_the_same_worker_effort_variant() {
+    isolated(
+        "agent::account_routing::tests::account_routing_readmits_only_the_same_worker_effort_variant",
+        || {
+            use crate::agent::config::ModelVariant;
+            use distill_sampling_types::{ApiBackend, ReasoningEffortOption};
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            tokio::task::LocalSet::new().block_on(&runtime, async {
+                let mut fixture = NamedAccounts::new(crate::codex_auth::CODEX_INFERENCE_BASE_URL);
+                let mut routing = fixture.store.load_routing().unwrap();
+                for option in &mut routing.options {
+                    option.main_model = "gpt-6.1-sol".into();
+                    option.worker_model = Some("gpt-6-luna".into());
+                }
+                fixture.store.save_routing(&routing).unwrap();
+                let first = route_for_option(&routing.options[0], true);
+                let second = route_for_option(&routing.options[1], true);
+                let mut unavailable = first.clone();
+                unavailable.account_id = "missing-account".into();
+
+                for model_owned in [false, true] {
+                    let model = fixture.models.get_mut("gpt-6-luna").unwrap();
+                    model.info.supports_reasoning_effort = true;
+                    model.info.variants = vec![ModelVariant {
+                        effort: ReasoningEffort::Low,
+                        model_id: "luna-low".into(),
+                    }];
+                    if model_owned {
+                        // Models with the legacy effort flag have no explicit menu.
+                        model.info.reasoning_efforts.clear();
+                        model.info.base_url = "https://worker.invalid/v1".into();
+                        model.api_key = Some("fixture-worker-key".into());
+                    } else {
+                        // Account authentication canonicalizes this trusted catalog URL.
+                        model.info.base_url = format!(
+                            "{}/",
+                            crate::codex_auth::CODEX_INFERENCE_BASE_URL.trim_end_matches('/')
+                        );
+                        model.info.reasoning_efforts = vec![ReasoningEffortOption {
+                            id: "low".into(),
+                            value: ReasoningEffort::Low,
+                            label: "Low".into(),
+                            description: None,
+                            default: false,
+                        }];
+                    }
+                    let mut previous =
+                        config_for_route(&fixture.store, &fixture.models, &fixture.base(), &first)
+                            .await
+                            .unwrap();
+                    previous.model = "luna-low".into();
+                    previous.reasoning_effort = Some(ReasoningEffort::Low);
+
+                    let readmitted = config_for_routes(
+                        &fixture.store,
+                        &fixture.models,
+                        &previous,
+                        std::slice::from_ref(&first),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(readmitted.model, "luna-low");
+                    assert_eq!(readmitted.reasoning_effort, Some(ReasoningEffort::Low));
+                    assert_eq!(readmitted.base_url, previous.base_url);
+                    let admitted = AccountRoute::read(&readmitted.extra_headers)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(admitted.option_id, first.option_id);
+                    assert_eq!(admitted.account_id, "one");
+                    assert!(admitted.is_unpinned_auto_worker());
+                    assert!(!readmitted.extra_headers.contains_key(PIN_HEADER));
+                    assert!(
+                        !readmitted
+                            .extra_headers
+                            .contains_key("x-distill-worker-pin")
+                    );
+
+                    let fallback = config_for_routes(
+                        &fixture.store,
+                        &fixture.models,
+                        &previous,
+                        &[unavailable.clone(), second.clone()],
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(fallback.model, "gpt-6-luna");
+                    assert_eq!(fallback.reasoning_effort, None);
+                    let fallback_route = AccountRoute::read(&fallback.extra_headers)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(fallback_route.account_id, "two");
+                    assert!(fallback_route.is_unpinned_auto_worker());
+                    assert!(!fallback.extra_headers.contains_key(PIN_HEADER));
+                    assert!(!fallback.extra_headers.contains_key("x-distill-worker-pin"));
+                    if model_owned {
+                        assert_eq!(admitted.worker_credential, WorkerCredential::Model);
+                        assert_eq!(fallback_route.worker_credential, WorkerCredential::Model);
+                        assert_eq!(readmitted.api_key.as_deref(), Some("fixture-worker-key"));
+                        assert_eq!(fallback.api_key.as_deref(), Some("fixture-worker-key"));
+                        let mut reconstructed = readmitted.clone();
+                        reconstructed.api_key = None;
+                        restore_credentials(&fixture.store, &fixture.models, &mut reconstructed)
+                            .await
+                            .unwrap();
+                        assert_eq!(reconstructed.api_key.as_deref(), Some("fixture-worker-key"));
+                        for (wire, endpoint, backend) in [
+                            (
+                                "foreign-model",
+                                reconstructed.base_url.as_str(),
+                                ApiBackend::Responses,
+                            ),
+                            (
+                                "luna-low",
+                                "https://foreign.invalid/v1",
+                                ApiBackend::Responses,
+                            ),
+                            (
+                                "luna-low",
+                                reconstructed.base_url.as_str(),
+                                ApiBackend::Messages,
+                            ),
+                        ] {
+                            let mut foreign = SamplerConfig {
+                                model: wire.into(),
+                                base_url: endpoint.into(),
+                                api_backend: backend,
+                                api_key: None,
+                                ..reconstructed.clone()
+                            };
+                            assert!(
+                                restore_credentials(&fixture.store, &fixture.models, &mut foreign)
+                                    .await
+                                    .is_err()
+                            );
+                            assert!(foreign.api_key.is_none());
+                        }
+                    } else {
+                        assert_eq!(
+                            readmitted
+                                .bearer_resolver
+                                .unwrap()
+                                .current_bearer()
+                                .as_deref(),
+                            Some("one-token"),
+                        );
+                        assert_eq!(
+                            fallback
+                                .bearer_resolver
+                                .unwrap()
+                                .current_bearer()
+                                .as_deref(),
+                            Some("two-token"),
+                        );
+                    }
+                }
+            });
+        },
+    );
+}
+
+#[test]
+#[serial_test::serial]
 fn account_routing_order_unknown_highest_and_disabled_account_selection() {
     crate::agent::account_routing::tests::isolated(
         "agent::account_routing::tests::account_routing_order_unknown_highest_and_disabled_account_selection",

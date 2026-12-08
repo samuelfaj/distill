@@ -1,0 +1,110 @@
+[
+ {
+  "mode": "ultrasave",
+  "rc": 0,
+  "wall_s": 1164.9,
+  "auth_unchanged": true,
+  "cost_usd": 2.0739,
+  "cost_by_model": {
+   "claude-sonnet-5-5": 2.0739
+  },
+  "cost_basis": "list",
+  "opus_calls": 0,
+  "sonnet_calls": 51,
+  "other_calls": {
+   "nvidia/nemotron-3.5-lightning": 2
+  },
+  "delegations": 0,
+  "hands_on_reminders": 0,
+  "total_tokens": 5420326,
+  "stop": "end_turn",
+  "ending": "h won't survive a reboot.\n\nI stopped the temporary test server and removed my screenshots."
+ },
+ {
+  "mode": "ultrafast",
+  "rc": 0,
+  "wall_s": 722.7,
+  "auth_unchanged": true,
+  "cost_usd": 2.0222,
+  "cost_by_model": {
+   "claude-opus-5-5": 2.0222
+  },
+  "cost_basis": "list",
+  "opus_calls": 23,
+  "sonnet_calls": 0,
+  "other_calls": {
+   "nvidia/nemotron-3.5-lightning": 1
+  },
+  "delegations": 0,
+  "hands_on_reminders": 0,
+  "total_tokens": 1729257,
+  "stop": "end_turn",
+  "ending": "arency level. Fading each particle on its own would need a custom shader; I left that out."
+ },
+ {
+  "mode": "ultracode",
+  "rc": 0,
+  "wall_s": 3240.9,
+  "auth_unchanged": true,
+  "cost_usd": 5.0712,
+  "cost_by_model": {
+   "claude-opus-5-5": 1.5412,
+   "claude-sonnet-5-5": 3.53
+  },
+  "cost_basis": "list",
+  "opus_calls": 21,
+  "sonnet_calls": 51,
+  "other_calls": {
+   "nvidia/nemotron-3.5-lightning": 3
+  },
+  "delegations": 4,
+  "hands_on_reminders": 0,
+  "total_tokens": 7199962,
+  "stop": "end_turn",
+  "ending": "fel-frames/`. The workspace also has `node_modules/` from the build, with no `.gitignore`."
+ },
+ {
+  "mode": "auto",
+  "rc": 0,
+  "wall_s": 1484.2,
+  "auth_unchanged": true,
+  "cost_usd": 2.3053,
+  "cost_by_model": {
+   "claude-opus-5-5": 0.6131,
+   "claude-sonnet-5-5": 1.6922
+  },
+  "cost_basis": "list",
+  "opus_calls": 5,
+  "sonnet_calls": 31,
+  "other_calls": {
+   "nvidia/nemotron-3.5-lightning": 3
+  },
+  "delegations": 1,
+  "hands_on_reminders": 0,
+  "total_tokens": 3207607,
+  "stop": "end_turn",
+  "ending": "apture.mjs`). Add `?capture` to the page URL to stop the real-time loop for frame capture."
+ },
+ {
+  "mode": "normal",
+  "rc": 0,
+  "wall_s": 2487.9,
+  "auth_unchanged": true,
+  "cost_usd": 4.0268,
+  "cost_by_model": {
+   "claude-opus-5-5": 0.8332,
+   "claude-sonnet-5-5": 3.1936
+  },
+  "cost_basis": "list",
+  "opus_calls": 11,
+  "sonnet_calls": 48,
+  "other_calls": {
+   "nvidia/nemotron-3.5-lightning": 3
+  },
+  "delegations": 3,
+  "hands_on_reminders": 0,
+  "total_tokens": 5563974,
+  "stop": "end_turn",
+  "ending": "here was no room inside the island edge for Haussmann blocks, so that bank has trees only."
+ }
+]

@@ -111,12 +111,9 @@ async fn first_prompt_projection_uses_the_incoming_request() {
             !envelope.contains("/skills/seo-audit/SKILL.md"),
             "{envelope}"
         );
-        assert!(envelope.contains("<other_skills"), "{envelope}");
-        assert!(
-            envelope.contains("seo-audit"),
-            "omitted skills stay listed by name"
-        );
-        assert!(envelope.contains("Full catalog index for recovery"));
+        assert!(!envelope.contains("<other_skills"), "{envelope}");
+        assert!(!envelope.contains("seo-audit"), "omitted skills stay out of the prompt");
+        assert!(envelope.contains("full catalog index at"), "{envelope}");
     })
     .await;
 }
@@ -248,9 +245,9 @@ async fn a_large_mid_session_discovery_is_narrowed_to_the_request() {
         let narrowed = actor.jev_narrow_skill_announcement(&text, &delta).await;
         assert!(narrowed.contains("/repo/.claude/skills/repo-03/SKILL.md"), "{narrowed}");
         assert!(!narrowed.contains("/repo/.claude/skills/repo-05/SKILL.md"), "{narrowed}");
-        assert!(narrowed.contains("<other_skills"), "{narrowed}");
-        assert!(narrowed.contains("repo-05"), "omitted skills stay listed by name");
-        assert!(narrowed.contains("Full catalog index for recovery"), "{narrowed}");
+        assert!(!narrowed.contains("<other_skills"), "{narrowed}");
+        assert!(!narrowed.contains("repo-05"), "omitted skills stay out of the prompt");
+        assert!(narrowed.contains("full catalog index at"), "{narrowed}");
         assert!(narrowed.len() < text.len());
     })
     .await;
@@ -1020,7 +1017,7 @@ async fn ultrasave_narrows_descriptors_but_preserves_pins_and_catalog_recovery()
         assert_eq!(normal.rows.matches("/skills/").count(), 8);
         assert_eq!(saved.rows.matches("/skills/").count(), 4);
         assert!(saved.envelope.len() < normal.envelope.len());
-        assert!(saved.envelope.contains("Full catalog index for recovery"));
+        assert!(saved.envelope.contains("full catalog index at"));
         assert_eq!(actor.tool_bridge_handle().slash_skills().await.len(), SKILLS.len());
 
         actor.chat_state_handle.replace_conversation(vec![

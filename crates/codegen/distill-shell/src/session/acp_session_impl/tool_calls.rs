@@ -2,8 +2,10 @@
 //! Tool-call execution for `SessionActor`: a `#[path]` child of `acp_session`.
 use super::hooks::RewriteProblem;
 use super::*;
+use crate::extensions::notification::{PromptUsage, ticks_to_usd};
 use distill_hooks::result::HookDecision;
 use futures::StreamExt;
+use std::time::Duration;
 use tracing::Instrument;
 #[path = "script_tool_calls.rs"]
 pub(super) mod script_tool_calls;
@@ -38,6 +40,60 @@ fn is_mcp_create_pull_request(tool_name: &str) -> bool {
         None => tool_name == "create_pull_request",
     }
 }
+/// Compact token count for the usage meter: integers under 1000, one decimal
+/// for thousands, two for millions.
+fn format_usage_tokens(tokens: u64) -> String {
+    if tokens < 1_000 {
+        tokens.to_string()
+    } else if tokens < 1_000_000 {
+        format!("{:.1}K", tokens as f64 / 1_000.0)
+    } else {
+        format!("{:.2}M", tokens as f64 / 1_000_000.0)
+    }
+}
+
+/// Elapsed time for the usage meter: `Ns`, `Mm Ss`, or `Hh Mm`.
+fn format_usage_elapsed(elapsed: Duration) -> String {
+    let total_secs = elapsed.as_secs();
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else if mins > 0 {
+        format!("{mins}m {secs}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// One usage line per model request, appended after the tool results so the
+/// prefix stays cacheable.
+fn format_usage_meter(
+    request: u32,
+    context_tokens: Option<u64>,
+    input: u64,
+    cached: u64,
+    output: u64,
+    cost_usd: Option<f64>,
+    elapsed: Duration,
+) -> String {
+    let session = input.saturating_add(output);
+    let cached_pct = (input > 0).then(|| (cached as f64 * 100.0 / input as f64).round() as u64);
+    let context = context_tokens
+        .map(|tokens| format!("context {} tokens, ", format_usage_tokens(tokens)))
+        .unwrap_or_default();
+    let cached = cached_pct
+        .map(|pct| format!(" ({pct}% cached)"))
+        .unwrap_or_default();
+    let cost = cost_usd.map_or_else(|| "unknown".to_string(), |usd| format!("${usd:.2}"));
+    format!(
+        "Usage meter: request {request}, {context}session {} tokens{cached}, cost {cost}, elapsed {}.",
+        format_usage_tokens(session),
+        format_usage_elapsed(elapsed),
+    )
+}
+
 /// An MCP tool that returned an error result routes to `PostToolUseFailure`
 /// instead of `PostToolUse`. Built-in logical errors (a non-zero
 /// `run_terminal_command` exit, a file-not-found) stay on `PostToolUse`.
@@ -380,6 +436,31 @@ pub(super) struct BridgeToolSuccess<'a> {
     pub model_output_override: Option<String>,
 }
 impl SessionActor {
+    /// Appends the usage meter before the model's next request in this turn.
+    pub(super) async fn push_usage_meter(&self, request: u32) {
+        let totals = self
+            .chat_state_handle
+            .try_get_session_usage()
+            .await
+            .ok()
+            .map(|ledger| PromptUsage::from(&ledger).totals);
+        let context_tokens = self
+            .chat_state_handle
+            .try_get_estimated_total_tokens()
+            .await;
+        self.push_system_reminder(&format_usage_meter(
+            request,
+            context_tokens,
+            totals.as_ref().map_or(0, |t| t.input_tokens),
+            totals.as_ref().map_or(0, |t| t.cached_read_tokens),
+            totals.as_ref().map_or(0, |t| t.output_tokens),
+            totals
+                .as_ref()
+                .and_then(|t| t.cost_usd_ticks)
+                .map(ticks_to_usd),
+            self.session_start.elapsed(),
+        ));
+    }
     /// Merge the canonical `x.ai/tool` identity envelope into a tool-call event's `_meta`, resolving the tool from the live toolset by wire name.
     pub(super) fn stamp_tool_meta(
         &self,
@@ -3909,5 +3990,66 @@ mod wait_interrupt_tests {
         );
         drop(new);
         assert_eq!(depth.depth(), 0);
+    }
+}
+#[cfg(test)]
+mod usage_meter_tests {
+    use super::format_usage_meter;
+    use std::time::Duration;
+
+    #[test]
+    fn usage_meter_normal_case() {
+        assert_eq!(
+            format_usage_meter(
+                12,
+                Some(48_200),
+                1_000_000,
+                850_000,
+                200_000,
+                Some(1.23),
+                Duration::from_secs(250),
+            ),
+            "Usage meter: request 12, context 48.2K tokens, session 1.20M tokens (85% cached), cost $1.23, elapsed 4m 10s."
+        );
+    }
+
+    #[test]
+    fn usage_meter_omits_cached_percent_when_input_is_zero() {
+        assert_eq!(
+            format_usage_meter(3, Some(500), 0, 0, 750, Some(0.0), Duration::from_secs(5),),
+            "Usage meter: request 3, context 500 tokens, session 750 tokens, cost $0.00, elapsed 5s."
+        );
+    }
+
+    #[test]
+    fn usage_meter_omits_context_when_unknown() {
+        assert_eq!(
+            format_usage_meter(1, None, 1_500, 1_500, 100, None, Duration::from_secs(65),),
+            "Usage meter: request 1, session 1.6K tokens (100% cached), cost unknown, elapsed 1m 5s."
+        );
+    }
+
+    #[test]
+    fn usage_meter_reports_unknown_cost() {
+        assert_eq!(
+            format_usage_meter(4, Some(999), 999, 100, 1, None, Duration::from_secs(59)),
+            "Usage meter: request 4, context 999 tokens, session 1.0K tokens (10% cached), cost unknown, elapsed 59s."
+        );
+    }
+
+    #[test]
+    fn usage_meter_uses_hours_for_long_elapsed() {
+        assert_eq!(
+            format_usage_meter(
+                7,
+                Some(1_000),
+                1_234,
+                123,
+                2,
+                Some(2.5),
+                Duration::from_secs(3 * 3600 + 4 * 60 + 59),
+            ),
+            "Usage meter: request 7, context 1.0K tokens, session 1.2K tokens (10% cached), cost $2.50, elapsed 3h 4m."
+        );
     }
 }

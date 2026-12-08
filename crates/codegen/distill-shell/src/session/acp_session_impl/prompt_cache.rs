@@ -129,6 +129,16 @@ const BREAK_READ_SHARE: f64 = 0.5;
 /// Prompts smaller than this are under every model's minimum cacheable length.
 const MIN_TRACED_PROMPT_TOKENS: u32 = 4_096;
 
+/// What goes out beside the items, in the order a break report names it: a change in any of
+/// these breaks the cache with every item intact.
+const SETTING_FIELDS: [&str; 5] = [
+    "tools",
+    "deferred_tools",
+    "model",
+    "reasoning_effort",
+    "max_output_tokens",
+];
+
 /// Per-item hashes of the last main Messages request, to name the first item
 /// that changed when a later call reads far less from cache than it sent.
 /// Hashes and kinds only, never content.
@@ -141,11 +151,9 @@ pub(crate) struct PrefixTrace {
 pub(crate) struct SentPrefix {
     hashes: Vec<u64>,
     kinds: Vec<&'static str>,
-    /// Hash of what goes out beside the items (tools, model, effort): a change there breaks the
-    /// cache with every item intact.
-    settings_hash: u64,
-    /// The tools part of `settings_hash`.
-    tools_hash: u64,
+    /// One hash per [`SETTING_FIELDS`] entry: a change there breaks the cache with every item
+    /// intact, so the break names the setting that moved.
+    setting_hashes: [u64; 5],
     /// The cache lifetime this request got; under it, an intact prefix that missed did not expire.
     pub(super) cache_lifetime: Option<std::time::Duration>,
     prompt_tokens: u32,
@@ -162,8 +170,7 @@ impl SentPrefix {
         Self {
             hashes: items.iter().map(item_hash).collect(),
             kinds: items.iter().map(item_kind).collect(),
-            settings_hash: 0,
-            tools_hash: 0,
+            setting_hashes: [0; 5],
             cache_lifetime: None,
             prompt_tokens: 0,
             sent_at: Instant::now(),
@@ -174,17 +181,13 @@ impl SentPrefix {
 
     pub(super) fn of_request(request: &distill_sampling_types::ConversationRequest) -> Self {
         let mut sent = Self::of(&request.items);
-        sent.settings_hash = json_hash(&serde_json::json!({
-            "tools": &request.tools,
-            "deferred_tools": &request.deferred_tools,
-            "model": &request.model,
-            "reasoning_effort": &request.reasoning_effort,
-            "max_output_tokens": &request.max_output_tokens,
-        }));
-        sent.tools_hash = json_hash(&serde_json::json!({
-            "tools": &request.tools,
-            "deferred_tools": &request.deferred_tools,
-        }));
+        sent.setting_hashes = [
+            json_hash(&request.tools),
+            json_hash(&request.deferred_tools),
+            json_hash(&request.model),
+            json_hash(&request.reasoning_effort),
+            json_hash(&request.max_output_tokens),
+        ];
         sent
     }
 }
@@ -279,6 +282,15 @@ impl PrefixTrace {
             .or_else(|| {
                 (current.hashes.len() < previous.hashes.len()).then_some(current.hashes.len())
             });
+        let changed_settings: Vec<&str> = SETTING_FIELDS
+            .iter()
+            .zip(previous.setting_hashes.iter().zip(&current.setting_hashes))
+            .filter_map(|(name, (before, after))| (before != after).then_some(*name))
+            .collect();
+        let settings_changed = !changed_settings.is_empty();
+        let tools_changed = changed_settings
+            .iter()
+            .any(|name| matches!(*name, "tools" | "deferred_tools"));
         Some(serde_json::json!({
             "first_changed_index": first_changed,
             "kind_before": first_changed.and_then(|at| previous.kinds.get(at).copied()),
@@ -290,8 +302,9 @@ impl PrefixTrace {
             "cache_read_tokens": usage.cached_prompt_tokens,
             "cache_write_tokens": usage.cache_creation_prompt_tokens,
             "secs_since_previous": current.sent_at.duration_since(previous.sent_at).as_secs(),
-            "settings_changed": previous.settings_hash != current.settings_hash,
-            "tools_changed": previous.tools_hash != current.tools_hash,
+            "changed_settings": changed_settings,
+            "settings_changed": settings_changed,
+            "tools_changed": tools_changed,
             "previous_cache_lifetime_secs": previous.cache_lifetime.map(|lifetime| lifetime.as_secs()),
             "cache_lifetime_secs": current.cache_lifetime.map(|lifetime| lifetime.as_secs()),
             "lifetime_changed": previous.cache_lifetime != current.cache_lifetime,
@@ -305,6 +318,17 @@ impl PrefixTrace {
 pub(crate) fn cache_break(report: &serde_json::Value) -> distill_chat_state::CacheBreak {
     let kind = |key: &str| report[key].as_str().map(str::to_owned);
     let switch = |key: &str| report[key].as_bool().unwrap_or(false);
+    let names = |key: &str| -> Vec<String> {
+        report[key]
+            .as_array()
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     distill_chat_state::CacheBreak {
         first_changed_index: report["first_changed_index"].as_u64(),
         changed_kind: kind("kind_before").or_else(|| kind("kind_after")),
@@ -312,6 +336,7 @@ pub(crate) fn cache_break(report: &serde_json::Value) -> distill_chat_state::Cac
         cache_read_tokens: report["cache_read_tokens"].as_u64().unwrap_or(0),
         secs_since_previous: report["secs_since_previous"].as_u64().unwrap_or(0),
         settings_changed: switch("settings_changed"),
+        changed_settings: names("changed_settings"),
         cache_lifetime_secs: report["previous_cache_lifetime_secs"].as_u64(),
         request_cache_lifetime_secs: report["cache_lifetime_secs"].as_u64(),
         lifetime_changed: switch("lifetime_changed"),
@@ -508,6 +533,7 @@ mod tests {
         assert_eq!(changed.first_changed_index, Some(3));
         assert_eq!(changed.changed_kind.as_deref(), Some("tool_result"));
         assert_eq!(changed.cache_read_tokens, 2_000);
+        assert!(changed.changed_settings.is_empty());
 
         let report = trace
             .observe(SentPrefix::of(&edited), &usage(50_000, 0))
@@ -547,6 +573,7 @@ mod tests {
         let changed = cache_break(&report);
         assert_eq!(changed.first_changed_index, None);
         assert!(changed.settings_changed);
+        assert_eq!(changed.changed_settings, ["tools"]);
         assert_eq!(changed.cache_lifetime_secs, Some(300));
 
         let report = trace
@@ -556,6 +583,61 @@ mod tests {
             )
             .expect("an intact prefix that missed is reported");
         assert!(!cache_break(&report).settings_changed);
+    }
+
+    /// "tools or settings changed" says nothing about what to undo: a break names the settings
+    /// whose hash moved, in a fixed order, so `/usage` can say "model changed".
+    #[test]
+    fn a_break_names_the_settings_that_changed() {
+        let history = turn(vec![vec![read()], vec![read()]]);
+        let request =
+            |tools: Vec<&str>,
+             model: &str,
+             effort: Option<distill_sampling_types::ReasoningEffort>| {
+                distill_sampling_types::ConversationRequest {
+                    items: history.clone(),
+                    tools: tools
+                        .into_iter()
+                        .map(|name| distill_sampling_types::ToolSpec {
+                            name: name.to_owned(),
+                            description: None,
+                            parameters: serde_json::json!({}),
+                        })
+                        .collect(),
+                    model: Some(model.to_owned()),
+                    reasoning_effort: effort,
+                    ..Default::default()
+                }
+            };
+        let mut trace = PrefixTrace::default();
+        trace.observe(
+            SentPrefix::of_request(&request(vec!["read_file"], "claude-a", None)),
+            &usage(50_000, 0),
+        );
+        let report = trace
+            .observe(
+                SentPrefix::of_request(&request(vec!["read_file"], "claude-b", None)),
+                &usage(50_000, 0),
+            )
+            .expect("a break is reported");
+        let changed = cache_break(&report);
+        assert!(changed.settings_changed && !changed.tools_changed);
+        assert_eq!(changed.changed_settings, ["model"]);
+
+        // Two settings move at once: the fixed order, not the order of comparison.
+        let report = trace
+            .observe(
+                SentPrefix::of_request(&request(
+                    vec!["read_file", "mcp__extra"],
+                    "claude-b",
+                    Some(distill_sampling_types::ReasoningEffort::High),
+                )),
+                &usage(50_000, 0),
+            )
+            .expect("a break is reported");
+        let changed = cache_break(&report);
+        assert!(changed.settings_changed && changed.tools_changed);
+        assert_eq!(changed.changed_settings, ["tools", "reasoning_effort"]);
     }
 
     /// By default no request asks for the hour, even right after a blocking wait: the upgrade

@@ -57,6 +57,51 @@ pub(crate) fn foreground_block_budget_from_env() -> Duration {
         .unwrap_or(FOREGROUND_BLOCK_BUDGET)
 }
 
+/// How long idle lingering groups may live after a turn ends: the
+/// `[[RC_AWAITING]]` marker gets 2 h, battery 2 min, AC 5 min.
+pub(crate) fn idle_grace_for(awaiting: bool, on_battery: bool) -> Duration {
+    if awaiting {
+        Duration::from_secs(7200)
+    } else if on_battery {
+        Duration::from_secs(120)
+    } else {
+        Duration::from_secs(300)
+    }
+}
+
+#[cfg(unix)]
+fn idle_grace(awaiting: bool) -> Duration {
+    idle_grace_for(awaiting, on_battery())
+}
+
+/// `pmset -g batt` contains "Battery Power" on battery; cached for 60 s.
+/// Any error, or a non-macOS host, reads as AC power.
+#[cfg(unix)]
+fn on_battery() -> bool {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(Instant, bool)>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let now = Instant::now();
+    if let Ok(guard) = cache.lock()
+        && let Some((at, value)) = *guard
+        && now.duration_since(at) < Duration::from_secs(60)
+    {
+        return value;
+    }
+    let on_battery = if cfg!(target_os = "macos") {
+        std::process::Command::new("pmset")
+            .args(["-g", "batt"])
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("Battery Power"))
+    } else {
+        false
+    };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((now, on_battery));
+    }
+    on_battery
+}
+
 /// Output-file size at which the actor kills the command, stopping an unbounded
 /// writer from filling the disk. Env override: `GROK_MAX_OUTPUT_FILE_BYTES`.
 const MAX_OUTPUT_FILE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
@@ -255,6 +300,21 @@ enum TerminalCommand {
 
     KillTasksByOwner {
         owner_session_id: String,
+        reply: oneshot::Sender<()>,
+    },
+
+    /// Arm the one idle timer that reaps `lingering` groups after a turn ends.
+    ArmLingeringReap {
+        awaiting: bool,
+    },
+
+    /// Fire the armed idle reap, unless a newer turn replaced this timer.
+    LingeringReapDue {
+        epoch: u64,
+    },
+
+    /// Reap `lingering` groups now (tests and explicit teardown).
+    ReapLingering {
         reply: oneshot::Sender<()>,
     },
 
@@ -565,6 +625,13 @@ struct LocalTerminalActor {
     #[cfg(unix)]
     lingering: Vec<std::sync::Arc<crate::util::ProcessGroup>>,
 
+    /// The single idle timer armed at turn end; a new turn aborts it.
+    #[cfg(unix)]
+    lingering_reap_task: Option<tokio::task::JoinHandle<()>>,
+    /// Bumped whenever the timer is replaced, so a stale wake-up is ignored.
+    #[cfg(unix)]
+    lingering_reap_epoch: u64,
+
     processes: HashMap<String, ProcessState>,
 
     child_exit: ChildExitWake,
@@ -647,6 +714,10 @@ impl LocalTerminalActor {
             shell_env_policy,
             #[cfg(unix)]
             lingering: Vec::new(),
+            #[cfg(unix)]
+            lingering_reap_task: None,
+            #[cfg(unix)]
+            lingering_reap_epoch: 0,
             processes: HashMap::new(),
             child_exit: ChildExitWake::new(),
             completion_waiters: HashMap::new(),
@@ -1141,6 +1212,19 @@ impl LocalTerminalActor {
                 self.kill_tasks_by_owner(&owner_session_id).await;
                 let _ = reply.send(());
             }
+            TerminalCommand::ArmLingeringReap { awaiting } => {
+                self.arm_lingering_reap(awaiting);
+            }
+            TerminalCommand::LingeringReapDue { epoch } => {
+                if epoch == self.lingering_reap_epoch {
+                    self.reap_lingering_groups().await;
+                }
+            }
+            TerminalCommand::ReapLingering { reply } => {
+                self.cancel_lingering_reap();
+                self.reap_lingering_groups().await;
+                let _ = reply.send(());
+            }
             TerminalCommand::ReparentNotifications {
                 old_owner_session_id,
                 new_owner_session_id,
@@ -1180,6 +1264,9 @@ impl LocalTerminalActor {
         request: TerminalRunRequest,
         reply: oneshot::Sender<Result<TerminalRunResult, ComputerError>>,
     ) {
+        // A new turn starts: the previous turn's idle timer no longer applies.
+        #[cfg(unix)]
+        self.cancel_lingering_reap();
         // Foreground callers never see this id; the reply goes back on the oneshot.
         let internal_id = uuid::Uuid::now_v7().to_string();
 
@@ -1331,6 +1418,9 @@ impl LocalTerminalActor {
         request: TerminalRunRequest,
         reply: oneshot::Sender<Result<BackgroundHandle, ComputerError>>,
     ) {
+        // A new turn starts: the previous turn's idle timer no longer applies.
+        #[cfg(unix)]
+        self.cancel_lingering_reap();
         // Background commands fork the current shell state but don't update it on exit.
         let SpawnResult {
             child,
@@ -1520,6 +1610,72 @@ impl LocalTerminalActor {
             .retain(|g| g.has_live_members() != Some(false));
         if group.has_live_members() == Some(true) {
             self.lingering.push(group);
+        }
+    }
+
+    /// Replace the session's single idle timer. The task only wakes the actor;
+    /// the epoch check drops a wake-up from a timer a new turn already replaced.
+    #[cfg(unix)]
+    fn arm_lingering_reap(&mut self, awaiting: bool) {
+        self.cancel_lingering_reap();
+        let grace = idle_grace(awaiting);
+        let epoch = self.lingering_reap_epoch;
+        let Some(tx) = self.self_tx.upgrade() else {
+            return;
+        };
+        self.lingering_reap_task = Some(tokio::spawn(async move {
+            tokio::time::sleep(grace).await;
+            let _ = tx.send(TerminalCommand::LingeringReapDue { epoch }).await;
+        }));
+    }
+
+    #[cfg(unix)]
+    fn cancel_lingering_reap(&mut self) {
+        self.lingering_reap_epoch = self.lingering_reap_epoch.wrapping_add(1);
+        if let Some(task) = self.lingering_reap_task.take() {
+            task.abort();
+        }
+    }
+
+    /// SIGTERM each lingering group, wait up to 10 s, then SIGKILL survivors.
+    /// Groups holding a kept pid stay enrolled and are retried on a later turn.
+    #[cfg(unix)]
+    async fn reap_lingering_groups(&mut self) {
+        let groups = std::mem::take(&mut self.lingering);
+        for group in groups {
+            let Some(pgid) = group.group_id() else {
+                continue;
+            };
+            if distill_tty_utils::kept_resources::group_is_kept(pgid) {
+                tracing::info!(
+                    pgid,
+                    pids = ?distill_tty_utils::process_group_members(pgid),
+                    reason = "keep-registry",
+                    "skipping kept lingering group"
+                );
+                self.lingering.push(group);
+                continue;
+            }
+            tracing::info!(
+                pgid,
+                pids = ?distill_tty_utils::process_group_members(pgid),
+                reason = "idle grace",
+                "terminating lingering group"
+            );
+            let _ = group.terminate();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while group.has_live_members() == Some(true) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if group.has_live_members() == Some(true) {
+                tracing::info!(
+                    pgid,
+                    pids = ?distill_tty_utils::process_group_members(pgid),
+                    reason = "idle grace SIGKILL",
+                    "lingering group survived SIGTERM"
+                );
+                let _ = group.kill();
+            }
         }
     }
 
@@ -2737,6 +2893,26 @@ impl TerminalBackend for LocalTerminalBackend {
                 owner_session_id: owner_session_id.to_string(),
                 reply: reply_tx,
             })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.await;
+    }
+
+    async fn arm_lingering_reap(&self, awaiting: bool) {
+        let _ = self
+            .cmd_tx
+            .send(TerminalCommand::ArmLingeringReap { awaiting })
+            .await;
+    }
+
+    async fn reap_lingering(&self) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(TerminalCommand::ReapLingering { reply: reply_tx })
             .await
             .is_err()
         {
@@ -4829,6 +5005,92 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         });
+    }
+
+    #[test]
+    fn reap_lingering_kills_lingering_and_spares_kept() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            let start_lingering = |backend: LocalTerminalBackend| async move {
+                let result = backend
+                    .run(make_request("nohup sleep 600 >/dev/null 2>&1 & echo $!"))
+                    .await
+                    .expect("detached command should return");
+                result
+                    .combined_output
+                    .lines()
+                    .last()
+                    .and_then(|line| line.trim().parse::<u32>().ok())
+                    .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output))
+            };
+
+            let unkept = start_lingering(backend.clone()).await;
+            let _unkept_guard = KillPidOnDrop(unkept);
+            assert!(test_pid_is_alive(unkept));
+            backend.reap_lingering().await;
+            assert!(
+                !test_pid_is_alive(unkept),
+                "reap_lingering must SIGTERM a lingering group with no keep entry"
+            );
+
+            let kept = start_lingering(backend.clone()).await;
+            let _kept_guard = KillPidOnDrop(kept);
+            let dir = std::env::temp_dir().join(format!(
+                "terminal-keep-registry-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("kept-resources.json");
+            std::fs::write(
+                &path,
+                format!(r#"{{"version":1,"items":[{{"kind":"process","pid":{kept}}}]}}"#),
+            )
+            .unwrap();
+            let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+            unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+            backend.reap_lingering().await;
+            let kept_alive = test_pid_is_alive(kept);
+            match previous {
+                Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+                None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(kept_alive, "reap_lingering must spare a kept group");
+            scope.kill_all();
+        });
+    }
+
+    #[test]
+    fn idle_grace_selects_awaiting_battery_and_ac() {
+        assert_eq!(
+            idle_grace_for(true, false),
+            Duration::from_secs(7200),
+            "RC_AWAITING marker keeps groups for 2 h"
+        );
+        assert_eq!(
+            idle_grace_for(false, true),
+            Duration::from_secs(120),
+            "battery gets 2 min"
+        );
+        assert_eq!(
+            idle_grace_for(false, false),
+            Duration::from_secs(300),
+            "AC gets 5 min"
+        );
     }
 
     #[test]

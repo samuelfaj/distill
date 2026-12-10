@@ -353,6 +353,14 @@ pub trait TerminalBackend: Send + Sync {
     /// only the subagent's own tasks are killed — not the parent's.
     async fn kill_all_background_tasks_by_owner(&self, _owner_session_id: &str) {}
 
+    /// Arm the one idle timer that reaps groups left behind by finished
+    /// commands (`nohup cmd &`). `awaiting` is the `[[RC_AWAITING]]` marker.
+    async fn arm_lingering_reap(&self, _awaiting: bool) {}
+
+    /// Reap the groups left behind by finished commands now: SIGTERM, wait up
+    /// to 10 s, then SIGKILL. Groups holding a kept pid are left alone.
+    async fn reap_lingering(&self) {}
+
     async fn warm_shell(&self, _cwd: &std::path::Path) {}
 
     /// Reparent notification handles for all tasks owned by `old_owner_session_id`. Swaps the dead child session's

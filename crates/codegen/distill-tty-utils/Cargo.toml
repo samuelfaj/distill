@@ -7,7 +7,9 @@ license = "Apache-2.0"
 description = "Lightweight process-spawning utilities for TTY safety — detach from controlling terminal, suppress interactive pagers, process-group lifecycle"
 
 [dependencies]
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["process", "rt", "time"] }
+tracing = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["signal", "process"] }

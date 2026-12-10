@@ -209,11 +209,11 @@ impl Drop for ScopeInner {
 }
 
 /// Hang up the groups that asked for it, one shared grace, then kill. A failed signal means the group already exited
-/// (ESRCH), which is benign and not actionable at this layer.
+/// (ESRCH), which is benign and not actionable at this layer. A group holding a kept pid is skipped entirely.
 fn reap_groups(enrolled: &[Weak<ProcessGroup>]) {
     let mut hung_up = false;
     for group in enrolled.iter().filter_map(Weak::upgrade) {
-        if group.wants_hangup() {
+        if group.wants_hangup() && !group_is_kept(&group) {
             let _ = group.hangup();
             hung_up = true;
         }
@@ -225,8 +225,33 @@ fn reap_groups(enrolled: &[Weak<ProcessGroup>]) {
     // that reaped its child meanwhile has dropped its group, and its pgid may
     // already belong to someone else.
     for group in enrolled.iter().filter_map(Weak::upgrade) {
+        let Some(pgid) = group.group_id() else {
+            continue;
+        };
+        if group_is_kept(&group) {
+            tracing::info!(
+                pgid,
+                pids = ?crate::process_group_members(pgid),
+                reason = "keep-registry",
+                "skipping kept process group"
+            );
+            continue;
+        }
+        tracing::info!(
+            pgid,
+            pids = ?crate::process_group_members(pgid),
+            reason = "scope kill_all",
+            "reaping process group"
+        );
         let _ = group.kill();
     }
+}
+
+/// True when a live kept pid (pid + kernel start time) sits in this group.
+fn group_is_kept(group: &ProcessGroup) -> bool {
+    group
+        .group_id()
+        .is_some_and(crate::kept_resources::group_is_kept)
 }
 
 #[cfg(all(test, unix))]

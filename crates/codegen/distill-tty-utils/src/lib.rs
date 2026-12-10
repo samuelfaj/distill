@@ -75,6 +75,8 @@ pub use process_resources::{
 mod process_scope;
 pub use process_scope::{ProcessScope, global_process_scope};
 
+pub mod kept_resources;
+
 /// How long a shell gets to forward a hangup to its jobs before it is killed.
 pub const HANGUP_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -766,6 +768,18 @@ impl ProcessGroup {
         self.hangup_first = true;
     }
 
+    /// The validated raw process-group id, once a child is attached.
+    pub fn group_id(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            self.leader.map(ProcessGroupId::get)
+        }
+        #[cfg(windows)]
+        {
+            None
+        }
+    }
+
     #[cfg(unix)]
     fn killpg_unix(&self, signal: nix::sys::signal::Signal) -> io::Result<()> {
         // `leader` is `None` until a child is enrolled, and a `ProcessGroupId`
@@ -783,6 +797,107 @@ impl ProcessGroup {
         use windows::Win32::System::JobObjects::TerminateJobObject;
         unsafe { TerminateJobObject(self.job, exit_code) }
             .map_err(|e| io::Error::other(format!("TerminateJobObject: {e}")))
+    }
+}
+
+/// The process group a live pid belongs to; `None` when the pid is gone.
+#[cfg(unix)]
+pub fn process_group_of(pid: u32) -> Option<u32> {
+    nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid as i32)))
+        .ok()
+        .map(|pgid| pgid.as_raw() as u32)
+}
+
+/// Kernel start time in epoch seconds for `pid`. Only macOS exposes this
+/// cheaply (`pbi_start_tvsec`); elsewhere keep-registry matching falls back to
+/// the pid alone.
+#[cfg(target_os = "macos")]
+pub fn process_start_time_secs(pid: u32) -> Option<u64> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+        )
+    };
+    (written == size).then_some(info.pbi_start_tvsec)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn process_start_time_secs(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// Every live pid whose process group is `pgid`. Best effort, for logging.
+#[cfg(unix)]
+pub fn process_group_members(pgid: u32) -> Vec<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        // PROC_ALL_PIDS = 1; libc does not expose the constant.
+        let needed = unsafe { libc::proc_listpids(1, 0, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return Vec::new();
+        }
+        let count = needed as usize / std::mem::size_of::<libc::c_int>() + 16;
+        let mut pids = vec![0 as libc::c_int; count];
+        let written = unsafe {
+            libc::proc_listpids(
+                1,
+                0,
+                pids.as_mut_ptr().cast(),
+                (pids.len() * std::mem::size_of::<libc::c_int>()) as libc::c_int,
+            )
+        };
+        if written <= 0 {
+            return Vec::new();
+        }
+        pids.truncate(written as usize / std::mem::size_of::<libc::c_int>());
+        pids.into_iter()
+            .filter(|pid| *pid > 0)
+            .filter(|pid| {
+                let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+                let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+                let n = unsafe {
+                    libc::proc_pidinfo(
+                        *pid,
+                        libc::PROC_PIDTBSDINFO,
+                        0,
+                        std::ptr::addr_of_mut!(info).cast(),
+                        size,
+                    )
+                };
+                n == size && info.pbi_pgid == pgid
+            })
+            .map(|pid| pid as u32)
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|pid| {
+                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .ok()
+                    .and_then(|stat| {
+                        // Field 5 is pgrp; skip the parenthesized comm first.
+                        stat.rsplit(')')
+                            .next()?
+                            .split_whitespace()
+                            .nth(2)?
+                            .parse::<u32>()
+                            .ok()
+                    })
+                    == Some(pgid)
+            })
+            .collect()
     }
 }
 

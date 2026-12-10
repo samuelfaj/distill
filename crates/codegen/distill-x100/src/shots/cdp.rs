@@ -140,9 +140,16 @@ pub(crate) fn clear_interrupted() {
 
 /// Marks the run interrupted before the child dies, so `ensure_browser` stops
 /// relaunching as soon as the socket closes.
-fn interrupt_cleanup(child: Arc<Mutex<Child>>, profile: PathBuf) -> impl Fn() + Send + 'static {
+fn interrupt_cleanup(
+    child: Arc<Mutex<Child>>,
+    profile: PathBuf,
+    group: Option<Arc<distill_tty_utils::ProcessGroup>>,
+) -> impl Fn() + Send + 'static {
     move || {
         mark_interrupted();
+        if let Some(group) = &group {
+            let _ = group.kill();
+        }
         if let Ok(mut child) = child.lock() {
             let _ = child.kill();
             let _ = child.wait();
@@ -154,6 +161,9 @@ fn interrupt_cleanup(child: Arc<Mutex<Child>>, profile: PathBuf) -> impl Fn() + 
 /// One browser process and its DevTools connection.
 pub struct Browser {
     child: Arc<Mutex<Child>>,
+    /// The browser's own process group, enrolled in the global scope so an
+    /// exit path reaps the whole Chrome tree, not just the leader.
+    group: Option<Arc<distill_tty_utils::ProcessGroup>>,
     profile: PathBuf,
     socket: tungstenite::WebSocket<TcpStream>,
     next_id: u64,
@@ -219,6 +229,12 @@ impl Browser {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            // Own group, so the global scope can reap Chrome's helpers too.
+            command.process_group(0);
+        }
         let child = match command.spawn() {
             Ok(child) => Arc::new(Mutex::new(child)),
             Err(error) => {
@@ -229,12 +245,22 @@ impl Browser {
                 )));
             }
         };
+        let group = child.lock().ok().and_then(|child| {
+            distill_tty_utils::global_process_scope()
+                .enroll_std(&child)
+                .ok()
+        });
         // An interrupt during startup must kill the browser too, not only one
         // that arrives after the DevTools handshake.
-        let cleanup = signals::on_interrupt(interrupt_cleanup(Arc::clone(&child), profile.clone()));
+        let cleanup = signals::on_interrupt(interrupt_cleanup(
+            Arc::clone(&child),
+            profile.clone(),
+            group.clone(),
+        ));
         match connect(&child, &profile) {
             Ok(socket) => Ok(Self {
                 child,
+                group,
                 profile,
                 socket,
                 next_id: 1,
@@ -244,6 +270,9 @@ impl Browser {
                 _cleanup: cleanup,
             }),
             Err(error) => {
+                if let Some(group) = &group {
+                    let _ = group.kill();
+                }
                 if let Ok(mut child) = child.lock() {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -496,6 +525,9 @@ impl Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         let _ = self.socket.close(None);
+        if let Some(group) = &self.group {
+            let _ = group.kill();
+        }
         if let Ok(mut child) = self.child.lock() {
             let _ = child.kill();
             let _ = child.wait();
@@ -1502,10 +1534,92 @@ fn exception_text(params: &Value) -> String {
     }
 }
 
+/// The pid encoded in a `distill-x100-<pid>-<rand>` profile directory name.
+pub(crate) fn profile_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("distill-x100-")?;
+    let (pid, _) = rest.split_once('-')?;
+    pid.parse().ok()
+}
+
+/// True when `name` is one of our profile dirs and the pid that created it is gone.
+fn stale_profile(name: &str, alive: impl Fn(u32) -> bool) -> bool {
+    profile_pid(name).is_some_and(|pid| !alive(pid))
+}
+
+/// Kill Chrome processes left behind by a run that was SIGKILLed and remove
+/// their profile dirs. Only the exact `--user-data-dir=<tmp>/distill-x100-<pid>-*`
+/// pattern with a dead pid matches.
+pub fn cleanup_orphan_browsers() {
+    #[cfg(unix)]
+    {
+        const PREFIX: &str = "--user-data-dir=";
+        let Ok(output) = Command::new("ps").args(["-axo", "pid=,command="]).output() else {
+            return;
+        };
+        let temp = std::env::temp_dir();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut stale_profiles = Vec::new();
+        for line in text.lines() {
+            let line = line.trim_start();
+            let Some((pid, command)) = line.split_once(char::is_whitespace) else {
+                continue;
+            };
+            let Ok(pid) = pid.parse::<u32>() else {
+                continue;
+            };
+            let Some(dir) = command
+                .split_whitespace()
+                .find_map(|arg| arg.strip_prefix(PREFIX))
+            else {
+                continue;
+            };
+            let path = Path::new(dir);
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if path.parent().is_none_or(|parent| parent != temp) || !stale_profile(name, pid_alive)
+            {
+                continue;
+            }
+            // SAFETY: plain libc call; an ESRCH is the benign race we expect.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+            stale_profiles.push(path.to_path_buf());
+        }
+        for path in stale_profiles {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    // SAFETY: plain libc call with no pointers.
+    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn profile_pid_parses_only_our_profile_names() {
+        assert_eq!(profile_pid("distill-x100-4242-99"), Some(4242));
+        assert_eq!(profile_pid("distill-x100-42-0"), Some(42));
+        assert_eq!(profile_pid("distill-x100-abc-1"), None);
+        assert_eq!(profile_pid("distill-x100-42"), None);
+        assert_eq!(profile_pid("other-x100-42-1"), None);
+        assert_eq!(profile_pid("distill-x100--42"), None);
+    }
+
+    #[test]
+    fn stale_profile_only_matches_a_dead_creator() {
+        assert!(stale_profile("distill-x100-4242-99", |_| false));
+        assert!(!stale_profile("distill-x100-4242-99", |pid| pid == 4242));
+        assert!(!stale_profile("not-a-profile", |_| false));
+        assert!(stale_profile("distill-x100-4242-99-extra", |_| false));
+    }
 
     #[test]
     fn active_port_needs_a_port_then_a_path() {
@@ -1880,7 +1994,7 @@ mod tests {
         let child = Arc::new(Mutex::new(
             Command::new("sleep").arg("30").spawn().expect("spawn"),
         ));
-        let cleanup = interrupt_cleanup(Arc::clone(&child), folder.path().to_path_buf());
+        let cleanup = interrupt_cleanup(Arc::clone(&child), folder.path().to_path_buf(), None);
         assert!(!interrupted());
         cleanup();
         assert!(interrupted(), "the flag is set before the child dies");

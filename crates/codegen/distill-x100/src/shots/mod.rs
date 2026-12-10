@@ -12,7 +12,7 @@ pub mod recipe;
 pub mod sheet;
 
 pub use browser::find_browser;
-pub use cdp::{Browser, LaunchOptions, Page, PageProblem};
+pub use cdp::{Browser, LaunchOptions, Page, PageProblem, cleanup_orphan_browsers};
 pub use image::{BLANK_SHARE, MIN_SIDE, inspect_image};
 
 pub const USAGE: &str = "

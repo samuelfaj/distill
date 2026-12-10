@@ -2051,6 +2051,9 @@ fn main() {
             .collect();
         std::process::exit(run_x100(&rest));
     }
+    // Agent and TUI both land here. Off the hot path: a Chrome left by a
+    // SIGKILLed x100 run is swept once at startup.
+    std::thread::spawn(distill_x100::shots::cleanup_orphan_browsers);
     distill_telemetry::startup::mark_process_start();
     if let Some(code) = distill_pager::app::mermaid_worker::maybe_run_render_subprocess() {
         std::process::exit(code);

@@ -1,3 +1,12 @@
 ts	id	event	commit	hash	note	result
 2026-12-10T23:22:35Z	lingering-groups	add	3a79103e	9b6e71e4d3f85089	A detached child of a finished shell-tool command is killed when its session scope is torn down	unchecked
 2026-12-10T23:22:35Z	lingering-groups	run	3a79103e	9b6e71e4d3f85089	exit 0, 18.3 s	holds
+2026-12-10T23:37:43Z	keep-registry	add	aa537077	9e1e710087581508	A process group holding a live pid from the keep registry is never signalled by kill_all	unchecked
+2026-12-10T23:37:43Z	idle-grace	add	aa537077	ffa22eb97bb64dbc	Idle grace is 7200s with the RC_AWAITING marker, 120s on battery, 300s on AC	unchecked
+2026-12-10T23:37:43Z	x100-orphan-chrome	add	aa537077	eb69ab04caa60bb5	Only distill-x100-<pid>- profiles whose creator pid is dead match the orphan sweep	unchecked
+2026-12-10T23:38:45Z	keep-registry	run	aa537077	fe208b46ebeecbf0	exit 0, 1.4 s	holds
+2026-12-10T23:38:46Z	idle-grace	run	aa537077	ffa22eb97bb64dbc	exit 0, 12.4 s	holds
+2026-12-10T23:38:59Z	x100-orphan-chrome	run	aa537077	eb69ab04caa60bb5	exit 0, 4.7 s	holds
+2026-12-10T23:39:07Z	lingering-groups	run	aa537077	ffa22eb97bb64dbc	exit 0, 11.9 s	holds
+2026-12-10T23:39:19Z	keep-registry	sync	aa537077	fe208b46ebeecbf0	moved ENV_LOCK drop before async poll; kill is async so wait for exit	holds
+2026-12-10T23:39:19Z	lingering-groups	sync	aa537077	ffa22eb97bb64dbc	terminal.rs gained idle reap plumbing; group retention and scope kill_all unchanged	holds

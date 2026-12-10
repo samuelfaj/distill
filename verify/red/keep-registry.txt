@@ -1,0 +1,51 @@
+   Compiling distill-tty-utils v0.1.0 (/Users/samuelfajreldines/dev/jev-build/.worktrees/agent-resource-cleanup/crates/codegen/distill-tty-utils)
+    Building [=========================> ] 47/48: distill_tty_utils(test)     warning: unused imports: `park_blocking_workers` and `release_parked_workers`
+ --> crates/codegen/distill-tty-utils/src/runtime_tests.rs:1:13
+  |
+1 | use super::{park_blocking_workers, release_parked_workers, *};
+  |             ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `std::sync::Arc`
+ --> crates/codegen/distill-tty-utils/src/runtime_tests.rs:2:5
+  |
+2 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+
+warning: unused import: `std::sync::atomic::AtomicBool`
+ --> crates/codegen/distill-tty-utils/src/runtime_tests.rs:3:5
+  |
+3 | use std::sync::atomic::AtomicBool;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::sync::Mutex`
+    --> crates/codegen/distill-tty-utils/src/lib.rs:1310:9
+     |
+1310 |     use std::sync::Mutex;
+     |         ^^^^^^^^^^^^^^^^
+
+warning: `distill-tty-utils` (lib test) generated 4 warnings (run `cargo fix --lib -p distill-tty-utils --tests` to apply 4 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.57s
+     Running unittests src/lib.rs (target/debug/deps/distill_tty_utils-e52cf531ee54aa2f)
+
+running 1 test
+test kept_resources::tests::kept_group_survives_scope_kill_all ... FAILED
+
+failures:
+
+---- kept_resources::tests::kept_group_survives_scope_kill_all stdout ----
+
+thread 'kept_resources::tests::kept_group_survives_scope_kill_all' (149626641) panicked at crates/codegen/distill-tty-utils/src/kept_resources.rs:259:9:
+kill_all must skip a group with a kept pid
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    kept_resources::tests::kept_group_survives_scope_kill_all
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 64 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p distill-tty-utils --lib`
+
+FAIL  hand-seeded defect caught by the check above

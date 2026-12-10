@@ -1,0 +1,2 @@
+id	kind	property	covers	covers_hash	command	level	red	status	checked_at	commit	ran_hash
+lingering-groups	liveness	A detached child of a finished shell-tool command is killed when its session scope is torn down	crates/codegen/distill-tools/src/computer/local/terminal.rs	9b6e71e4d3f85089	cargo test -p distill-tools detached_background_child_is_reaped_via_process_scope	sampled	verify/red/lingering-groups.txt	holds	2026-12-10T23:22:35Z	3a79103e	9b6e71e4d3f85089

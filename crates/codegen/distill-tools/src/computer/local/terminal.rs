@@ -559,6 +559,12 @@ struct LocalTerminalActor {
     /// its commands; whichever reaper fires first wins, the other finds a dead group.
     session_scope: Option<crate::util::ProcessScope>,
 
+    /// Groups whose shell exited but whose members are still alive (`nohup cmd &`).
+    /// The scopes hold only `Weak` refs, so the actor must keep the `Arc` here for
+    /// `kill_all()` to reach them; dead entries are pruned on every push.
+    #[cfg(unix)]
+    lingering: Vec<std::sync::Arc<crate::util::ProcessGroup>>,
+
     processes: HashMap<String, ProcessState>,
 
     child_exit: ChildExitWake,
@@ -639,6 +645,8 @@ impl LocalTerminalActor {
             scope,
             session_scope,
             shell_env_policy,
+            #[cfg(unix)]
+            lingering: Vec::new(),
             processes: HashMap::new(),
             child_exit: ChildExitWake::new(),
             completion_waiters: HashMap::new(),
@@ -1283,7 +1291,11 @@ impl LocalTerminalActor {
         // Must precede the kill signal so the exit watcher's snapshot carries the flag.
         process.explicitly_killed = true;
 
-        let outcome = kill_and_finalize(process).await;
+        let (outcome, lingering) = kill_and_finalize(process).await;
+        #[cfg(unix)]
+        if let Some(group) = lingering {
+            self.retain_lingering(group);
+        }
 
         // Resolve waiters here so wait_for_completion unblocks immediately.
         let mut any_delivered = false;
@@ -1476,10 +1488,21 @@ impl LocalTerminalActor {
 
         // Drop the strong `Arc` at reap so the scope's `Weak` dies (see
         // `ProcessState::process_group`); after the loop so every reap path is caught.
+        // A group that still has members keeps its `Arc` in `lingering` instead, so
+        // a later `kill_all()` can still reach `nohup cmd &` children.
         #[cfg(unix)]
-        for process in self.processes.values_mut() {
-            if process.process_group.is_some() && process.child.id().is_none() {
-                process.process_group = None;
+        {
+            let mut reaped_groups = Vec::new();
+            for process in self.processes.values_mut() {
+                if process.process_group.is_some()
+                    && process.child.id().is_none()
+                    && let Some(group) = process.process_group.take()
+                {
+                    reaped_groups.push(group);
+                }
+            }
+            for group in reaped_groups {
+                self.retain_lingering(group);
             }
         }
 
@@ -1487,6 +1510,17 @@ impl LocalTerminalActor {
         self.notify_completion_waiters().await;
         self.sweep_finished_background_tasks().await;
         self.evict_exited_processes().await;
+    }
+
+    /// Keep a reaped group alive only while it still has members; empty groups are
+    /// dropped so a recycled pgid can never be signalled. Prunes dead entries too.
+    #[cfg(unix)]
+    fn retain_lingering(&mut self, group: std::sync::Arc<crate::util::ProcessGroup>) {
+        self.lingering
+            .retain(|g| g.has_live_members() != Some(false));
+        if group.has_live_members() == Some(true) {
+            self.lingering.push(group);
+        }
     }
 
     async fn kill_newest_on_memory_breach(&mut self) {
@@ -2996,34 +3030,44 @@ async fn graceful_kill_and_wait(process: &mut ProcessState) {
     skip_all,
     fields(pid = process.child.id())
 )]
-async fn kill_and_finalize(process: &mut ProcessState) -> KillOutcome {
+async fn kill_and_finalize(
+    process: &mut ProcessState,
+) -> (
+    KillOutcome,
+    Option<std::sync::Arc<crate::util::ProcessGroup>>,
+) {
     // Reaped between the caller's check and here (race with poll_process).
     if process.lifecycle.has_exited() {
-        return KillOutcome::AlreadyExited;
+        return (KillOutcome::AlreadyExited, None);
     }
 
     match process.child.try_wait() {
         Ok(Some(status)) => {
             drain_remaining_output(process).await;
             finalize_process(process, Some(status)).await;
-            return KillOutcome::AlreadyExited;
+            return (KillOutcome::AlreadyExited, None);
         }
         Err(_) => {
             drain_remaining_output(process).await;
             finalize_process(process, None).await;
-            return KillOutcome::AlreadyExited;
+            return (KillOutcome::AlreadyExited, None);
         }
         Ok(None) => {}
     }
 
     graceful_kill_and_wait(process).await;
 
-    // Drop the scope handle now (not at the next sweep) so a racing kill_all()
-    // can't killpg the recycled pid; kept if the reap was abandoned (id still Some).
+    // Hand the group to the caller instead of dropping it: its members may have
+    // outlived the shell, and only a retained `Arc` lets `kill_all()` reap them.
+    // Kept on the process if the reap was abandoned (id still Some).
     #[cfg(unix)]
-    if process.child.id().is_none() {
-        process.process_group = None;
-    }
+    let lingering = if process.child.id().is_none() {
+        process.process_group.take()
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let lingering = None;
 
     // Abort the dump reader (same fd-4 hang rationale as kill_foreground_commands).
     if let Some(handle) = process.state_dump_handle.take() {
@@ -3031,7 +3075,7 @@ async fn kill_and_finalize(process: &mut ProcessState) -> KillOutcome {
     }
 
     finalize_process(process, None).await;
-    KillOutcome::Killed
+    (KillOutcome::Killed, lingering)
 }
 
 /// Callers read the remaining output first. A process that could not be
@@ -3454,6 +3498,38 @@ mod tests {
     use super::*;
     use crate::computer::types::TaskKind;
     use std::path::PathBuf;
+
+    /// Test cleanup so a failing assertion never leaves the detached child behind.
+    #[cfg(unix)]
+    struct KillPidOnDrop(u32);
+
+    #[cfg(unix)]
+    impl Drop for KillPidOnDrop {
+        fn drop(&mut self) {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(self.0 as i32),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    fn test_pid_is_alive(pid: u32) -> bool {
+        // A zombie still answers `kill(pid, 0)`; on Linux it is not running.
+        #[cfg(target_os = "linux")]
+        if std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| stat.rsplit(')').next().map(str::to_owned))
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        {
+            return false;
+        }
+        match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
+            Ok(()) => true,
+            Err(nix::errno::Errno::ESRCH) => false,
+            Err(_) => true,
+        }
+    }
 
     fn make_request(command: &str) -> TerminalRunRequest {
         let output_file = std::env::temp_dir().join(format!(
@@ -4705,6 +4781,53 @@ mod tests {
                 poll_until_task_completed(&backend, &bg.task_id, Duration::from_secs(10)).await,
                 "base-scope kill_all did not reap a session-scoped child"
             );
+        });
+    }
+
+    #[test]
+    fn detached_background_child_is_reaped_via_process_scope() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+
+            let result = backend
+                .run(make_request("nohup sleep 600 >/dev/null 2>&1 & echo $!"))
+                .await
+                .expect("detached command should return");
+            let pid: u32 = result
+                .combined_output
+                .lines()
+                .last()
+                .and_then(|line| line.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output));
+            let _guard = KillPidOnDrop(pid);
+
+            assert!(
+                test_pid_is_alive(pid),
+                "the detached child must outlive the shell that spawned it"
+            );
+
+            // The shell's group still has a member, so the actor kept it in
+            // `lingering`; the scope must reap it now.
+            scope.kill_all();
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while test_pid_is_alive(pid) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "kill_all left the detached child {pid} alive"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         });
     }
 

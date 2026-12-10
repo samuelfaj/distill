@@ -1,0 +1,3 @@
+ts	id	event	commit	hash	note	result
+2026-12-10T23:22:35Z	lingering-groups	add	3a79103e	9b6e71e4d3f85089	A detached child of a finished shell-tool command is killed when its session scope is torn down	unchecked
+2026-12-10T23:22:35Z	lingering-groups	run	3a79103e	9b6e71e4d3f85089	exit 0, 18.3 s	holds

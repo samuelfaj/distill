@@ -1140,6 +1140,9 @@ async fn replay_acp_state_after_reconnect(
 fn shutdown_and_flush_telemetry(exit_code: i32) -> ! {
     {
         let _exit_span = tracing::info_span!("teardown.process_exit").entered();
+        // Agent stdio exits here on SIGTERM/SIGHUP; reap every enrolled group
+        // (resident sessions hold their `Weak`s in this scope) like the TUI does.
+        distill_tty_utils::global_process_scope().kill_all();
         distill_telemetry::sentry::flush_on_shutdown();
     }
     distill_telemetry::otel_layer::shutdown_otel();

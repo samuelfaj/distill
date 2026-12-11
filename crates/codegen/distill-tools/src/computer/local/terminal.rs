@@ -343,6 +343,7 @@ enum TerminalCommand {
         epoch: u64,
     },
 
+    #[cfg(unix)]
     LingeringReapEscalate {
         groups: Vec<LingeringGroup>,
         epoch: u64,
@@ -350,6 +351,7 @@ enum TerminalCommand {
         exclude: std::collections::HashSet<u32>,
     },
 
+    #[cfg(unix)]
     LingeringGroupsRetained {
         groups: Vec<LingeringGroup>,
     },
@@ -1424,7 +1426,11 @@ impl LocalTerminalActor {
             }
             #[cfg(test)]
             TerminalCommand::LingeringReapArmed { reply } => {
-                let _ = reply.send(self.lingering_reap_task.is_some());
+                #[cfg(unix)]
+                let armed = self.lingering_reap_task.is_some();
+                #[cfg(not(unix))]
+                let armed = false;
+                let _ = reply.send(armed);
             }
             TerminalCommand::TurnLeaseReleased => {
                 self.release_turn_lease();
@@ -1446,10 +1452,14 @@ impl LocalTerminalActor {
             }
             #[cfg(test)]
             TerminalCommand::TriggerLingeringReap { reply } => {
-                let epoch = self.lingering_reap_epoch;
-                self.spawn_lingering_reap(epoch);
+                #[cfg(unix)]
+                {
+                    let epoch = self.lingering_reap_epoch;
+                    self.spawn_lingering_reap(epoch);
+                }
                 let _ = reply.send(());
             }
+            #[cfg(unix)]
             TerminalCommand::LingeringReapEscalate {
                 groups,
                 epoch,
@@ -1480,6 +1490,7 @@ impl LocalTerminalActor {
                 }
                 self.lingering.extend(retained);
             }
+            #[cfg(unix)]
             TerminalCommand::LingeringGroupsRetained { groups } => {
                 self.lingering.extend(groups);
             }
@@ -1647,9 +1658,9 @@ impl LocalTerminalActor {
         // Must precede the kill signal so the exit watcher's snapshot carries the flag.
         process.explicitly_killed = true;
 
-        let (outcome, lingering) = kill_and_finalize(process).await;
+        let (outcome, _lingering) = kill_and_finalize(process).await;
         #[cfg(unix)]
-        if let Some(group) = lingering {
+        if let Some(group) = _lingering {
             self.retain_lingering(group);
         }
 
@@ -1904,6 +1915,7 @@ impl LocalTerminalActor {
         self.arm_timer(awaiting);
     }
 
+    #[cfg(unix)]
     fn spawn_lingering_reap(&mut self, epoch: u64) {
         if epoch != self.lingering_reap_epoch
             || !distill_tty_utils::kept_resources::registry_healthy()
@@ -1942,6 +1954,7 @@ impl LocalTerminalActor {
         }
     }
 
+    #[cfg(unix)]
     fn arm_timer(&mut self, awaiting: bool) {
         self.cancel_lingering_reap();
         if self.active_turns > 0 {
@@ -1965,6 +1978,23 @@ impl LocalTerminalActor {
             task.abort();
         }
     }
+
+    #[cfg(not(unix))]
+    fn arm_lingering_reap(&mut self, _awaiting: bool) {
+        self.active_turns = self.active_turns.saturating_sub(1);
+    }
+
+    #[cfg(not(unix))]
+    fn spawn_lingering_reap(&mut self, _epoch: u64) {}
+
+    #[cfg(not(unix))]
+    fn arm_timer(&mut self, _awaiting: bool) {}
+
+    #[cfg(not(unix))]
+    fn cancel_lingering_reap(&mut self) {}
+
+    #[cfg(not(unix))]
+    async fn reap_lingering_groups(&mut self) {}
 
     /// Session ids and tracked pids for the env-marker safety net.
     #[cfg(unix)]

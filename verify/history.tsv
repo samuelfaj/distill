@@ -120,3 +120,30 @@ ts	id	event	commit	hash	note	result
 2026-12-11T08:02:58Z	keep-tool	sync	ba473cbf	bb4aa9bbf025208f	list tool surfaces registry errors instead of empty success	holds
 2026-12-11T08:02:58Z	pgid-identity	sync	ba473cbf	8c16a487f043919a	matching unchanged; list contract only	holds
 2026-12-11T08:02:58Z	registry-parity	sync	ba473cbf	44442fb1abd0a305	list Result contract and missing/empty tests added	holds
+2026-12-11T08:31:24Z	lingering-groups	run	dffde292	d8c2ff5c33e31c58	exit 0, 87.7 s	holds
+2026-12-11T08:32:52Z	kept-closure	run	dffde292	8c16a487f043919a	exit 0, 3.7 s	holds
+2026-12-11T08:44:23Z	exit-reap	run	dffde292	d8c2ff5c33e31c58	exit 0, 73.6 s	holds
+2026-12-11T08:44:23Z	turn-lease	run	dffde292	d8c2ff5c33e31c58	exit 0, 104.1 s	holds
+2026-12-11T08:46:17Z	exit-reap	amend	dffde292	f47a02045c6e5b0c	was {"property":"Dropping the terminal actor or headless shutdown kills unkept lingering groups","covers":"crates/codegen/distill-tools/src/computer/local/terminal.rs","command":"cargo test -p distill-tools --lib actor_drop_reaps_lingering_groups","level":"sampled"} evidence: 7834a92f reaps detached processes on headless and stdio exit; guard calls the tested global kill_all	unchecked
+2026-12-11T08:46:17Z	turn-lease	amend	dffde292	7ab0bc1e55ce47bf	was {"property":"A turn lease is released exactly once and arms the idle reap when the last turn ends","covers":"crates/codegen/distill-tools/src/computer/local/terminal.rs","command":"cargo test -p distill-tools --lib turn_lease_release_is_idempotent","level":"sampled"} evidence: b39d150d/b9554f60 add turn-aware idle timer and lease; shell turn guard calls the tested idempotent release and arming	unchecked
+2026-12-11T08:46:19Z	turn-lease	run	dffde292	7ab0bc1e55ce47bf	exit 0, 31.7 s	holds
+2026-12-11T08:46:19Z	exit-reap	run	dffde292	f47a02045c6e5b0c	exit 0, 63.6 s	holds
+2026-12-11T08:47:31Z	exit-reap	sync	dffde292	f47a02045c6e5b0c	headless shutdown guard drops the agent guard then calls the same global kill_all the actor-drop test covers; no new cleanup logic	holds
+2026-12-11T08:47:34Z	turn-lease	run	dffde292	7ab0bc1e55ce47bf	exit 0, 30 s	holds
+2026-12-11T08:48:04Z	turn-lease	sync	dffde292	7ab0bc1e55ce47bf	shell turn guard releases the tested lease once and turn end passes RC_AWAITING to the tested arm_lingering_reap; no new lease or timer logic	holds
+2026-12-11T08:48:11Z	waived-crates-codegen-distill-agent-src-builder-rs	waive	dffde292		Test expectation string adds keep_process, release_kept_process and list_kept_processes to the prompt tool list; keep-tool covers the tools.	waived
+2026-12-11T08:48:11Z	waived-crates-codegen-distill-agent-src-config-rs	waive	dffde292		Registers the three keep tools in each toolset; registration only, keep-tool covers behavior.	waived
+2026-12-11T08:48:11Z	waived-crates-codegen-distill-pager-bin-src-agent-command-rs	waive	dffde292		Agent stdio EOF calls global_process_scope().kill_all(); exit-reap covers the reap.	waived
+2026-12-11T08:48:11Z	waived-crates-codegen-distill-pager-bin-src-main-rs	waive	dffde292		Shutdown calls kill_all and startup spawns cleanup_orphan_browsers; exit-reap and x100-orphan-chrome cover both.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-bridge-rs	waive	dffde292		ToolBridge delegates begin, release and arm to the terminal backend; turn-lease covers the lease and arming.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-computer-types-rs	waive	dffde292		Adds trait method signatures with no-op defaults for the terminal backend; turn-lease covers the real implementation.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-implementations-distill-bash-mod-rs	waive	dffde292		Prompt string tells the model to use keep_process with the user's words; keep-tool covers the gate.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-implementations-distill-mod-rs	waive	dffde292		Module declarations and re-exports for the keep tools; keep-tool covers behavior.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-normalization-rs	waive	dffde292		Adds three ToolInput match arms that return None; enum glue for keep tools covered by keep-tool.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-registry-types-rs	waive	dffde292		Registers the three keep tools; registration only, keep-tool covers behavior.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-reminders-task-completion-rs	waive	dffde292		Adds three ToolOutput match arms to the no-completion-id group; output enum glue.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-types-output-rs	waive	dffde292		Adds ToolOutput variants and their Display arms for keep results; formatting only, keep-tool covers the tool.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-types-tool-io-rs	waive	dffde292		Adds three ToolInput variants; enum glue for keep tools covered by keep-tool.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-util-mod-rs	waive	dffde292		Re-exports the tty-utils process helpers; no new logic, covered by pgid-identity and kept-closure.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-util-spawn-rs	waive	dffde292		Re-exports tty-utils process-group helpers; no new logic, covered by the tty-utils properties.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-x100-src-shots-mod-rs	waive	dffde292		Re-exports cleanup_orphan_browsers; x100-orphan-chrome covers the sweep.	waived

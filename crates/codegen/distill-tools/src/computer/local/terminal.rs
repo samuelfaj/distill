@@ -612,6 +612,37 @@ struct CompletionWaiter {
     deadline: Instant,
 }
 
+/// Reap every group this actor still owns when it goes away, so a process
+/// that outlived its shell cannot outlive the session that started it. Skipped
+/// groups stay protected by the keep registry. `std::process::exit` bypasses
+/// this, which is why exit paths also call `ProcessScope::kill_all`.
+impl Drop for LocalTerminalActor {
+    fn drop(&mut self) {
+        for process in self.processes.values() {
+            if !process.is_running() {
+                continue;
+            }
+            if let Some(group) = &process.process_group {
+                kill_group_on_drop(group);
+            }
+        }
+        #[cfg(unix)]
+        for group in &self.lingering {
+            kill_group_on_drop(group);
+        }
+    }
+}
+
+fn kill_group_on_drop(group: &std::sync::Arc<crate::util::ProcessGroup>) {
+    if group
+        .group_id()
+        .is_some_and(distill_tty_utils::kept_resources::group_is_kept)
+    {
+        return;
+    }
+    let _ = group.kill();
+}
+
 struct LocalTerminalActor {
     cmd_rx: mpsc::Receiver<TerminalCommand>,
 
@@ -5114,6 +5145,46 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
             assert!(kept_alive, "reap_lingering must spare a kept group");
+            scope.kill_all();
+        });
+    }
+
+    #[test]
+    fn actor_drop_reaps_lingering_groups() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            let result = backend
+                .run(make_request("nohup sleep 600 >/dev/null 2>&1 & echo $!"))
+                .await
+                .expect("detached command should return");
+            let pid: u32 = result
+                .combined_output
+                .lines()
+                .last()
+                .and_then(|line| line.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output));
+            let _guard = KillPidOnDrop(pid);
+            assert!(test_pid_is_alive(pid));
+
+            drop(backend);
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while test_pid_is_alive(pid) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "dropping the terminal actor left detached child {pid} alive"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             scope.kill_all();
         });
     }

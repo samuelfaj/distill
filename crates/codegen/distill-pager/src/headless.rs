@@ -103,6 +103,31 @@ pub struct HeadlessOptions {
     pub memory_enabled_override: Option<bool>,
 }
 
+/// Join the in-process agent first, then reap every process group enrolled in
+/// the global scope. `-p` never runs the TUI signal handler, and a detached
+/// server can outlive the agent thread, so this is the headless exit hook.
+struct HeadlessShutdownGuard {
+    agent: Option<AgentShutdownGuard>,
+}
+
+impl HeadlessShutdownGuard {
+    fn new(
+        cancel: CancellationToken,
+        thread: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    ) -> Self {
+        Self {
+            agent: Some(AgentShutdownGuard::new(cancel, thread)),
+        }
+    }
+}
+
+impl Drop for HeadlessShutdownGuard {
+    fn drop(&mut self) {
+        self.agent.take();
+        distill_tty_utils::global_process_scope().kill_all();
+    }
+}
+
 struct HeadlessEmitter {
     format: OutputFormat,
     parse_structured_output: bool,
@@ -1053,7 +1078,8 @@ pub async fn run_single_turn(
             anyhow::bail!("{msg}");
         }
     };
-    let _agent_guard = AgentShutdownGuard::new(cancel.clone(), Some(spawned.thread_handle));
+    let _shutdown_guard =
+        HeadlessShutdownGuard::new(cancel.clone(), Some(spawned.thread_handle));
     let (acp_tx, mut acp_rx) = (spawned.channel.tx, spawned.channel.rx);
     crate::unified_log::init(acp_tx.clone());
     crate::unified_log::info(

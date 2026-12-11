@@ -1546,6 +1546,24 @@ fn stale_profile(name: &str, alive: impl Fn(u32) -> bool) -> bool {
     profile_pid(name).is_some_and(|pid| !alive(pid))
 }
 
+/// True when the command's executable looks like a Chrome-family browser or
+/// one of its helpers. Used so a recycled --user-data-dir argument on an
+/// unrelated process is never signalled.
+fn is_browser_command(command: &str) -> bool {
+    let executable = command.split(" --").next().unwrap_or(command).trim();
+    let name = std::path::Path::new(executable)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(executable);
+    name == "Google Chrome"
+        || name.starts_with("Google Chrome Helper")
+        || name == "Chromium"
+        || name == "chrome"
+        || name == "chrome_crashpad_handler"
+        || name.starts_with("Microsoft Edge")
+        || name.starts_with("Brave Browser")
+}
+
 /// Kill Chrome processes left behind by a run that was SIGKILLed and remove
 /// their profile dirs. Only the exact `--user-data-dir=<tmp>/distill-x100-<pid>-*`
 /// pattern with a dead pid matches.
@@ -1577,7 +1595,9 @@ pub fn cleanup_orphan_browsers() {
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if path.parent().is_none_or(|parent| parent != temp) || !stale_profile(name, pid_alive)
+            if path.parent().is_none_or(|parent| parent != temp)
+                || !stale_profile(name, pid_alive)
+                || !is_browser_command(command)
             {
                 continue;
             }
@@ -2015,5 +2035,27 @@ mod tests {
             drop_timeout(Some(now - Duration::from_secs(1))),
             Duration::ZERO
         );
+    }
+
+    #[test]
+    fn orphan_sweep_matches_browser_commands_only() {
+        for command in [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --x",
+            "/Applications/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper (Renderer) --x",
+            "Chromium --x",
+            "chrome --x",
+            "Microsoft Edge --x",
+            "Brave Browser --x",
+            "chrome_crashpad_handler --x",
+        ] {
+            assert!(is_browser_command(command), "{command}");
+        }
+        for command in [
+            "python3 -m http.server --user-data-dir=/tmp/distill-x100-1-x",
+            "sleep 600",
+            "Google Chrome Beta --x",
+        ] {
+            assert!(!is_browser_command(command), "{command}");
+        }
     }
 }

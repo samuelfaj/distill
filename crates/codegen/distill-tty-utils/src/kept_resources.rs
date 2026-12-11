@@ -70,19 +70,20 @@ pub fn kept_processes() -> Vec<KeptProcess> {
 /// pid alone decides.
 pub fn group_is_kept(pgid: u32) -> bool {
     kept_processes().into_iter().any(|kept| {
-        let Some(actual_pgid) = crate::process_group_of(kept.pid) else {
-            return false;
-        };
-        if actual_pgid != pgid {
-            return false;
-        }
-        match (
-            kept.start_time_secs,
-            crate::process_start_time_secs(kept.pid),
-        ) {
-            (Some(written), Some(actual)) => written == actual,
-            _ => true,
-        }
+        crate::process_group_of(kept.pid) == Some(pgid) && pid_is_kept(kept.pid)
+    })
+}
+
+/// True when `pid` is a kept process. Requires both the recorded and the live
+/// start time; a missing reader value never matches.
+pub fn pid_is_kept(pid: u32) -> bool {
+    let live_start = crate::process_start_time_secs(pid);
+    kept_processes().into_iter().any(|kept| {
+        kept.pid == pid
+            && matches!(
+                (kept.start_time_secs, live_start),
+                (Some(written), Some(actual)) if written == actual
+            )
     })
 }
 
@@ -97,6 +98,60 @@ pub struct KeptItem {
     pub reason: String,
     pub owner_session_id: Option<String>,
     pub kept_at: String,
+}
+
+/// Cross-process exclusive lock next to the registry. MacCode's writer uses
+/// the same `<path>.lock` file, so read-modify-write is serialized across
+/// products.
+#[cfg(unix)]
+struct RegistryLock(std::fs::File);
+
+#[cfg(unix)]
+impl Drop for RegistryLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn lock_registry(path: &std::path::Path) -> std::io::Result<RegistryLock> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "kept-resources.json".to_owned());
+    let lock_path = path.with_file_name(format!("{name}.lock"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(lock_path)?;
+    loop {
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc == 0 {
+            return Ok(RegistryLock(file));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct RegistryLock;
+
+#[cfg(not(unix))]
+fn lock_registry(_path: &std::path::Path) -> std::io::Result<RegistryLock> {
+    Ok(RegistryLock)
 }
 
 /// Record `pid` as kept. Returns the item written.
@@ -123,6 +178,7 @@ pub fn keep_process(
             "cannot resolve keep registry path",
         )
     })?;
+    let _lock = lock_registry(&path)?;
     let mut root =
         read_for_update(&path)?.unwrap_or_else(|| serde_json::json!({ "version": 1, "items": [] }));
     let object = root.as_object_mut().ok_or_else(|| {
@@ -155,16 +211,66 @@ pub fn keep_process(
         kept_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     };
 
-    items.retain(|existing| {
+    let existing_index = items.iter().position(|existing| {
         if existing.get("kind").and_then(|kind| kind.as_str()) != Some("process")
             || existing.get("pid").and_then(|pid| pid.as_u64()) != Some(u64::from(pid))
         {
-            return true;
+            return false;
         }
-        let existing_start = existing.get("startTimeSec").and_then(|secs| secs.as_u64());
-        existing_start != start_time_secs
+        match (
+            existing.get("startTimeSec").and_then(|secs| secs.as_u64()),
+            start_time_secs,
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
     });
-    items.push(item_to_value(&item));
+    let item = if let Some(index) = existing_index {
+        let existing = items
+            .get(index)
+            .and_then(|item| item.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let mut merged = item;
+        if let Some(id) = existing.get("id").and_then(|id| id.as_str()) {
+            merged.id = id.to_owned();
+        }
+        merged.command = existing
+            .get("command")
+            .and_then(|command| command.as_str())
+            .map(str::to_owned)
+            .or(merged.command);
+        merged.cwd = existing
+            .get("cwd")
+            .and_then(|cwd| cwd.as_str())
+            .map(str::to_owned)
+            .or(merged.cwd);
+        merged.start_time_secs = existing
+            .get("startTimeSec")
+            .and_then(|secs| secs.as_u64())
+            .or(merged.start_time_secs);
+        merged.owner_session_id = owner_session_id
+            .map(str::to_owned)
+            .or_else(|| {
+                existing
+                    .get("ownerSessionId")
+                    .and_then(|owner| owner.as_str())
+                    .map(str::to_owned)
+            });
+        let mut value = item_to_value(&merged);
+        if let Some(slot) = items.get_mut(index) {
+            if let (Some(value), Some(existing)) = (value.as_object_mut(), slot.as_object()) {
+                for (key, field) in existing {
+                    value.entry(key.clone()).or_insert_with(|| field.clone());
+                }
+            }
+            *slot = value;
+        }
+        merged
+    } else {
+        items.push(item_to_value(&item));
+        item
+    };
     write_registry(&path, &root)?;
     Ok(item)
 }
@@ -178,6 +284,7 @@ pub fn release(id_or_pid: &str) -> std::io::Result<bool> {
     let Some(path) = registry_path() else {
         return Ok(false);
     };
+    let _lock = lock_registry(&path)?;
     let Some(mut root) = read_for_update(&path)? else {
         return Ok(false);
     };
@@ -442,9 +549,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("kept-resources.json");
         let own_pid = std::process::id();
+        let start = crate::process_start_time_secs(own_pid)
+            .map(|secs| secs.to_string())
+            .unwrap_or_else(|| "null".to_owned());
         write_registry(
             &path,
-            &format!(r#"{{"version":1,"items":[{{"kind":"process","pid":{own_pid}}}]}}"#),
+            &format!(
+                r#"{{"version":1,"items":[{{"kind":"process","pid":{own_pid},"startTimeSec":{start}}}]}}"#
+            ),
         );
         let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
         unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
@@ -621,6 +733,72 @@ mod tests {
         let error = keep_process(std::process::id(), "   ", None).expect_err("empty reason");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert!(!path.exists(), "a refused keep must not write the registry");
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+            None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rekeep_merges_unknown_fields_and_takes_the_lock() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, path) = temp_registry("merge");
+        let pid = std::process::id();
+        let start = crate::process_start_time_secs(pid)
+            .map(|secs| secs.to_string())
+            .unwrap_or_else(|| "null".to_owned());
+        write_registry(
+            &path,
+            &format!(
+                r#"{{"version":1,"items":[{{"id":"old","kind":"process","pid":{pid},"startTimeSec":{start},"reason":"old","ownerThreadId":"thread-1"}}]}}"#
+            ),
+        );
+        let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+        unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+
+        let item = keep_process(pid, "user asked", Some("sess-1")).expect("keep");
+        assert_eq!(item.id, "old", "re-keeping the same pid must merge");
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let entries = raw["items"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["ownerThreadId"], "thread-1");
+        assert_eq!(entries[0]["reason"], "user asked");
+        assert!(
+            path.with_file_name("kept-resources.json.lock").exists(),
+            "writers must use the shared .lock file"
+        );
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+            None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wrong_start_time_is_not_kept() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, path) = temp_registry("wrong-start");
+        let pid = std::process::id();
+        let Some(actual) = crate::process_start_time_secs(pid) else {
+            return;
+        };
+        write_registry(
+            &path,
+            &format!(
+                r#"{{"version":1,"items":[{{"id":"old","kind":"process","pid":{pid},"startTimeSec":{},"reason":"old"}}]}}"#,
+                actual + 1
+            ),
+        );
+        let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+        unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+
+        assert!(!pid_is_kept(pid));
+        let pgid = crate::process_group_of(pid).expect("own pgid");
+        assert!(!group_is_kept(pgid));
 
         match previous {
             Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },

@@ -6,8 +6,10 @@
 //! (tracing is unavailable there).
 
 pub use distill_tty_utils::{
-    ProcessGroup, ProcessScope, detach_command, detach_search_command, global_process_scope,
-    new_process_group,
+    ProcessGroup, ProcessIdentity, ProcessScope, detach_command, detach_search_command,
+    forget_group_members, global_process_scope, kill_recorded_group, new_process_group,
+    pids_matching_recorded, process_group_nodes, remember_group_members,
+    terminate_recorded_group,
 };
 
 /// Reap an already-killed search child, bounded by

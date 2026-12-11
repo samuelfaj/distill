@@ -304,6 +304,19 @@ enum TerminalCommand {
     },
 
     /// Arm the one idle timer that reaps `lingering` groups after a turn ends.
+    /// A turn began on this shared backend; its idle timer must not fire.
+    TurnStarted,
+
+    #[cfg(test)]
+    ActiveTurns {
+        reply: oneshot::Sender<usize>,
+    },
+
+    #[cfg(test)]
+    LingeringReapArmed {
+        reply: oneshot::Sender<bool>,
+    },
+
     ArmLingeringReap {
         awaiting: bool,
     },
@@ -612,6 +625,40 @@ struct CompletionWaiter {
     deadline: Instant,
 }
 
+/// A lingering group plus the member identities seen when it was retained.
+/// Signals go to matching pids only; a reused pgid is never group-killed.
+#[cfg(unix)]
+struct LingeringGroup {
+    group: std::sync::Arc<crate::util::ProcessGroup>,
+    members: Vec<crate::util::ProcessIdentity>,
+}
+
+#[cfg(unix)]
+impl LingeringGroup {
+    fn pgid(&self) -> Option<u32> {
+        self.group.group_id()
+    }
+
+    fn alive_pids(&self) -> Vec<u32> {
+        let Some(pgid) = self.pgid() else {
+            return Vec::new();
+        };
+        crate::util::pids_matching_recorded(&self.members, &crate::util::process_group_nodes(pgid))
+    }
+
+    fn is_kept(&self) -> bool {
+        self.alive_pids()
+            .into_iter()
+            .any(distill_tty_utils::kept_resources::pid_is_kept)
+    }
+
+    fn forget(&self) {
+        if let Some(pgid) = self.pgid() {
+            crate::util::forget_group_members(pgid);
+        }
+    }
+}
+
 /// Reap every group this actor still owns when it goes away, so a process
 /// that outlived its shell cannot outlive the session that started it. Skipped
 /// groups stay protected by the keep registry. `std::process::exit` bypasses
@@ -622,26 +669,26 @@ impl Drop for LocalTerminalActor {
             if !process.is_running() {
                 continue;
             }
-            if let Some(group) = &process.process_group {
-                kill_group_on_drop(group);
+            if let Some(group) = &process.process_group
+                && !group
+                    .group_id()
+                    .is_some_and(distill_tty_utils::kept_resources::group_is_kept)
+            {
+                let _ = group.kill();
             }
         }
         #[cfg(unix)]
-        for group in &self.lingering {
-            kill_group_on_drop(group);
+        for entry in &self.lingering {
+            if !entry.is_kept()
+                && let Some(pgid) = entry.pgid()
+            {
+                crate::util::kill_recorded_group(pgid);
+            }
+            entry.forget();
         }
     }
 }
 
-fn kill_group_on_drop(group: &std::sync::Arc<crate::util::ProcessGroup>) {
-    if group
-        .group_id()
-        .is_some_and(distill_tty_utils::kept_resources::group_is_kept)
-    {
-        return;
-    }
-    let _ = group.kill();
-}
 
 struct LocalTerminalActor {
     cmd_rx: mpsc::Receiver<TerminalCommand>,
@@ -660,7 +707,7 @@ struct LocalTerminalActor {
     /// The scopes hold only `Weak` refs, so the actor must keep the `Arc` here for
     /// `kill_all()` to reach them; dead entries are pruned on every push.
     #[cfg(unix)]
-    lingering: Vec<std::sync::Arc<crate::util::ProcessGroup>>,
+    lingering: Vec<LingeringGroup>,
 
     /// The single idle timer armed at turn end; a new turn aborts it.
     #[cfg(unix)]
@@ -668,6 +715,9 @@ struct LocalTerminalActor {
     /// Bumped whenever the timer is replaced, so a stale wake-up is ignored.
     #[cfg(unix)]
     lingering_reap_epoch: u64,
+
+    /// Turns active on this backend, across parent and subagent sessions.
+    active_turns: usize,
 
     processes: HashMap<String, ProcessState>,
 
@@ -755,6 +805,7 @@ impl LocalTerminalActor {
             lingering_reap_task: None,
             #[cfg(unix)]
             lingering_reap_epoch: 0,
+            active_turns: 0,
             processes: HashMap::new(),
             child_exit: ChildExitWake::new(),
             completion_waiters: HashMap::new(),
@@ -1249,6 +1300,18 @@ impl LocalTerminalActor {
                 self.kill_tasks_by_owner(&owner_session_id).await;
                 let _ = reply.send(());
             }
+            TerminalCommand::TurnStarted => {
+                self.active_turns = self.active_turns.saturating_add(1);
+                self.cancel_lingering_reap();
+            }
+            #[cfg(test)]
+            TerminalCommand::ActiveTurns { reply } => {
+                let _ = reply.send(self.active_turns);
+            }
+            #[cfg(test)]
+            TerminalCommand::LingeringReapArmed { reply } => {
+                let _ = reply.send(self.lingering_reap_task.is_some());
+            }
             TerminalCommand::ArmLingeringReap { awaiting } => {
                 self.arm_lingering_reap(awaiting);
             }
@@ -1646,18 +1709,36 @@ impl LocalTerminalActor {
     /// dropped so a recycled pgid can never be signalled. Prunes dead entries too.
     #[cfg(unix)]
     fn retain_lingering(&mut self, group: std::sync::Arc<crate::util::ProcessGroup>) {
-        self.lingering
-            .retain(|g| g.has_live_members() != Some(false));
-        if group.has_live_members() == Some(true) {
-            self.lingering.push(group);
+        self.lingering.retain(|entry| {
+            let alive = !entry.alive_pids().is_empty();
+            if !alive {
+                entry.forget();
+            }
+            alive
+        });
+        let Some(pgid) = group.group_id() else {
+            return;
+        };
+        let members: Vec<_> = crate::util::process_group_nodes(pgid)
+            .into_iter()
+            .map(|node| node.identity)
+            .collect();
+        if members.is_empty() {
+            return;
         }
+        crate::util::remember_group_members(pgid, members.clone());
+        self.lingering.push(LingeringGroup { group, members });
     }
 
     /// Replace the session's single idle timer. The task only wakes the actor;
     /// the epoch check drops a wake-up from a timer a new turn already replaced.
     #[cfg(unix)]
     fn arm_lingering_reap(&mut self, awaiting: bool) {
+        self.active_turns = self.active_turns.saturating_sub(1);
         self.cancel_lingering_reap();
+        if self.active_turns > 0 {
+            return;
+        }
         let grace = idle_grace(awaiting);
         let epoch = self.lingering_reap_epoch;
         let Some(tx) = self.self_tx.upgrade() else {
@@ -1691,10 +1772,9 @@ impl LocalTerminalActor {
                     .as_ref()
                     .and_then(|group| group.group_id())
                     == Some(pgid)
-        }) || self
-            .lingering
-            .iter()
-            .any(|group| group.group_id() == Some(pgid))
+        }) || self.lingering.iter().any(|entry| {
+            entry.pgid() == Some(pgid) && entry.alive_pids().contains(&pid)
+        })
     }
 
     #[cfg(not(unix))]
@@ -1706,41 +1786,53 @@ impl LocalTerminalActor {
     /// Groups holding a kept pid stay enrolled and are retried on a later turn.
     #[cfg(unix)]
     async fn reap_lingering_groups(&mut self) {
+        self.lingering.retain(|entry| {
+            let alive = !entry.alive_pids().is_empty();
+            if !alive {
+                entry.forget();
+            }
+            alive
+        });
         let groups = std::mem::take(&mut self.lingering);
-        for group in groups {
-            let Some(pgid) = group.group_id() else {
+        for entry in groups {
+            let Some(pgid) = entry.pgid() else {
                 continue;
             };
-            if distill_tty_utils::kept_resources::group_is_kept(pgid) {
+            let pids = entry.alive_pids();
+            if pids.is_empty() {
+                entry.forget();
+                continue;
+            }
+            if entry.is_kept() {
                 tracing::info!(
                     pgid,
-                    pids = ?distill_tty_utils::process_group_members(pgid),
+                    pids = ?pids,
                     reason = "keep-registry",
                     "skipping kept lingering group"
                 );
-                self.lingering.push(group);
+                self.lingering.push(entry);
                 continue;
             }
             tracing::info!(
                 pgid,
-                pids = ?distill_tty_utils::process_group_members(pgid),
+                pids = ?pids,
                 reason = "idle grace",
                 "terminating lingering group"
             );
-            let _ = group.terminate();
+            crate::util::terminate_recorded_group(pgid);
             let deadline = Instant::now() + Duration::from_secs(10);
-            while group.has_live_members() == Some(true) && Instant::now() < deadline {
+            while !entry.alive_pids().is_empty() && Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            if group.has_live_members() == Some(true) {
+            if !entry.alive_pids().is_empty() {
                 tracing::info!(
                     pgid,
-                    pids = ?distill_tty_utils::process_group_members(pgid),
                     reason = "idle grace SIGKILL",
                     "lingering group survived SIGTERM"
                 );
-                let _ = group.kill();
+                crate::util::kill_recorded_group(pgid);
             }
+            entry.forget();
         }
     }
 
@@ -2971,6 +3063,30 @@ impl TerminalBackend for LocalTerminalBackend {
             .cmd_tx
             .send(TerminalCommand::ArmLingeringReap { awaiting })
             .await;
+    }
+
+    async fn begin_turn(&self) {
+        let _ = self.cmd_tx.send(TerminalCommand::TurnStarted).await;
+    }
+
+    #[cfg(test)]
+    async fn active_turn_count(&self) -> usize {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self
+            .cmd_tx
+            .send(TerminalCommand::ActiveTurns { reply: reply_tx })
+            .await;
+        reply_rx.await.unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    async fn lingering_reap_armed(&self) -> bool {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self
+            .cmd_tx
+            .send(TerminalCommand::LingeringReapArmed { reply: reply_tx })
+            .await;
+        reply_rx.await.unwrap_or(false)
     }
 
     async fn reap_lingering(&self) {
@@ -5136,9 +5252,14 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("kept-resources.json");
+            let kept_start = distill_tty_utils::process_start_time_secs(kept)
+                .map(|secs| secs.to_string())
+                .unwrap_or_else(|| "null".to_owned());
             std::fs::write(
                 &path,
-                format!(r#"{{"version":1,"items":[{{"kind":"process","pid":{kept}}}]}}"#),
+                format!(
+                    r#"{{"version":1,"items":[{{"kind":"process","pid":{kept},"startTimeSec":{kept_start}}}]}}"#
+                ),
             )
             .unwrap();
             let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
@@ -5191,6 +5312,38 @@ mod tests {
                 );
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            scope.kill_all();
+        });
+    }
+
+    #[test]
+    fn active_turn_blocks_and_cancels_idle_reap() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            backend.arm_lingering_reap(false).await;
+            assert!(backend.lingering_reap_armed().await);
+            backend.begin_turn().await;
+            assert!(!backend.lingering_reap_armed().await);
+            assert_eq!(backend.active_turn_count().await, 1);
+
+            backend.begin_turn().await;
+            backend.arm_lingering_reap(false).await;
+            assert_eq!(backend.active_turn_count().await, 1);
+            assert!(!backend.lingering_reap_armed().await);
+
+            backend.arm_lingering_reap(false).await;
+            assert_eq!(backend.active_turn_count().await, 0);
+            assert!(backend.lingering_reap_armed().await);
             scope.kill_all();
         });
     }

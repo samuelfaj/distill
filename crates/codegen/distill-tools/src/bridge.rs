@@ -486,6 +486,13 @@ impl ToolBridge {
         }
     }
 
+    /// A turn began on this backend (parent or subagent): suppress idle reaping.
+    pub async fn begin_turn(&self) {
+        if let Some(terminal) = &self.terminal {
+            terminal.begin_turn().await;
+        }
+    }
+
     /// Arm the idle timer that reaps groups left by commands whose shell exited.
     pub async fn arm_lingering_reap(&self, awaiting: bool) {
         if let Some(terminal) = &self.terminal {

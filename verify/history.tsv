@@ -30,3 +30,21 @@ ts	id	event	commit	hash	note	result
 2026-12-11T00:37:29Z	lingering-groups	sync	7834a92f	6589fdc7a65fa2a3	terminal.rs owns_process formatting only after adding actor Drop; detached child scope kill unchanged	holds
 2026-12-11T00:37:29Z	idle-grace	sync	7834a92f	6589fdc7a65fa2a3	terminal.rs owns_process formatting only after adding actor Drop; idle grace unchanged	holds
 2026-12-11T00:37:29Z	exit-reap	sync	7834a92f	6589fdc7a65fa2a3	actor Drop and headless shutdown guard reap unkept groups; test covers actor drop path	holds
+2026-12-11T01:13:27Z	pgid-identity	add	b0c56ff5	6e6f799bba58fff6	A reused pgid is never signalled: only recorded or descendant identities match	unchecked
+2026-12-11T01:14:53Z	pgid-identity	run	b0c56ff5	060c13979a16e972	exit 0, 1.6 s	holds
+2026-12-11T01:15:23Z	lingering-groups	run	b0c56ff5	7ea2cd279b00af21	exit 0, 29 s	holds
+2026-12-11T01:15:52Z	keep-registry	run	b0c56ff5	c04bd061d91c9040	exit 0, 1.6 s	holds
+2026-12-11T01:15:53Z	idle-grace	run	b0c56ff5	7ea2cd279b00af21	exit 0, 24.7 s	holds
+2026-12-11T01:16:18Z	x100-orphan-chrome	run	b0c56ff5	497c4becad617983	exit 0, 7.5 s	holds
+2026-12-11T01:16:26Z	exit-reap	run	b0c56ff5	7ea2cd279b00af21	exit 0, 11.3 s	holds
+2026-12-11T01:16:37Z	pgid-identity	run	b0c56ff5	060c13979a16e972	exit 0, 0.5 s	holds
+2026-12-11T01:16:41Z	lingering-groups	sync	b0c56ff5	7ea2cd279b00af21	terminal linger entries now record identities; detached child reap unchanged	holds
+2026-12-11T01:16:41Z	keep-registry	sync	b0c56ff5	c04bd061d91c9040	keep match now requires both start times; lock/merge added; scope kill uses recorded members	holds
+2026-12-11T01:16:41Z	idle-grace	sync	b0c56ff5	7ea2cd279b00af21	idle timer now gated by active-turn counter; grace values unchanged	holds
+2026-12-11T01:16:41Z	x100-orphan-chrome	sync	b0c56ff5	497c4becad617983	orphan sweep now also requires a Chrome-family executable basename	holds
+2026-12-11T01:16:41Z	exit-reap	sync	b0c56ff5	7ea2cd279b00af21	actor Drop now signals recorded members per pid; headless guard unchanged	holds
+2026-12-11T01:16:41Z	pgid-identity	sync	b0c56ff5	060c13979a16e972	pids_matching_recorded requires pid and equal start; descendants via ppid chain	holds
+2026-12-11T01:20:05Z	keep-registry	run	b0c56ff5	8eae56744b926155	exit 0, 1.3 s	holds
+2026-12-11T01:20:07Z	x100-orphan-chrome	run	b0c56ff5	497c4becad617983	exit 0, 5.7 s	holds
+2026-12-11T01:20:12Z	keep-registry	sync	b0c56ff5	8eae56744b926155	kept_resources clippy fixes only: lock truncate flag, indexed access removed; matching unchanged	holds
+2026-12-11T01:20:12Z	x100-orphan-chrome	sync	b0c56ff5	497c4becad617983	matcher path parsing handles spaced app bundles; browser basename list unchanged	holds

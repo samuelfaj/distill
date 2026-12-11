@@ -801,6 +801,11 @@ impl ProcessGroup {
 }
 
 /// The process group a live pid belongs to; `None` when the pid is gone.
+#[cfg(not(unix))]
+pub fn process_group_of(_pid: u32) -> Option<u32> {
+    None
+}
+
 #[cfg(unix)]
 pub fn process_group_of(pid: u32) -> Option<u32> {
     nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid as i32)))
@@ -808,9 +813,222 @@ pub fn process_group_of(pid: u32) -> Option<u32> {
         .map(|pgid| pgid.as_raw() as u32)
 }
 
-/// Kernel start time in epoch seconds for `pid`. Only macOS exposes this
-/// cheaply (`pbi_start_tvsec`); elsewhere keep-registry matching falls back to
-/// the pid alone.
+/// Stable identity for a live process: pid plus kernel start time when the
+/// platform can read it. Start time guards against pid reuse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub start_time_secs: Option<u64>,
+}
+
+/// One current process in a group, with its parent for descendant walks.
+#[derive(Clone, Debug)]
+pub struct ProcessNode {
+    pub identity: ProcessIdentity,
+    pub ppid: u32,
+}
+
+/// True when `pid` is alive (signal 0 succeeds) and its start time is readable.
+#[cfg(unix)]
+pub fn process_identity(pid: u32) -> Option<ProcessIdentity> {
+    let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+    alive.then(|| ProcessIdentity {
+        pid,
+        start_time_secs: process_start_time_secs(pid),
+    })
+}
+
+#[cfg(not(unix))]
+pub fn process_identity(_pid: u32) -> Option<ProcessIdentity> {
+    None
+}
+
+#[cfg(unix)]
+pub fn process_parent_pid(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                std::ptr::addr_of_mut!(info).cast(),
+                size,
+            )
+        };
+        (written == size).then_some(info.pbi_ppid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = stat.rsplit_once(')')?.1.trim();
+        rest.split_whitespace().nth(1)?.parse().ok()
+    }
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[cfg(not(unix))]
+pub fn process_parent_pid(_pid: u32) -> Option<u32> {
+    None
+}
+
+/// Current members of `pgid` with identity and parent.
+#[cfg(unix)]
+pub fn process_group_nodes(pgid: u32) -> Vec<ProcessNode> {
+    process_group_members(pgid)
+        .into_iter()
+        .filter_map(|pid| {
+            Some(ProcessNode {
+                identity: process_identity(pid)?,
+                ppid: process_parent_pid(pid)?,
+            })
+        })
+        .collect()
+}
+
+#[cfg(not(unix))]
+pub fn process_group_nodes(_pgid: u32) -> Vec<ProcessNode> {
+    Vec::new()
+}
+
+/// Pids to signal for a recorded member set: current nodes whose own identity
+/// matches a recorded member, or whose parent chain reaches one. Unknown
+/// members are never included.
+pub fn pids_matching_recorded(recorded: &[ProcessIdentity], nodes: &[ProcessNode]) -> Vec<u32> {
+    let recorded_live: std::collections::HashSet<u32> = nodes
+        .iter()
+        .filter(|node| {
+            recorded.iter().any(|member| {
+                member.pid == node.identity.pid
+                    && matches!(
+                        (member.start_time_secs, node.identity.start_time_secs),
+                        (Some(a), Some(b)) if a == b
+                    )
+            })
+        })
+        .map(|node| node.identity.pid)
+        .collect();
+    let parents: std::collections::HashMap<u32, u32> = nodes
+        .iter()
+        .map(|node| (node.identity.pid, node.ppid))
+        .collect();
+    nodes
+        .iter()
+        .filter(|node| {
+            if recorded_live.contains(&node.identity.pid) {
+                return true;
+            }
+            let mut parent = node.ppid;
+            for _ in 0..64 {
+                if recorded_live.contains(&parent) {
+                    return true;
+                }
+                match parents.get(&parent) {
+                    Some(next) if *next != parent => parent = *next,
+                    _ => break,
+                }
+            }
+            false
+        })
+        .map(|node| node.identity.pid)
+        .collect()
+}
+
+fn recorded_members() -> &'static std::sync::Mutex<std::collections::HashMap<u32, Vec<ProcessIdentity>>> {
+    static MEMBERS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<u32, Vec<ProcessIdentity>>>,
+    > = std::sync::OnceLock::new();
+    MEMBERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub fn remember_group_members(pgid: u32, members: Vec<ProcessIdentity>) {
+    recorded_members()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(pgid, members);
+}
+
+pub fn forget_group_members(pgid: u32) {
+    recorded_members()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&pgid);
+}
+
+pub fn recorded_group_members(pgid: u32) -> Vec<ProcessIdentity> {
+    recorded_members()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&pgid)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Signal only recorded members of `pgid` (and their descendants), one pid at a
+/// time. Returns false when no recorded member is still alive, which means the
+/// pgid is not ours to signal anymore.
+#[cfg(unix)]
+pub fn signal_recorded_group(pgid: u32, signal: i32) -> bool {
+    let recorded = recorded_group_members(pgid);
+    if recorded.is_empty() {
+        return false;
+    }
+    let pids = pids_matching_recorded(&recorded, &process_group_nodes(pgid));
+    if pids.is_empty() {
+        return false;
+    }
+    for pid in pids {
+        unsafe {
+            libc::kill(pid as libc::pid_t, signal);
+        }
+    }
+    true
+}
+
+#[cfg(not(unix))]
+pub fn signal_recorded_group(_pgid: u32, _signal: i32) -> bool {
+    false
+}
+
+#[cfg(unix)]
+pub fn hangup_recorded_group(pgid: u32) -> bool {
+    signal_recorded_group(pgid, libc::SIGHUP)
+}
+
+#[cfg(not(unix))]
+pub fn hangup_recorded_group(_pgid: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
+pub fn terminate_recorded_group(pgid: u32) -> bool {
+    signal_recorded_group(pgid, libc::SIGTERM)
+}
+
+#[cfg(unix)]
+pub fn kill_recorded_group(pgid: u32) -> bool {
+    signal_recorded_group(pgid, libc::SIGKILL)
+}
+
+#[cfg(not(unix))]
+pub fn terminate_recorded_group(_pgid: u32) -> bool {
+    false
+}
+
+#[cfg(not(unix))]
+pub fn kill_recorded_group(_pgid: u32) -> bool {
+    false
+}
+
+/// Kernel start time in epoch seconds for `pid`. macOS read is cheap
+/// (`pbi_start_tvsec`); Linux derives it from `/proc/<pid>/stat`.
 #[cfg(target_os = "macos")]
 pub fn process_start_time_secs(pid: u32) -> Option<u64> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
@@ -827,12 +1045,42 @@ pub fn process_start_time_secs(pid: u32) -> Option<u64> {
     (written == size).then_some(info.pbi_start_tvsec)
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub fn process_start_time_secs(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.rsplit_once(')')?.1.trim();
+    // Field 22 (starttime), zero-based after the parenthesised comm and state.
+    let start_ticks: u64 = rest.split_whitespace().nth(19)?.parse().ok()?;
+    let proc_stat = std::fs::read_to_string("/proc/stat").ok()?;
+    let btime: u64 = proc_stat
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if ticks <= 0 {
+        return None;
+    }
+    Some(btime + start_ticks / ticks as u64)
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+pub fn process_start_time_secs(_pid: u32) -> Option<u64> {
+    None
+}
+
+#[cfg(not(unix))]
 pub fn process_start_time_secs(_pid: u32) -> Option<u64> {
     None
 }
 
 /// Every live pid whose process group is `pgid`. Best effort, for logging.
+#[cfg(not(unix))]
+pub fn process_group_members(_pgid: u32) -> Vec<u32> {
+    Vec::new()
+}
+
 #[cfg(unix)]
 pub fn process_group_members(pgid: u32) -> Vec<u32> {
     #[cfg(target_os = "macos")]
@@ -2125,5 +2373,55 @@ mod tests {
         let foreign = if own == 2 { 3 } else { 2 };
         let id = ProcessGroupId::new(foreign).expect("foreign pgid should be accepted");
         assert_eq!(id.get(), foreign);
+    }
+
+    #[test]
+    fn recorded_identity_never_signals_reused_or_unknown_members() {
+        let recorded = vec![ProcessIdentity {
+            pid: 10,
+            start_time_secs: Some(100),
+        }];
+        let reused = vec![ProcessNode {
+            identity: ProcessIdentity {
+                pid: 10,
+                start_time_secs: Some(200),
+            },
+            ppid: 1,
+        }];
+        assert!(pids_matching_recorded(&recorded, &reused).is_empty());
+
+        let unknown = vec![ProcessNode {
+            identity: ProcessIdentity {
+                pid: 11,
+                start_time_secs: Some(100),
+            },
+            ppid: 1,
+        }];
+        assert!(pids_matching_recorded(&recorded, &unknown).is_empty());
+
+        let owned = vec![
+            ProcessNode {
+                identity: ProcessIdentity {
+                    pid: 10,
+                    start_time_secs: Some(100),
+                },
+                ppid: 1,
+            },
+            ProcessNode {
+                identity: ProcessIdentity {
+                    pid: 12,
+                    start_time_secs: Some(300),
+                },
+                ppid: 10,
+            },
+            ProcessNode {
+                identity: ProcessIdentity {
+                    pid: 13,
+                    start_time_secs: Some(400),
+                },
+                ppid: 1,
+            },
+        ];
+        assert_eq!(pids_matching_recorded(&recorded, &owned), vec![10, 12]);
     }
 }

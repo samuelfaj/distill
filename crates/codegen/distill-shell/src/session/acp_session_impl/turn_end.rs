@@ -380,8 +380,9 @@ impl SessionActor {
             .await;
         }
         // Arm the idle reap for groups left by finished commands. A subagent
-        // shares the parent's backend and must not reap the parent's groups.
-        if finalizes_turn && !self.startup_hints.is_subagent {
+        // shares the parent's backend, so its turn end still releases the backend
+        // counter; the timer only arms once no parent or subagent turn is active.
+        if finalizes_turn {
             let awaiting = self
                 .chat_state_handle
                 .get_trailing_assistant_report()

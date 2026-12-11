@@ -357,6 +357,19 @@ pub trait TerminalBackend: Send + Sync {
     /// commands (`nohup cmd &`). `awaiting` is the `[[RC_AWAITING]]` marker.
     async fn arm_lingering_reap(&self, _awaiting: bool) {}
 
+    /// A turn began on this backend; suppress idle reaping until it ends.
+    async fn begin_turn(&self) {}
+
+    #[cfg(test)]
+    async fn active_turn_count(&self) -> usize {
+        0
+    }
+
+    #[cfg(test)]
+    async fn lingering_reap_armed(&self) -> bool {
+        false
+    }
+
     /// Reap the groups left behind by finished commands now: SIGTERM, wait up
     /// to 10 s, then SIGKILL. Groups holding a kept pid are left alone.
     async fn reap_lingering(&self) {}

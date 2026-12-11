@@ -945,6 +945,7 @@ impl SessionActor {
         self.turn_stream_drained.lock().clear();
         self.jev_ledger.borrow_mut().take_final_check_hold();
         self.events.begin_turn();
+        self.agent.borrow().tool_bridge().begin_turn().await;
         let model_id = self.current_model_id().await;
         let turn_number = self.chat_state_handle.get_prompt_index().await as u64;
         self.current_turn_number.set(turn_number);

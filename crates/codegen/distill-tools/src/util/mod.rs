@@ -38,8 +38,10 @@ pub use shell_env_policy::{
     apply_shell_environment_policy,
 };
 pub use spawn::{
-    ProcessGroup, ProcessScope, detach_command, detach_search_command, global_process_scope,
-    new_process_group, reap_killed_search_child,
+    ProcessGroup, ProcessIdentity, ProcessScope, detach_command, detach_search_command,
+    forget_group_members, global_process_scope, kill_recorded_group, new_process_group,
+    pids_matching_recorded, process_group_nodes, reap_killed_search_child,
+    remember_group_members, terminate_recorded_group,
 };
 pub use truncate::{
     DEFAULT_SOFT_WRAP_WIDTH, ceil_char_boundary, estimate_tokens, floor_char_boundary,

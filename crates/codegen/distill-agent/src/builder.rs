@@ -2471,9 +2471,10 @@ mod tests {
         assert!(
             general_purpose.ends_with(
                 "Has access to: ask_stored_output, get_command_or_subagent_output, grep, \
-                 jev_decide, kill_command_or_subagent, list_dir, monitor, read_file, run_terminal_command, \
-                 scheduler_create, scheduler_delete, scheduler_list, search_replace, search_tool, \
-                 todo_write, update_goal, use_tool, wait_commands_or_subagents, and write."
+                 jev_decide, keep_process, kill_command_or_subagent, list_dir, list_kept_processes, monitor, \
+                 read_file, release_kept_process, run_terminal_command, scheduler_create, scheduler_delete, \
+                 scheduler_list, search_replace, search_tool, todo_write, update_goal, use_tool, \
+                 wait_commands_or_subagents, and write."
             ),
             "{general_purpose}"
         );

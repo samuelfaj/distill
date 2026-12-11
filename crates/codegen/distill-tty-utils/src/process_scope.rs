@@ -209,12 +209,19 @@ impl Drop for ScopeInner {
 }
 
 /// Hang up the groups that asked for it, one shared grace, then kill. A failed signal means the group already exited
-/// (ESRCH), which is benign and not actionable at this layer.
+/// (ESRCH), which is benign and not actionable at this layer. A group holding a kept pid is skipped entirely.
 fn reap_groups(enrolled: &[Weak<ProcessGroup>]) {
+    if !crate::kept_resources::registry_healthy() {
+        tracing::warn!("keep registry unavailable; skipping automatic group cleanup");
+        return;
+    }
     let mut hung_up = false;
     for group in enrolled.iter().filter_map(Weak::upgrade) {
-        if group.wants_hangup() {
-            let _ = group.hangup();
+        if group.wants_hangup() && !group_is_kept(&group) {
+            let delivered = group.group_id().is_some_and(crate::hangup_recorded_group);
+            if !delivered {
+                let _ = group.hangup();
+            }
             hung_up = true;
         }
     }
@@ -225,8 +232,41 @@ fn reap_groups(enrolled: &[Weak<ProcessGroup>]) {
     // that reaped its child meanwhile has dropped its group, and its pgid may
     // already belong to someone else.
     for group in enrolled.iter().filter_map(Weak::upgrade) {
-        let _ = group.kill();
+        let Some(pgid) = group.group_id() else {
+            continue;
+        };
+        if group_is_kept(&group) {
+            tracing::info!(
+                pgid,
+                pids = ?crate::process_group_members(pgid),
+                reason = "keep-registry",
+                "skipping kept process group"
+            );
+            continue;
+        }
+        tracing::info!(
+            pgid,
+            pids = ?crate::process_group_members(pgid),
+            reason = "scope kill_all",
+            "reaping process group"
+        );
+        if group
+            .group_id()
+            .is_some_and(|pgid| crate::recorded_group_members(pgid).is_empty())
+        {
+            let _ = group.kill();
+        } else if let Some(pgid) = group.group_id() {
+            // Known members only: never killpg a possibly reused group.
+            crate::kill_recorded_group(pgid);
+        }
     }
+}
+
+/// True when a live kept pid (pid + kernel start time) sits in this group.
+fn group_is_kept(group: &ProcessGroup) -> bool {
+    group
+        .group_id()
+        .is_some_and(crate::kept_resources::group_is_kept)
 }
 
 #[cfg(all(test, unix))]
@@ -250,6 +290,9 @@ mod tests {
 
     #[tokio::test]
     async fn kill_all_reaps_every_enrolled_child() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         // The owner (here, the test) keeps the Arcs alive — as a live spawn site
         // would for as long as the child is running.
@@ -264,6 +307,9 @@ mod tests {
 
     #[tokio::test]
     async fn kill_all_is_idempotent() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         let (mut c, _g) = scope.spawn(sleeper()).unwrap();
         scope.kill_all();
@@ -276,6 +322,9 @@ mod tests {
     /// for it — it must NOT `killpg` a now-reapable/reused group id.
     #[tokio::test]
     async fn kill_all_skips_group_whose_owner_dropped() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         let (mut c, group) = scope.spawn(sleeper()).unwrap();
         assert_eq!(scope.live_count(), 1);
@@ -297,6 +346,9 @@ mod tests {
 
     #[tokio::test]
     async fn drop_reaps_children_while_owner_alive() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         // Owner Arc is held by the test, so the scope's weak is live; dropping
         // the scope's last handle must SIGKILL the still-owned group.
@@ -313,6 +365,9 @@ mod tests {
     /// caller must be told (enroll errors) so it doesn't proceed with a dead child.
     #[tokio::test]
     async fn only_a_terminal_enrollment_asks_for_a_hangup() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         let mut cmd = sleeper();
         scope.prepare(&mut cmd);
@@ -328,6 +383,9 @@ mod tests {
 
     #[tokio::test]
     async fn register_after_kill_all_reaps_immediately() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         scope.kill_all(); // close the scope
 
@@ -359,6 +417,9 @@ mod tests {
 
     #[test]
     fn enroll_std_after_close_kills_and_leaves_reap_to_caller() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         scope.kill_all();
         #[allow(clippy::disallowed_methods)] // test: exercises enroll_std after close
@@ -371,6 +432,9 @@ mod tests {
 
     #[test]
     fn enroll_std_owner_accepts_close_after_registration() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         #[allow(clippy::disallowed_methods)] // test: exercises enroll_std
         let mut child = std_sleeper().spawn().expect("spawn sleeper");

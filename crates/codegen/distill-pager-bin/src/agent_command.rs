@@ -82,5 +82,8 @@ pub(crate) async fn run_stdio(
     if let Some(exit_code) = outcome? {
         shutdown_and_flush_telemetry(exit_code);
     }
+    // stdin EOF: the agent runtime has dropped its local set, so reap anything
+    // its tooling left enrolled before returning to main.
+    distill_tty_utils::global_process_scope().kill_all();
     Ok(())
 }

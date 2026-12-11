@@ -603,6 +603,9 @@ pub enum ToolOutput {
     SchedulerCreate(crate::implementations::distill::scheduler::create::SchedulerCreateOutput),
     SchedulerDelete(crate::implementations::distill::scheduler::delete::SchedulerDeleteOutput),
     SchedulerList(crate::implementations::distill::scheduler::list::SchedulerListOutput),
+    KeepProcess(crate::implementations::distill::keep_process::KeptProcessOutput),
+    ReleaseKeptProcess(crate::implementations::distill::keep_process::ReleaseKeptProcessOutput),
+    ListKeptProcesses(crate::implementations::distill::keep_process::ListKeptProcessesOutput),
     UpdateGoal(crate::implementations::distill::update_goal::UpdateGoalOutput),
     Workflow(crate::implementations::distill::workflow::WorkflowToolOutput),
     /// Dynamic output for runtime-registered tools (MCP, test tools, etc.)
@@ -971,6 +974,15 @@ impl ToolOutput {
                     "No scheduled tasks.".into()
                 } else {
                     serde_json::to_string_pretty(&o.tasks).unwrap_or_default()
+                }
+            }
+            ToolOutput::KeepProcess(o) => serde_json::to_string_pretty(o).unwrap_or_default(),
+            ToolOutput::ReleaseKeptProcess(o) => format!("released: {}", o.released),
+            ToolOutput::ListKeptProcesses(o) => {
+                if o.processes.is_empty() {
+                    "No kept processes.".into()
+                } else {
+                    serde_json::to_string_pretty(&o.processes).unwrap_or_default()
                 }
             }
             ToolOutput::UpdateGoal(o) => o.summary.clone(),

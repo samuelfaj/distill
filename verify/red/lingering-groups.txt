@@ -1,0 +1,47 @@
+   Compiling distill-tools-api v0.1.220-alpha.4 (/Users/samuelfajreldines/dev/jev-build/.worktrees/agent-resource-cleanup/crates/codegen/distill-tools-api)
+    Building [=======================> ] 953/965: distill-tools-api(build)        Building [=======================> ] 954/965: distill-tools-api              Compiling distill-tool-runtime v0.1.0 (/Users/samuelfajreldines/dev/jev-build/.worktrees/agent-resource-cleanup/crates/common/distill-tool-runtime)
+    Building [=======================> ] 954/965: distill-tools-api, distill-…    Building [=======================> ] 955/965: distill-tool-runtime           Compiling distill-computer-hub-core v0.1.0 (/Users/samuelfajreldines/dev/jev-build/.worktrees/agent-resource-cleanup/crates/common/distill-computer-hub-core)
+    Building [=======================> ] 955/965: distill-computer-hub-core, …    Building [=======================> ] 956/965: distill-computer-hub-core      Compiling distill-computer-hub-sdk v0.1.0 (/Users/samuelfajreldines/dev/jev-build/.worktrees/agent-resource-cleanup/crates/common/distill-computer-hub-sdk)
+    Building [=======================> ] 956/965: distill-computer-hub-core, …    Building [=======================> ] 957/965: distill-computer-hub-sdk       Compiling distill-tools v0.1.220-alpha.4 (/Users/samuelfajreldines/dev/jev-build/.worktrees/agent-resource-cleanup/crates/codegen/distill-tools)
+    Building [=======================> ] 957/965: distill-computer-hub-sdk, d…    Building [=======================> ] 958/965: distill-tools, distill_tool…warning: field `lingering` is never read
+   --> crates/codegen/distill-tools/src/computer/local/terminal.rs:566:5
+    |
+549 | struct LocalTerminalActor {
+    |        ------------------ field in this struct
+...
+566 |     lingering: Vec<std::sync::Arc<crate::util::ProcessGroup>>,
+    |     ^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `retain_lingering` is never used
+    --> crates/codegen/distill-tools/src/computer/local/terminal.rs:1518:8
+     |
+ 618 | impl LocalTerminalActor {
+     | ----------------------- method in this implementation
+...
+1518 |     fn retain_lingering(&mut self, group: std::sync::Arc<crate::util::ProcessGroup>) {
+     |        ^^^^^^^^^^^^^^^^
+
+warning: `distill-tools` (lib) generated 2 warnings
+    Building [=======================> ] 959/965: web_citation_counter(test),…    Building [=======================> ] 960/965: web_citation_counter(test),…    Building [=======================> ] 961/965: cgroup_memory_test(test), p…    Building [=======================> ] 962/965: cgroup_memory_test(test), t…    Building [=======================> ] 963/965: test_subagent_soak(test), d…    Building [=======================> ] 964/965: distill_tools(test)         warning: `distill-tools` (lib test) generated 2 warnings (2 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.30s
+     Running unittests src/lib.rs (target/debug/deps/distill_tools-c469068580e7944a)
+
+running 1 test
+
+thread 'computer::local::terminal::tests::detached_background_child_is_reaped_via_process_scope' (149536013) panicked at crates/codegen/distill-tools/src/computer/local/terminal.rs:4825:17:
+kill_all left the detached child 66674 alive
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test computer::local::terminal::tests::detached_background_child_is_reaped_via_process_scope ... FAILED
+
+failures:
+
+failures:
+    computer::local::terminal::tests::detached_background_child_is_reaped_via_process_scope
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3379 filtered out; finished in 2.13s
+
+error: test failed, to rerun pass `-p distill-tools --lib`
+
+FAIL  seeded defect (retain_lingering replaced with drop) -> cargo test exit 101; see above

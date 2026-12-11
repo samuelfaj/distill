@@ -21,10 +21,11 @@ pub mod enter_plan_mode;
 pub mod exit_plan_mode;
 pub mod grep;
 pub mod image_edit;
-pub mod jev_decide;
 pub mod image_gen;
 #[path = "init_or_update_app_stub.rs"]
 pub mod init_or_update_app;
+pub mod jev_decide;
+pub mod keep_process;
 pub mod kill_task;
 pub mod list_dir;
 pub mod lsp;
@@ -44,8 +45,10 @@ pub mod web_fetch;
 pub mod web_search;
 pub mod workflow;
 pub use app_builder::AppBuilderDeployerConfig;
+pub use ask_stored_output::{ASK_STORED_OUTPUT_TOOL_NAME, AskStoredOutputTool};
 pub use ask_user_question::AskUserQuestionTool;
 pub use bash::BashTool;
+pub use code_mode::{CODE_TOOL_NAME, CodeTool};
 pub use deploy_app::DEPLOY_APP_TOOL_NAME;
 pub use enter_plan_mode::EnterPlanModeTool;
 pub use exit_plan_mode::ExitPlanModeTool;
@@ -56,6 +59,8 @@ pub use image_gen::{
     imagine_usage_message,
 };
 pub use init_or_update_app::INIT_OR_UPDATE_APP_TOOL_NAME;
+pub use jev_decide::{JEV_DECIDE_TOOL_NAME, JevDecideTool};
+pub use keep_process::{KeepProcessTool, ListKeptProcessesTool, ReleaseKeptProcessTool};
 pub use kill_task::{KillTaskTool, KillTerminalCommandTool};
 pub use list_dir::ListDirTool;
 pub use lsp::LspTool;
@@ -67,9 +72,6 @@ pub use scheduler::create::{
 pub use scheduler::delete::{SCHEDULER_DELETE_TOOL_NAME, SchedulerDeleteTool};
 pub use scheduler::list::SchedulerListTool;
 pub use search_replace::SearchReplaceTool;
-pub use ask_stored_output::{ASK_STORED_OUTPUT_TOOL_NAME, AskStoredOutputTool};
-pub use code_mode::{CODE_TOOL_NAME, CodeTool};
-pub use jev_decide::{JEV_DECIDE_TOOL_NAME, JevDecideTool};
 pub use send_feedback::{SEND_FEEDBACK_TOOL_NAME, SendFeedbackTool};
 pub use send_subagent_message::{
     SEND_SUBAGENT_MESSAGE_TOOL_NAME, SendSubagentMessageDisposition, SendSubagentMessageTool,

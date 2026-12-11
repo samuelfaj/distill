@@ -1,0 +1,21 @@
+running 3 tests
+test kept_resources::tests::corrupt_registry_refuses_keep_and_release_without_rename ... FAILED
+test kept_resources::tests::list_is_read_only_on_corrupt_registry ... ok
+test kept_resources::tests::load_fails_closed_on_directory_and_invalid_items ... ok
+
+failures:
+
+---- kept_resources::tests::corrupt_registry_refuses_keep_and_release_without_rename stdout ----
+
+thread 'kept_resources::tests::corrupt_registry_refuses_keep_and_release_without_rename' (153006779) panicked at crates/codegen/distill-tty-utils/src/kept_resources.rs:825:74:
+keep: KeptItem { id: "12ac46c3-bd0c-4a3d-9562-999b9af2d69c", pid: 51119, start_time_secs: Some(1796965168), command: Some("/Users/samuelfajreldines/dev/jev-build/.worktrees/agent-resource-cleanup/target/debug/deps/distill_tty_utils-be9fba0b1dd4e209 corrupt_registry_refuses load_fails_closed list_is_read_only"), cwd: None, reason: "user asked", owner_session_id: None, kept_at: "2026-12-11T04:59:30Z" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    kept_resources::tests::corrupt_registry_refuses_keep_and_release_without_rename
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 72 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p distill-tty-utils --lib`
+FAIL  seeded defect (corrupt file silently replaced) caught by the check above

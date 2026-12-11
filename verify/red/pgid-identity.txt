@@ -1,0 +1,19 @@
+running 1 test
+test tests::recorded_identity_never_signals_reused_or_unknown_members ... FAILED
+
+failures:
+
+---- tests::recorded_identity_never_signals_reused_or_unknown_members stdout ----
+
+thread 'tests::recorded_identity_never_signals_reused_or_unknown_members' (150073031) panicked at crates/codegen/distill-tty-utils/src/lib.rs:2387:9:
+assertion failed: pids_matching_recorded(&recorded, &reused).is_empty()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::recorded_identity_never_signals_reused_or_unknown_members
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 70 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p distill-tty-utils --lib`
+FAIL  seeded defect (start time ignored) caught by the check above

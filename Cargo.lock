@@ -4954,9 +4954,13 @@ version = "0.1.0"
 name = "distill-tty-utils"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
  "nix 0.30.1",
+ "serde_json",
  "tokio",
+ "tracing",
+ "uuid",
  "windows 0.61.3",
 ]
 
@@ -5194,6 +5198,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "distill-dirs",
+ "distill-tty-utils",
  "dunce",
  "flate2",
  "hmac",

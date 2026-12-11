@@ -1,0 +1,35 @@
+   Compiling distill-tty-utils v0.1.0 (/Users/samuelfajreldines/dev/jev-build/.worktrees/agent-resource-cleanup/crates/codegen/distill-tty-utils)
+    Building [=======================> ] 141/145: distill-tty-utils              Compiling distill-x100 v0.1.0 (/Users/samuelfajreldines/dev/jev-build/.worktrees/agent-resource-cleanup/crates/codegen/distill-x100)
+    Building [=======================> ] 141/145: distill-tty-utils, distill-…    Building [=======================> ] 142/145: distill_x100(test), distill…warning: unused variable: `alive`
+    --> crates/codegen/distill-x100/src/shots/cdp.rs:1545:30
+     |
+1545 | fn stale_profile(name: &str, alive: impl Fn(u32) -> bool) -> bool {
+     |                              ^^^^^ help: if this is intentional, prefix it with an underscore: `_alive`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `distill-x100` (lib) generated 1 warning (run `cargo fix --lib -p distill-x100` to apply 1 suggestion)
+    Building [=======================> ] 143/145: x100(bin test), distill_x10…    Building [=======================> ] 144/145: distill_x100(test)          warning: `distill-x100` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.82s
+     Running unittests src/lib.rs (target/debug/deps/distill_x100-15d7ff04c14edb57)
+
+running 1 test
+test shots::cdp::tests::stale_profile_only_matches_a_dead_creator ... FAILED
+
+failures:
+
+---- shots::cdp::tests::stale_profile_only_matches_a_dead_creator stdout ----
+
+thread 'shots::cdp::tests::stale_profile_only_matches_a_dead_creator' (149615554) panicked at crates/codegen/distill-x100/src/shots/cdp.rs:1619:9:
+assertion failed: !stale_profile("distill-x100-4242-99", |pid| pid == 4242)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    shots::cdp::tests::stale_profile_only_matches_a_dead_creator
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 925 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p distill-x100 --lib`
+
+FAIL  hand-seeded defect caught by the check above

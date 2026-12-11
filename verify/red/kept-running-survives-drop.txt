@@ -1,0 +1,19 @@
+running 1 test
+test computer::local::terminal::tests::actor_drop_preserves_kept_running_child ... FAILED
+
+failures:
+
+---- computer::local::terminal::tests::actor_drop_preserves_kept_running_child stdout ----
+
+thread 'computer::local::terminal::tests::actor_drop_preserves_kept_running_child' (152794299) panicked at crates/codegen/distill-tools/src/computer/local/terminal.rs:5549:13:
+kept running child must survive actor drop
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    computer::local::terminal::tests::actor_drop_preserves_kept_running_child
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3389 filtered out; finished in 0.42s
+
+error: test failed, to rerun pass `-p distill-tools --lib`
+FAIL  seeded defect (kept handle dropped) caught by the check above

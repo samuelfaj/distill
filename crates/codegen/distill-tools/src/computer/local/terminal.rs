@@ -57,6 +57,51 @@ pub(crate) fn foreground_block_budget_from_env() -> Duration {
         .unwrap_or(FOREGROUND_BLOCK_BUDGET)
 }
 
+/// How long idle lingering groups may live after a turn ends: the
+/// `[[RC_AWAITING]]` marker gets 2 h, battery 2 min, AC 5 min.
+pub(crate) fn idle_grace_for(awaiting: bool, on_battery: bool) -> Duration {
+    if awaiting {
+        Duration::from_secs(7200)
+    } else if on_battery {
+        Duration::from_secs(120)
+    } else {
+        Duration::from_secs(300)
+    }
+}
+
+#[cfg(unix)]
+fn idle_grace(awaiting: bool) -> Duration {
+    idle_grace_for(awaiting, on_battery())
+}
+
+/// `pmset -g batt` contains "Battery Power" on battery; cached for 60 s.
+/// Any error, or a non-macOS host, reads as AC power.
+#[cfg(unix)]
+fn on_battery() -> bool {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(Instant, bool)>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let now = Instant::now();
+    if let Ok(guard) = cache.lock()
+        && let Some((at, value)) = *guard
+        && now.duration_since(at) < Duration::from_secs(60)
+    {
+        return value;
+    }
+    let on_battery = if cfg!(target_os = "macos") {
+        std::process::Command::new("pmset")
+            .args(["-g", "batt"])
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("Battery Power"))
+    } else {
+        false
+    };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((now, on_battery));
+    }
+    on_battery
+}
+
 /// Output-file size at which the actor kills the command, stopping an unbounded
 /// writer from filling the disk. Env override: `GROK_MAX_OUTPUT_FILE_BYTES`.
 const MAX_OUTPUT_FILE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
@@ -256,6 +301,68 @@ enum TerminalCommand {
     KillTasksByOwner {
         owner_session_id: String,
         reply: oneshot::Sender<()>,
+    },
+
+    /// Arm the one idle timer that reaps `lingering` groups after a turn ends.
+    /// A turn began on this shared backend; its idle timer must not fire.
+    TurnStarted,
+
+    #[cfg(test)]
+    ExitWithoutShutdown,
+
+    #[cfg(test)]
+    SetLingeringGrace {
+        millis: u64,
+        reply: oneshot::Sender<()>,
+    },
+
+    #[cfg(test)]
+    TriggerLingeringReap {
+        reply: oneshot::Sender<()>,
+    },
+
+    #[cfg(test)]
+    ActiveTurns {
+        reply: oneshot::Sender<usize>,
+    },
+
+    #[cfg(test)]
+    LingeringReapArmed {
+        reply: oneshot::Sender<bool>,
+    },
+
+    /// A turn future ended without necessarily reaching normal finalization.
+    TurnLeaseReleased,
+
+    ArmLingeringReap {
+        awaiting: bool,
+    },
+
+    /// Fire the armed idle reap, unless a newer turn replaced this timer.
+    LingeringReapDue {
+        epoch: u64,
+    },
+
+    LingeringReapEscalate {
+        groups: Vec<LingeringGroup>,
+        epoch: u64,
+        session_ids: std::collections::HashSet<String>,
+        exclude: std::collections::HashSet<u32>,
+    },
+
+    LingeringGroupsRetained {
+        groups: Vec<LingeringGroup>,
+    },
+
+    /// Reap `lingering` groups now (tests and explicit teardown).
+    ReapLingering {
+        reply: oneshot::Sender<()>,
+    },
+
+    /// Whether `pid` is in a group this actor's session started.
+    OwnsProcess {
+        pid: u32,
+        reply: oneshot::Sender<bool>,
     },
 
     /// Reroute surviving tasks' notifications to the parent session; monitor
@@ -546,6 +653,138 @@ struct CompletionWaiter {
     deadline: Instant,
 }
 
+/// A lingering group plus the member identities seen when it was retained.
+/// Signals go to matching pids only; a reused pgid is never group-killed.
+#[cfg(unix)]
+struct LingeringGroup {
+    group: std::sync::Arc<crate::util::ProcessGroup>,
+    members: Vec<crate::util::ProcessIdentity>,
+}
+
+#[cfg(unix)]
+impl LingeringGroup {
+    fn pgid(&self) -> Option<u32> {
+        self.group.group_id()
+    }
+
+    fn alive_pids(&self) -> Vec<u32> {
+        let Some(pgid) = self.pgid() else {
+            return Vec::new();
+        };
+        crate::util::pids_matching_recorded(&self.members, &crate::util::process_group_nodes(pgid))
+    }
+
+    /// None means keep state is unknown and nothing may be signalled.
+    fn is_kept(&self) -> Option<bool> {
+        let mut any = false;
+        for pid in self.alive_pids() {
+            match distill_tty_utils::kept_resources::pid_keep_state(pid) {
+                Ok(true) => any = true,
+                Ok(false) => {}
+                Err(_) => return None,
+            }
+        }
+        Some(any)
+    }
+
+    fn forget(&self) {
+        if let Some(pgid) = self.pgid() {
+            crate::util::forget_group_members(pgid);
+        }
+    }
+}
+
+/// Reap every group this actor still owns when it goes away, so a process
+/// that outlived its shell cannot outlive the session that started it. Skipped
+/// groups stay protected by the keep registry. `std::process::exit` bypasses
+/// this, which is why exit paths also call `ProcessScope::kill_all`.
+impl Drop for LocalTerminalActor {
+    fn drop(&mut self) {
+        if !distill_tty_utils::kept_resources::registry_healthy() {
+            tracing::warn!("keep registry unavailable; leaving actor groups alone");
+            // Unknown keep state: drop nothing that could kill a child handle.
+            for process in std::mem::take(&mut self.processes).into_values() {
+                std::mem::forget(process);
+            }
+            #[cfg(unix)]
+            for entry in std::mem::take(&mut self.lingering) {
+                entry.forget();
+            }
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let (ids, exclude) = self.session_env_targets();
+            crate::util::kill_env_session_processes(&ids, &exclude);
+        }
+        let processes = std::mem::take(&mut self.processes);
+        for process in processes.into_values() {
+            if !process.is_running() {
+                continue;
+            }
+            let kept = process
+                .process_group
+                .as_ref()
+                .and_then(|group| group.group_id())
+                .is_some_and(distill_tty_utils::kept_resources::group_is_kept);
+            if kept {
+                // Leaking the handle transfers ownership: dropping it would
+                // kill the process the user kept.
+                std::mem::forget(process);
+            } else if let Some(group) = &process.process_group {
+                let _ = group.kill();
+            }
+        }
+        #[cfg(unix)]
+        for entry in &self.lingering {
+            if matches!(entry.is_kept(), Some(false))
+                && let Some(pgid) = entry.pgid()
+            {
+                crate::util::kill_recorded_group(pgid);
+            }
+            entry.forget();
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn terminate_lingering(
+    mut groups: Vec<LingeringGroup>,
+    session_ids: std::collections::HashSet<String>,
+    exclude: std::collections::HashSet<u32>,
+    grace: Duration,
+) -> Vec<LingeringGroup> {
+    if !distill_tty_utils::kept_resources::registry_healthy() {
+        return groups;
+    }
+    let mut alive = Vec::new();
+    for entry in groups.drain(..) {
+        if entry.alive_pids().is_empty() {
+            entry.forget();
+        } else {
+            match entry.is_kept() {
+                None | Some(true) => alive.push(entry),
+                Some(false) => {
+                    if let Some(pgid) = entry.pgid() {
+                        crate::util::terminate_recorded_group(pgid);
+                    }
+                    alive.push(entry);
+                }
+            }
+        }
+    }
+    crate::util::terminate_env_session_processes(&session_ids, &exclude);
+    let deadline = Instant::now() + grace;
+    loop {
+        alive.retain(|entry| !entry.alive_pids().is_empty());
+        if alive.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    alive
+}
+
 struct LocalTerminalActor {
     cmd_rx: mpsc::Receiver<TerminalCommand>,
 
@@ -558,6 +797,31 @@ struct LocalTerminalActor {
     /// Owning session's scope, enrolled additionally so closing the session reaps
     /// its commands; whichever reaper fires first wins, the other finds a dead group.
     session_scope: Option<crate::util::ProcessScope>,
+
+    /// Groups whose shell exited but whose members are still alive (`nohup cmd &`).
+    /// The scopes hold only `Weak` refs, so the actor must keep the `Arc` here for
+    /// `kill_all()` to reach them; dead entries are pruned on every push.
+    #[cfg(unix)]
+    lingering: Vec<LingeringGroup>,
+
+    /// The single idle timer armed at turn end; a new turn aborts it.
+    #[cfg(unix)]
+    lingering_reap_task: Option<tokio::task::JoinHandle<()>>,
+    /// Bumped whenever the timer is replaced, so a stale wake-up is ignored.
+    #[cfg(unix)]
+    lingering_reap_epoch: u64,
+
+    /// Grace before SIGKILL for the async idle reap; tests shorten it.
+    lingering_grace: Duration,
+
+    /// Turns active on this backend, across parent and subagent sessions.
+    active_turns: usize,
+
+    /// Every owner session id that has run a command here, kept past task eviction.
+    known_session_ids: std::collections::HashSet<String>,
+
+    #[cfg(test)]
+    exit_without_shutdown: bool,
 
     processes: HashMap<String, ProcessState>,
 
@@ -639,6 +903,17 @@ impl LocalTerminalActor {
             scope,
             session_scope,
             shell_env_policy,
+            #[cfg(unix)]
+            lingering: Vec::new(),
+            #[cfg(unix)]
+            lingering_reap_task: None,
+            #[cfg(unix)]
+            lingering_reap_epoch: 0,
+            lingering_grace: Duration::from_secs(10),
+            active_turns: 0,
+            known_session_ids: std::collections::HashSet::new(),
+            #[cfg(test)]
+            exit_without_shutdown: false,
             processes: HashMap::new(),
             child_exit: ChildExitWake::new(),
             completion_waiters: HashMap::new(),
@@ -953,7 +1228,13 @@ impl LocalTerminalActor {
 
                 cmd = self.cmd_rx.recv() => {
                     match cmd {
-                        Some(cmd) => self.handle_command(cmd).await,
+                        Some(cmd) => {
+                            self.handle_command(cmd).await;
+                            #[cfg(test)]
+                            if self.exit_without_shutdown {
+                                break;
+                            }
+                        }
                         None => {
                             self.shutdown_all().await;
                             break;
@@ -1133,6 +1414,83 @@ impl LocalTerminalActor {
                 self.kill_tasks_by_owner(&owner_session_id).await;
                 let _ = reply.send(());
             }
+            TerminalCommand::TurnStarted => {
+                self.active_turns = self.active_turns.saturating_add(1);
+                self.cancel_lingering_reap();
+            }
+            #[cfg(test)]
+            TerminalCommand::ActiveTurns { reply } => {
+                let _ = reply.send(self.active_turns);
+            }
+            #[cfg(test)]
+            TerminalCommand::LingeringReapArmed { reply } => {
+                let _ = reply.send(self.lingering_reap_task.is_some());
+            }
+            TerminalCommand::TurnLeaseReleased => {
+                self.release_turn_lease();
+            }
+            TerminalCommand::ArmLingeringReap { awaiting } => {
+                self.arm_lingering_reap(awaiting);
+            }
+            TerminalCommand::LingeringReapDue { epoch } => {
+                self.spawn_lingering_reap(epoch);
+            }
+            #[cfg(test)]
+            TerminalCommand::SetLingeringGrace { millis, reply } => {
+                self.lingering_grace = Duration::from_millis(millis);
+                let _ = reply.send(());
+            }
+            #[cfg(test)]
+            TerminalCommand::ExitWithoutShutdown => {
+                self.exit_without_shutdown = true;
+            }
+            #[cfg(test)]
+            TerminalCommand::TriggerLingeringReap { reply } => {
+                let epoch = self.lingering_reap_epoch;
+                self.spawn_lingering_reap(epoch);
+                let _ = reply.send(());
+            }
+            TerminalCommand::LingeringReapEscalate {
+                groups,
+                epoch,
+                session_ids,
+                exclude,
+            } => {
+                let mut retained = Vec::new();
+                let escalate = epoch == self.lingering_reap_epoch
+                    && distill_tty_utils::kept_resources::registry_healthy();
+                for entry in groups {
+                    if entry.alive_pids().is_empty() {
+                        entry.forget();
+                    } else {
+                        match entry.is_kept() {
+                            None | Some(true) | Some(false) if !escalate => retained.push(entry),
+                            None | Some(true) => retained.push(entry),
+                            Some(false) => {
+                                if let Some(pgid) = entry.pgid() {
+                                    crate::util::kill_recorded_group(pgid);
+                                }
+                                entry.forget();
+                            }
+                        }
+                    }
+                }
+                if escalate {
+                    crate::util::kill_env_session_processes(&session_ids, &exclude);
+                }
+                self.lingering.extend(retained);
+            }
+            TerminalCommand::LingeringGroupsRetained { groups } => {
+                self.lingering.extend(groups);
+            }
+            TerminalCommand::OwnsProcess { pid, reply } => {
+                let _ = reply.send(self.owns_process(pid));
+            }
+            TerminalCommand::ReapLingering { reply } => {
+                self.cancel_lingering_reap();
+                self.reap_lingering_groups().await;
+                let _ = reply.send(());
+            }
             TerminalCommand::ReparentNotifications {
                 old_owner_session_id,
                 new_owner_session_id,
@@ -1172,6 +1530,12 @@ impl LocalTerminalActor {
         request: TerminalRunRequest,
         reply: oneshot::Sender<Result<TerminalRunResult, ComputerError>>,
     ) {
+        // A new turn starts: the previous turn's idle timer no longer applies.
+        #[cfg(unix)]
+        self.cancel_lingering_reap();
+        if let Some(owner) = &request.owner_session_id {
+            self.known_session_ids.insert(owner.clone());
+        }
         // Foreground callers never see this id; the reply goes back on the oneshot.
         let internal_id = uuid::Uuid::now_v7().to_string();
 
@@ -1283,7 +1647,11 @@ impl LocalTerminalActor {
         // Must precede the kill signal so the exit watcher's snapshot carries the flag.
         process.explicitly_killed = true;
 
-        let outcome = kill_and_finalize(process).await;
+        let (outcome, lingering) = kill_and_finalize(process).await;
+        #[cfg(unix)]
+        if let Some(group) = lingering {
+            self.retain_lingering(group);
+        }
 
         // Resolve waiters here so wait_for_completion unblocks immediately.
         let mut any_delivered = false;
@@ -1319,6 +1687,9 @@ impl LocalTerminalActor {
         request: TerminalRunRequest,
         reply: oneshot::Sender<Result<BackgroundHandle, ComputerError>>,
     ) {
+        // A new turn starts: the previous turn's idle timer no longer applies.
+        #[cfg(unix)]
+        self.cancel_lingering_reap();
         // Background commands fork the current shell state but don't update it on exit.
         let SpawnResult {
             child,
@@ -1476,10 +1847,21 @@ impl LocalTerminalActor {
 
         // Drop the strong `Arc` at reap so the scope's `Weak` dies (see
         // `ProcessState::process_group`); after the loop so every reap path is caught.
+        // A group that still has members keeps its `Arc` in `lingering` instead, so
+        // a later `kill_all()` can still reach `nohup cmd &` children.
         #[cfg(unix)]
-        for process in self.processes.values_mut() {
-            if process.process_group.is_some() && process.child.id().is_none() {
-                process.process_group = None;
+        {
+            let mut reaped_groups = Vec::new();
+            for process in self.processes.values_mut() {
+                if process.process_group.is_some()
+                    && process.child.id().is_none()
+                    && let Some(group) = process.process_group.take()
+                {
+                    reaped_groups.push(group);
+                }
+            }
+            for group in reaped_groups {
+                self.retain_lingering(group);
             }
         }
 
@@ -1487,6 +1869,215 @@ impl LocalTerminalActor {
         self.notify_completion_waiters().await;
         self.sweep_finished_background_tasks().await;
         self.evict_exited_processes().await;
+    }
+
+    /// Keep a reaped group alive only while it still has members; empty groups are
+    /// dropped so a recycled pgid can never be signalled. Prunes dead entries too.
+    #[cfg(unix)]
+    fn retain_lingering(&mut self, group: std::sync::Arc<crate::util::ProcessGroup>) {
+        self.lingering.retain(|entry| {
+            let alive = !entry.alive_pids().is_empty();
+            if !alive {
+                entry.forget();
+            }
+            alive
+        });
+        let Some(pgid) = group.group_id() else {
+            return;
+        };
+        let members: Vec<_> = crate::util::process_group_nodes(pgid)
+            .into_iter()
+            .map(|node| node.identity)
+            .collect();
+        if members.is_empty() {
+            return;
+        }
+        crate::util::remember_group_members(pgid, members.clone());
+        self.lingering.push(LingeringGroup { group, members });
+    }
+
+    /// Replace the session's single idle timer. The task only wakes the actor;
+    /// the epoch check drops a wake-up from a timer a new turn already replaced.
+    #[cfg(unix)]
+    fn arm_lingering_reap(&mut self, awaiting: bool) {
+        self.active_turns = self.active_turns.saturating_sub(1);
+        self.arm_timer(awaiting);
+    }
+
+    fn spawn_lingering_reap(&mut self, epoch: u64) {
+        if epoch != self.lingering_reap_epoch
+            || !distill_tty_utils::kept_resources::registry_healthy()
+        {
+            return;
+        }
+        let groups = std::mem::take(&mut self.lingering);
+        let (session_ids, exclude) = self.session_env_targets();
+        let grace = self.lingering_grace;
+        let Some(tx) = self.self_tx.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move {
+            let survivors =
+                terminate_lingering(groups, session_ids.clone(), exclude.clone(), grace).await;
+            let _ = tx
+                .send(TerminalCommand::LingeringReapEscalate {
+                    groups: survivors,
+                    epoch,
+                    session_ids,
+                    exclude,
+                })
+                .await;
+        });
+    }
+
+    /// Decrement the lease only when this turn is still counted, so a normal
+    /// finalization that already released it is not counted twice.
+    fn release_turn_lease(&mut self) {
+        if self.active_turns == 0 {
+            return;
+        }
+        self.active_turns -= 1;
+        if self.active_turns == 0 {
+            self.arm_timer(false);
+        }
+    }
+
+    fn arm_timer(&mut self, awaiting: bool) {
+        self.cancel_lingering_reap();
+        if self.active_turns > 0 {
+            return;
+        }
+        let grace = idle_grace(awaiting);
+        let epoch = self.lingering_reap_epoch;
+        let Some(tx) = self.self_tx.upgrade() else {
+            return;
+        };
+        self.lingering_reap_task = Some(tokio::spawn(async move {
+            tokio::time::sleep(grace).await;
+            let _ = tx.send(TerminalCommand::LingeringReapDue { epoch }).await;
+        }));
+    }
+
+    #[cfg(unix)]
+    fn cancel_lingering_reap(&mut self) {
+        self.lingering_reap_epoch = self.lingering_reap_epoch.wrapping_add(1);
+        if let Some(task) = self.lingering_reap_task.take() {
+            task.abort();
+        }
+    }
+
+    /// Session ids and tracked pids for the env-marker safety net.
+    #[cfg(unix)]
+    fn session_env_targets(
+        &self,
+    ) -> (
+        std::collections::HashSet<String>,
+        std::collections::HashSet<u32>,
+    ) {
+        let mut ids = self.known_session_ids.clone();
+        let mut exclude = std::collections::HashSet::new();
+        for process in self.processes.values() {
+            if let Some(owner) = &process.owner_session_id {
+                ids.insert(owner.clone());
+            }
+            if let Some(pid) = process.child.id() {
+                exclude.insert(pid);
+            }
+        }
+        for entry in &self.lingering {
+            exclude.extend(entry.alive_pids());
+        }
+        (ids, exclude)
+    }
+
+    /// True when `pid`'s group is one this session still owns: a live
+    /// command's group or a group retained in `lingering`.
+    #[cfg(unix)]
+    fn owns_process(&self, pid: u32) -> bool {
+        let Some(pgid) = distill_tty_utils::process_group_of(pid) else {
+            return false;
+        };
+        self.processes.values().any(|process| {
+            process.is_running()
+                && process
+                    .process_group
+                    .as_ref()
+                    .and_then(|group| group.group_id())
+                    == Some(pgid)
+        }) || self
+            .lingering
+            .iter()
+            .any(|entry| entry.pgid() == Some(pgid) && entry.alive_pids().contains(&pid))
+    }
+
+    #[cfg(not(unix))]
+    fn owns_process(&self, _pid: u32) -> bool {
+        false
+    }
+
+    /// SIGTERM each lingering group, wait up to 10 s, then SIGKILL survivors.
+    /// Groups holding a kept pid stay enrolled and are retried on a later turn.
+    #[cfg(unix)]
+    async fn reap_lingering_groups(&mut self) {
+        if !distill_tty_utils::kept_resources::registry_healthy() {
+            tracing::warn!("keep registry unavailable; skipping lingering reap");
+            return;
+        }
+        self.lingering.retain(|entry| {
+            let alive = !entry.alive_pids().is_empty();
+            if !alive {
+                entry.forget();
+            }
+            alive
+        });
+        let groups = std::mem::take(&mut self.lingering);
+        for entry in groups {
+            let Some(pgid) = entry.pgid() else {
+                continue;
+            };
+            let pids = entry.alive_pids();
+            if pids.is_empty() {
+                entry.forget();
+                continue;
+            }
+            if entry.is_kept() != Some(false) {
+                tracing::info!(
+                    pgid,
+                    pids = ?pids,
+                    reason = "keep-registry",
+                    "skipping kept lingering group"
+                );
+                self.lingering.push(entry);
+                continue;
+            }
+            tracing::info!(
+                pgid,
+                pids = ?pids,
+                reason = "idle grace",
+                "terminating lingering group"
+            );
+            crate::util::terminate_recorded_group(pgid);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !entry.alive_pids().is_empty() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if !entry.alive_pids().is_empty() {
+                tracing::info!(
+                    pgid,
+                    reason = "idle grace SIGKILL",
+                    "lingering group survived SIGTERM"
+                );
+                crate::util::kill_recorded_group(pgid);
+            }
+            entry.forget();
+        }
+        #[cfg(unix)]
+        {
+            let (ids, exclude) = self.session_env_targets();
+            crate::util::terminate_env_session_processes(&ids, &exclude);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            crate::util::kill_env_session_processes(&ids, &exclude);
+        }
     }
 
     async fn kill_newest_on_memory_breach(&mut self) {
@@ -2711,6 +3302,98 @@ impl TerminalBackend for LocalTerminalBackend {
         let _ = reply_rx.await;
     }
 
+    async fn arm_lingering_reap(&self, awaiting: bool) {
+        let _ = self
+            .cmd_tx
+            .send(TerminalCommand::ArmLingeringReap { awaiting })
+            .await;
+    }
+
+    async fn begin_turn(&self) {
+        let _ = self.cmd_tx.send(TerminalCommand::TurnStarted).await;
+    }
+
+    async fn release_turn_lease(&self) {
+        let _ = self.cmd_tx.send(TerminalCommand::TurnLeaseReleased).await;
+    }
+
+    #[cfg(test)]
+    async fn active_turn_count(&self) -> usize {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self
+            .cmd_tx
+            .send(TerminalCommand::ActiveTurns { reply: reply_tx })
+            .await;
+        reply_rx.await.unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    async fn lingering_reap_armed(&self) -> bool {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self
+            .cmd_tx
+            .send(TerminalCommand::LingeringReapArmed { reply: reply_tx })
+            .await;
+        reply_rx.await.unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    async fn set_lingering_grace(&self, millis: u64) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self
+            .cmd_tx
+            .send(TerminalCommand::SetLingeringGrace {
+                millis,
+                reply: reply_tx,
+            })
+            .await;
+        let _ = reply_rx.await;
+    }
+
+    #[cfg(test)]
+    async fn shutdown_actor(&self) {
+        let _ = self.cmd_tx.send(TerminalCommand::ExitWithoutShutdown).await;
+    }
+
+    #[cfg(test)]
+    async fn trigger_lingering_reap(&self) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self
+            .cmd_tx
+            .send(TerminalCommand::TriggerLingeringReap { reply: reply_tx })
+            .await;
+        let _ = reply_rx.await;
+    }
+
+    async fn reap_lingering(&self) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(TerminalCommand::ReapLingering { reply: reply_tx })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.await;
+    }
+
+    async fn owns_process(&self, pid: u32) -> bool {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(TerminalCommand::OwnsProcess {
+                pid,
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx.await.unwrap_or(false)
+    }
+
     async fn reparent_notifications(
         &self,
         old_owner_session_id: &str,
@@ -2996,34 +3679,44 @@ async fn graceful_kill_and_wait(process: &mut ProcessState) {
     skip_all,
     fields(pid = process.child.id())
 )]
-async fn kill_and_finalize(process: &mut ProcessState) -> KillOutcome {
+async fn kill_and_finalize(
+    process: &mut ProcessState,
+) -> (
+    KillOutcome,
+    Option<std::sync::Arc<crate::util::ProcessGroup>>,
+) {
     // Reaped between the caller's check and here (race with poll_process).
     if process.lifecycle.has_exited() {
-        return KillOutcome::AlreadyExited;
+        return (KillOutcome::AlreadyExited, None);
     }
 
     match process.child.try_wait() {
         Ok(Some(status)) => {
             drain_remaining_output(process).await;
             finalize_process(process, Some(status)).await;
-            return KillOutcome::AlreadyExited;
+            return (KillOutcome::AlreadyExited, None);
         }
         Err(_) => {
             drain_remaining_output(process).await;
             finalize_process(process, None).await;
-            return KillOutcome::AlreadyExited;
+            return (KillOutcome::AlreadyExited, None);
         }
         Ok(None) => {}
     }
 
     graceful_kill_and_wait(process).await;
 
-    // Drop the scope handle now (not at the next sweep) so a racing kill_all()
-    // can't killpg the recycled pid; kept if the reap was abandoned (id still Some).
+    // Hand the group to the caller instead of dropping it: its members may have
+    // outlived the shell, and only a retained `Arc` lets `kill_all()` reap them.
+    // Kept on the process if the reap was abandoned (id still Some).
     #[cfg(unix)]
-    if process.child.id().is_none() {
-        process.process_group = None;
-    }
+    let lingering = if process.child.id().is_none() {
+        process.process_group.take()
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let lingering = None;
 
     // Abort the dump reader (same fd-4 hang rationale as kill_foreground_commands).
     if let Some(handle) = process.state_dump_handle.take() {
@@ -3031,7 +3724,7 @@ async fn kill_and_finalize(process: &mut ProcessState) -> KillOutcome {
     }
 
     finalize_process(process, None).await;
-    KillOutcome::Killed
+    (KillOutcome::Killed, lingering)
 }
 
 /// Callers read the remaining output first. A process that could not be
@@ -3454,6 +4147,38 @@ mod tests {
     use super::*;
     use crate::computer::types::TaskKind;
     use std::path::PathBuf;
+
+    /// Test cleanup so a failing assertion never leaves the detached child behind.
+    #[cfg(unix)]
+    struct KillPidOnDrop(u32);
+
+    #[cfg(unix)]
+    impl Drop for KillPidOnDrop {
+        fn drop(&mut self) {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(self.0 as i32),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    fn test_pid_is_alive(pid: u32) -> bool {
+        // A zombie still answers `kill(pid, 0)`; on Linux it is not running.
+        #[cfg(target_os = "linux")]
+        if std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| stat.rsplit(')').next().map(str::to_owned))
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        {
+            return false;
+        }
+        match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
+            Ok(()) => true,
+            Err(nix::errno::Errno::ESRCH) => false,
+            Err(_) => true,
+        }
+    }
 
     fn make_request(command: &str) -> TerminalRunRequest {
         let output_file = std::env::temp_dir().join(format!(
@@ -4706,6 +5431,457 @@ mod tests {
                 "base-scope kill_all did not reap a session-scoped child"
             );
         });
+    }
+
+    #[test]
+    fn detached_background_child_is_reaped_via_process_scope() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+
+            let result = backend
+                .run(make_request("nohup sleep 600 >/dev/null 2>&1 & echo $!"))
+                .await
+                .expect("detached command should return");
+            let pid: u32 = result
+                .combined_output
+                .lines()
+                .last()
+                .and_then(|line| line.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output));
+            let _guard = KillPidOnDrop(pid);
+
+            assert!(
+                test_pid_is_alive(pid),
+                "the detached child must outlive the shell that spawned it"
+            );
+
+            // The shell's group still has a member, so the actor kept it in
+            // `lingering`; the scope must reap it now.
+            scope.kill_all();
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while test_pid_is_alive(pid) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "kill_all left the detached child {pid} alive"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+    }
+
+    #[test]
+    fn reap_lingering_kills_lingering_and_spares_kept() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            let start_lingering = |backend: LocalTerminalBackend| async move {
+                let result = backend
+                    .run(make_request("nohup sleep 600 >/dev/null 2>&1 & echo $!"))
+                    .await
+                    .expect("detached command should return");
+                result
+                    .combined_output
+                    .lines()
+                    .last()
+                    .and_then(|line| line.trim().parse::<u32>().ok())
+                    .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output))
+            };
+
+            let unkept = start_lingering(backend.clone()).await;
+            let _unkept_guard = KillPidOnDrop(unkept);
+            assert!(test_pid_is_alive(unkept));
+            backend.reap_lingering().await;
+            assert!(
+                !test_pid_is_alive(unkept),
+                "reap_lingering must SIGTERM a lingering group with no keep entry"
+            );
+
+            let kept = start_lingering(backend.clone()).await;
+            let _kept_guard = KillPidOnDrop(kept);
+            let dir = std::env::temp_dir().join(format!(
+                "terminal-keep-registry-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("kept-resources.json");
+            let kept_start = distill_tty_utils::process_start_time_secs(kept)
+                .map(|secs| secs.to_string())
+                .unwrap_or_else(|| "null".to_owned());
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{"version":1,"items":[{{"kind":"process","pid":{kept},"startTimeSec":{kept_start}}}]}}"#
+                ),
+            )
+            .unwrap();
+            let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+            unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+            backend.reap_lingering().await;
+            let kept_alive = test_pid_is_alive(kept);
+            match previous {
+                Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+                None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(kept_alive, "reap_lingering must spare a kept group");
+            scope.kill_all();
+        });
+    }
+
+    static KEEP_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn actor_drop_preserves_kept_running_child() {
+        let _guard = KEEP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            let dir = std::env::temp_dir().join(format!(
+                "terminal-kept-running-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let pid_file = dir.join("pid");
+            let command = format!("echo $$ > {}; exec sleep 600", pid_file.display());
+            let worker_backend = backend.clone();
+            let worker = tokio::task::spawn_local(async move {
+                let _ = worker_backend.run(make_request(&command)).await;
+            });
+            let mut pid = None;
+            for _ in 0..200 {
+                if let Ok(text) = std::fs::read_to_string(&pid_file)
+                    && let Ok(value) = text.trim().parse::<u32>()
+                {
+                    pid = Some(value);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let pid = pid.expect("running command pid");
+            let guard = KillPidOnDrop(pid);
+            let path = dir.join("kept-resources.json");
+            let start = distill_tty_utils::process_start_time_secs(pid)
+                .map(|secs| secs.to_string())
+                .unwrap_or_else(|| "null".to_owned());
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{"version":1,"items":[{{"kind":"process","pid":{pid},"startTimeSec":{start}}}]}}"#
+                ),
+            )
+            .unwrap();
+            let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+            unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+            backend.shutdown_actor().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            worker.abort();
+            let _ = worker.await;
+            drop(backend);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let alive = test_pid_is_alive(pid);
+            match previous {
+                Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+                None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            drop(guard);
+            scope.kill_all();
+            assert!(alive, "kept running child must survive actor drop");
+        });
+    }
+
+    #[test]
+    fn actor_drop_reaps_lingering_groups() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            let result = backend
+                .run(make_request("nohup sleep 600 >/dev/null 2>&1 & echo $!"))
+                .await
+                .expect("detached command should return");
+            let pid: u32 = result
+                .combined_output
+                .lines()
+                .last()
+                .and_then(|line| line.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output));
+            let _guard = KillPidOnDrop(pid);
+            assert!(test_pid_is_alive(pid));
+
+            drop(backend);
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while test_pid_is_alive(pid) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "dropping the terminal actor left detached child {pid} alive"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            scope.kill_all();
+        });
+    }
+
+    #[test]
+    fn turn_lease_release_is_idempotent() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            backend.begin_turn().await;
+            backend.release_turn_lease().await;
+            tokio::task::yield_now().await;
+            assert_eq!(backend.active_turn_count().await, 0);
+            assert!(backend.lingering_reap_armed().await);
+
+            backend.begin_turn().await;
+            backend.arm_lingering_reap(false).await;
+            backend.release_turn_lease().await;
+            tokio::task::yield_now().await;
+            assert_eq!(backend.active_turn_count().await, 0);
+            assert!(backend.lingering_reap_armed().await);
+            scope.kill_all();
+        });
+    }
+
+    #[test]
+    fn env_marker_reaps_new_session_child() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            let mut req =
+                make_request("python3 -c 'import os,time; os.setsid(); time.sleep(600)' & echo $!");
+            req.env
+                .insert("GROK_SESSION_ID".to_string(), "setsid-test".to_string());
+            req.owner_session_id = Some("setsid-test".to_string());
+            let result = backend.run(req).await.expect("spawn setsid child");
+            let pid: u32 = result
+                .combined_output
+                .lines()
+                .last()
+                .and_then(|line| line.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output));
+            let guard = KillPidOnDrop(pid);
+            assert!(test_pid_is_alive(pid));
+            backend.set_lingering_grace(200).await;
+            backend.trigger_lingering_reap().await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while test_pid_is_alive(pid) && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                !test_pid_is_alive(pid),
+                "real idle timer must reap a setsid child through the env sweep"
+            );
+            drop(guard);
+            scope.kill_all();
+        });
+    }
+
+    #[test]
+    fn timer_reap_skips_destructive_work_on_corrupt_registry() {
+        let _guard = KEEP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            let result = backend
+                .run(make_request("nohup sleep 600 >/dev/null 2>&1 & echo $!"))
+                .await
+                .expect("spawn lingering child");
+            let pid: u32 = result
+                .combined_output
+                .lines()
+                .last()
+                .and_then(|line| line.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output));
+            let guard = KillPidOnDrop(pid);
+            let dir = std::env::temp_dir().join(format!(
+                "terminal-corrupt-timer-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("kept-resources.json");
+            std::fs::write(&path, "{ not json").unwrap();
+            let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+            unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+            backend.set_lingering_grace(100).await;
+            backend.trigger_lingering_reap().await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let alive = test_pid_is_alive(pid);
+            match previous {
+                Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+                None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            drop(guard);
+            scope.kill_all();
+            assert!(alive, "corrupt registry must stop the real timer reaper");
+        });
+    }
+
+    #[test]
+    fn actor_answers_while_term_resistant_reap_runs() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            let result = backend
+                .run(make_request(
+                    "sh -c 'trap \"\" TERM; exec sleep 600' & echo $!",
+                ))
+                .await
+                .expect("spawn stubborn child");
+            let pid: u32 = result
+                .combined_output
+                .lines()
+                .last()
+                .and_then(|line| line.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output));
+            let guard = KillPidOnDrop(pid);
+            backend.trigger_lingering_reap().await;
+            let started = std::time::Instant::now();
+            let _ = backend.active_turn_count().await;
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(1),
+                "actor must answer while lingering reap waits"
+            );
+            drop(guard);
+            scope.kill_all();
+        });
+    }
+
+    #[test]
+    fn active_turn_blocks_and_cancels_idle_reap() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            backend.arm_lingering_reap(false).await;
+            assert!(backend.lingering_reap_armed().await);
+            backend.begin_turn().await;
+            assert!(!backend.lingering_reap_armed().await);
+            assert_eq!(backend.active_turn_count().await, 1);
+
+            backend.begin_turn().await;
+            backend.arm_lingering_reap(false).await;
+            assert_eq!(backend.active_turn_count().await, 1);
+            assert!(!backend.lingering_reap_armed().await);
+
+            backend.arm_lingering_reap(false).await;
+            assert_eq!(backend.active_turn_count().await, 0);
+            assert!(backend.lingering_reap_armed().await);
+            scope.kill_all();
+        });
+    }
+
+    #[test]
+    fn idle_grace_selects_awaiting_battery_and_ac() {
+        assert_eq!(
+            idle_grace_for(true, false),
+            Duration::from_secs(7200),
+            "RC_AWAITING marker keeps groups for 2 h"
+        );
+        assert_eq!(
+            idle_grace_for(false, true),
+            Duration::from_secs(120),
+            "battery gets 2 min"
+        );
+        assert_eq!(
+            idle_grace_for(false, false),
+            Duration::from_secs(300),
+            "AC gets 5 min"
+        );
     }
 
     #[test]

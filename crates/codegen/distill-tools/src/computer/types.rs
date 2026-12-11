@@ -353,6 +353,45 @@ pub trait TerminalBackend: Send + Sync {
     /// only the subagent's own tasks are killed — not the parent's.
     async fn kill_all_background_tasks_by_owner(&self, _owner_session_id: &str) {}
 
+    /// Arm the one idle timer that reaps groups left behind by finished
+    /// commands (`nohup cmd &`). `awaiting` is the `[[RC_AWAITING]]` marker.
+    async fn arm_lingering_reap(&self, _awaiting: bool) {}
+
+    /// A turn began on this backend; suppress idle reaping until it ends.
+    async fn begin_turn(&self) {}
+
+    /// The turn future ended; decrement the lease unless finalization already did.
+    async fn release_turn_lease(&self) {}
+
+    #[cfg(test)]
+    async fn active_turn_count(&self) -> usize {
+        0
+    }
+
+    #[cfg(test)]
+    async fn lingering_reap_armed(&self) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    async fn trigger_lingering_reap(&self) {}
+
+    #[cfg(test)]
+    async fn shutdown_actor(&self) {}
+
+    #[cfg(test)]
+    async fn set_lingering_grace(&self, _millis: u64) {}
+
+    /// Reap the groups left behind by finished commands now: SIGTERM, wait up
+    /// to 10 s, then SIGKILL. Groups holding a kept pid are left alone.
+    async fn reap_lingering(&self) {}
+
+    /// True when `pid` belongs to a process group this backend's session
+    /// started and still owns (live command or lingering group).
+    async fn owns_process(&self, _pid: u32) -> bool {
+        false
+    }
+
     async fn warm_shell(&self, _cwd: &std::path::Path) {}
 
     /// Reparent notification handles for all tasks owned by `old_owner_session_id`. Swaps the dead child session's

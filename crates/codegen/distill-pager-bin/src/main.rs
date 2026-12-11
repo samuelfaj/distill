@@ -1140,6 +1140,9 @@ async fn replay_acp_state_after_reconnect(
 fn shutdown_and_flush_telemetry(exit_code: i32) -> ! {
     {
         let _exit_span = tracing::info_span!("teardown.process_exit").entered();
+        // Agent stdio exits here on SIGTERM/SIGHUP; reap every enrolled group
+        // (resident sessions hold their `Weak`s in this scope) like the TUI does.
+        distill_tty_utils::global_process_scope().kill_all();
         distill_telemetry::sentry::flush_on_shutdown();
     }
     distill_telemetry::otel_layer::shutdown_otel();
@@ -2048,6 +2051,9 @@ fn main() {
             .collect();
         std::process::exit(run_x100(&rest));
     }
+    // Agent and TUI both land here. Off the hot path: a Chrome left by a
+    // SIGKILLed x100 run is swept once at startup.
+    std::thread::spawn(distill_x100::shots::cleanup_orphan_browsers);
     distill_telemetry::startup::mark_process_start();
     if let Some(code) = distill_pager::app::mermaid_worker::maybe_run_render_subprocess() {
         std::process::exit(code);

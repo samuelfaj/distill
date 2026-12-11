@@ -1,0 +1,19 @@
+running 1 test
+test implementations::distill::keep_process::tests::keep_refuses_empty_reason_and_foreign_pid ... FAILED
+
+failures:
+
+---- implementations::distill::keep_process::tests::keep_refuses_empty_reason_and_foreign_pid stdout ----
+
+thread 'implementations::distill::keep_process::tests::keep_refuses_empty_reason_and_foreign_pid' (149711968) panicked at crates/codegen/distill-tools/src/implementations/distill/keep_process.rs:418:18:
+foreign pid must be refused: KeptProcessOutput { id: "671afadb-2668-4701-89a8-b8b467225961", pid: 96141, start_time_secs: Some(1796946970), command: Some("sleep 600"), cwd: None, reason: "user asked", owner_session_id: None, kept_at: "2026-12-10T23:56:10Z" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    implementations::distill::keep_process::tests::keep_refuses_empty_reason_and_foreign_pid
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3383 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p distill-tools --lib`
+FAIL  seeded defect (ownership check forced off) caught by the check above

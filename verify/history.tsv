@@ -1,0 +1,149 @@
+ts	id	event	commit	hash	note	result
+2026-12-10T23:22:35Z	lingering-groups	add	3a79103e	9b6e71e4d3f85089	A detached child of a finished shell-tool command is killed when its session scope is torn down	unchecked
+2026-12-10T23:22:35Z	lingering-groups	run	3a79103e	9b6e71e4d3f85089	exit 0, 18.3 s	holds
+2026-12-10T23:37:43Z	keep-registry	add	aa537077	9e1e710087581508	A process group holding a live pid from the keep registry is never signalled by kill_all	unchecked
+2026-12-10T23:37:43Z	idle-grace	add	aa537077	ffa22eb97bb64dbc	Idle grace is 7200s with the RC_AWAITING marker, 120s on battery, 300s on AC	unchecked
+2026-12-10T23:37:43Z	x100-orphan-chrome	add	aa537077	eb69ab04caa60bb5	Only distill-x100-<pid>- profiles whose creator pid is dead match the orphan sweep	unchecked
+2026-12-10T23:38:45Z	keep-registry	run	aa537077	fe208b46ebeecbf0	exit 0, 1.4 s	holds
+2026-12-10T23:38:46Z	idle-grace	run	aa537077	ffa22eb97bb64dbc	exit 0, 12.4 s	holds
+2026-12-10T23:38:59Z	x100-orphan-chrome	run	aa537077	eb69ab04caa60bb5	exit 0, 4.7 s	holds
+2026-12-10T23:39:07Z	lingering-groups	run	aa537077	ffa22eb97bb64dbc	exit 0, 11.9 s	holds
+2026-12-10T23:39:19Z	keep-registry	sync	aa537077	fe208b46ebeecbf0	moved ENV_LOCK drop before async poll; kill is async so wait for exit	holds
+2026-12-10T23:39:19Z	lingering-groups	sync	aa537077	ffa22eb97bb64dbc	terminal.rs gained idle reap plumbing; group retention and scope kill_all unchanged	holds
+2026-12-11T00:06:43Z	keep-tool	add	bef2ea2e	6ed516e7c8d6a863	A process is kept only when this session owns its pid and the reason is non-empty	unchecked
+2026-12-11T00:06:47Z	keep-tool	run	bef2ea2e	6ed516e7c8d6a863	exit 0, 8.8 s	holds
+2026-12-11T00:07:11Z	lingering-groups	run	bef2ea2e	02a94108a59db2fd	exit 0, 13.9 s	holds
+2026-12-11T00:07:25Z	keep-registry	run	bef2ea2e	d99dd7a5e324f68f	exit 0, 1.5 s	holds
+2026-12-11T00:07:27Z	idle-grace	run	bef2ea2e	02a94108a59db2fd	exit 0, 11.5 s	holds
+2026-12-11T00:07:41Z	lingering-groups	sync	bef2ea2e	02a94108a59db2fd	terminal.rs gained owns_process query only; lingering retention and kill_all unchanged	holds
+2026-12-11T00:07:41Z	keep-registry	sync	bef2ea2e	d99dd7a5e324f68f	kept_resources.rs gained writer/release/list and tests; group_is_kept and kill_all skipping unchanged	holds
+2026-12-11T00:07:41Z	idle-grace	sync	bef2ea2e	02a94108a59db2fd	terminal.rs gained owns_process query only; idle grace unchanged	holds
+2026-12-11T00:34:04Z	lingering-groups	run	7834a92f	0b6813acddab85db	exit 0, 28.8 s	holds
+2026-12-11T00:34:33Z	idle-grace	run	7834a92f	0b6813acddab85db	exit 0, 12.4 s	holds
+2026-12-11T00:34:48Z	lingering-groups	sync	7834a92f	0b6813acddab85db	terminal.rs gained actor Drop reaping owned groups; detached child scope kill unchanged	holds
+2026-12-11T00:34:48Z	idle-grace	sync	7834a92f	0b6813acddab85db	terminal.rs gained actor Drop only; idle grace unchanged	holds
+2026-12-11T00:34:52Z	exit-reap	add	7834a92f	0b6813acddab85db	Dropping the terminal actor or headless shutdown kills unkept lingering groups	unchecked
+2026-12-11T00:35:42Z	exit-reap	run	7834a92f	0b6813acddab85db	exit 0, 14.3 s	holds
+2026-12-11T00:36:20Z	lingering-groups	run	7834a92f	6589fdc7a65fa2a3	exit 0, 20.5 s	holds
+2026-12-11T00:36:40Z	idle-grace	run	7834a92f	6589fdc7a65fa2a3	exit 0, 24.7 s	holds
+2026-12-11T00:37:05Z	exit-reap	run	7834a92f	6589fdc7a65fa2a3	exit 0, 21.5 s	holds
+2026-12-11T00:37:29Z	lingering-groups	sync	7834a92f	6589fdc7a65fa2a3	terminal.rs owns_process formatting only after adding actor Drop; detached child scope kill unchanged	holds
+2026-12-11T00:37:29Z	idle-grace	sync	7834a92f	6589fdc7a65fa2a3	terminal.rs owns_process formatting only after adding actor Drop; idle grace unchanged	holds
+2026-12-11T00:37:29Z	exit-reap	sync	7834a92f	6589fdc7a65fa2a3	actor Drop and headless shutdown guard reap unkept groups; test covers actor drop path	holds
+2026-12-11T01:13:27Z	pgid-identity	add	b0c56ff5	6e6f799bba58fff6	A reused pgid is never signalled: only recorded or descendant identities match	unchecked
+2026-12-11T01:14:53Z	pgid-identity	run	b0c56ff5	060c13979a16e972	exit 0, 1.6 s	holds
+2026-12-11T01:15:23Z	lingering-groups	run	b0c56ff5	7ea2cd279b00af21	exit 0, 29 s	holds
+2026-12-11T01:15:52Z	keep-registry	run	b0c56ff5	c04bd061d91c9040	exit 0, 1.6 s	holds
+2026-12-11T01:15:53Z	idle-grace	run	b0c56ff5	7ea2cd279b00af21	exit 0, 24.7 s	holds
+2026-12-11T01:16:18Z	x100-orphan-chrome	run	b0c56ff5	497c4becad617983	exit 0, 7.5 s	holds
+2026-12-11T01:16:26Z	exit-reap	run	b0c56ff5	7ea2cd279b00af21	exit 0, 11.3 s	holds
+2026-12-11T01:16:37Z	pgid-identity	run	b0c56ff5	060c13979a16e972	exit 0, 0.5 s	holds
+2026-12-11T01:16:41Z	lingering-groups	sync	b0c56ff5	7ea2cd279b00af21	terminal linger entries now record identities; detached child reap unchanged	holds
+2026-12-11T01:16:41Z	keep-registry	sync	b0c56ff5	c04bd061d91c9040	keep match now requires both start times; lock/merge added; scope kill uses recorded members	holds
+2026-12-11T01:16:41Z	idle-grace	sync	b0c56ff5	7ea2cd279b00af21	idle timer now gated by active-turn counter; grace values unchanged	holds
+2026-12-11T01:16:41Z	x100-orphan-chrome	sync	b0c56ff5	497c4becad617983	orphan sweep now also requires a Chrome-family executable basename	holds
+2026-12-11T01:16:41Z	exit-reap	sync	b0c56ff5	7ea2cd279b00af21	actor Drop now signals recorded members per pid; headless guard unchanged	holds
+2026-12-11T01:16:41Z	pgid-identity	sync	b0c56ff5	060c13979a16e972	pids_matching_recorded requires pid and equal start; descendants via ppid chain	holds
+2026-12-11T01:20:05Z	keep-registry	run	b0c56ff5	8eae56744b926155	exit 0, 1.3 s	holds
+2026-12-11T01:20:07Z	x100-orphan-chrome	run	b0c56ff5	497c4becad617983	exit 0, 5.7 s	holds
+2026-12-11T01:20:12Z	keep-registry	sync	b0c56ff5	8eae56744b926155	kept_resources clippy fixes only: lock truncate flag, indexed access removed; matching unchanged	holds
+2026-12-11T01:20:12Z	x100-orphan-chrome	sync	b0c56ff5	497c4becad617983	matcher path parsing handles spaced app bundles; browser basename list unchanged	holds
+2026-12-11T04:46:15Z	registry-fail-closed	add	b9554f60	42ba85c0d56188b5	A damaged keep registry blocks every automatic group cleanup	unchecked
+2026-12-11T04:46:15Z	session-env-reap	add	b9554f60	6de52559a8f0c406	A setsid child carrying this session's GROK_SESSION_ID is reaped at idle or teardown	unchecked
+2026-12-11T04:46:15Z	kept-running-survives-drop	add	b9554f60	6de52559a8f0c406	A kept running command survives terminal actor drop	unchecked
+2026-12-11T04:46:15Z	turn-lease	add	b9554f60	6de52559a8f0c406	A turn lease is released exactly once and arms the idle reap when the last turn ends	unchecked
+2026-12-11T04:46:15Z	registry-fail-closed	run	b9554f60	42ba85c0d56188b5	exit 0, 6 s	holds
+2026-12-11T04:46:21Z	session-env-reap	run	b9554f60	6de52559a8f0c406	exit 0, 70.8 s	holds
+2026-12-11T04:47:32Z	kept-running-survives-drop	run	b9554f60	6de52559a8f0c406	exit 0, 34.4 s	holds
+2026-12-11T04:48:07Z	turn-lease	run	b9554f60	6de52559a8f0c406	exit 0, 66.7 s	holds
+2026-12-11T04:49:21Z	lingering-groups	run	b9554f60	6de52559a8f0c406	exit 0, 108.7 s	holds
+2026-12-11T04:51:09Z	keep-registry	run	b9554f60	eba320e9d29c7b49	exit 0, 2.9 s	holds
+2026-12-11T04:51:12Z	idle-grace	run	b9554f60	6de52559a8f0c406	exit 0, 32.1 s	holds
+2026-12-11T04:51:44Z	x100-orphan-chrome	run	b9554f60	08e953e32ea94ccd	exit 0, 29.5 s	holds
+2026-12-11T04:52:14Z	keep-tool	run	b9554f60	0f1f3934bce9012d	exit 0, 32 s	holds
+2026-12-11T04:52:46Z	exit-reap	run	b9554f60	6de52559a8f0c406	exit 0, 53.3 s	holds
+2026-12-11T04:53:39Z	pgid-identity	run	b9554f60	8a78e7cfc9175618	exit 0, 1.7 s	holds
+2026-12-11T04:53:41Z	lingering-groups	sync	b9554f60	6de52559a8f0c406	terminal idle reap moved to task; lingering retention/signalling now identity-based	holds
+2026-12-11T04:53:41Z	keep-registry	sync	b9554f60	eba320e9d29c7b49	load split, registry-healthy guards, kept checks use pid+start	holds
+2026-12-11T04:53:41Z	idle-grace	sync	b9554f60	6de52559a8f0c406	idle timer gated by turn leases; values unchanged	holds
+2026-12-11T04:53:41Z	x100-orphan-chrome	sync	b9554f60	08e953e32ea94ccd	sweep now fail-closed on registry and browser-basename gated	holds
+2026-12-11T04:53:41Z	keep-tool	sync	b9554f60	0f1f3934bce9012d	keep tool authoring unchanged	holds
+2026-12-11T04:53:41Z	exit-reap	sync	b9554f60	6de52559a8f0c406	actor drop now identity signals and preserves kept handles	holds
+2026-12-11T04:53:41Z	pgid-identity	sync	b9554f60	8a78e7cfc9175618	matching unchanged; env scan uses same start-time identity	holds
+2026-12-11T04:59:12Z	registry-parity	add	2ba2c5d7	6138e95f008a9ecb	Registry load/list fail closed and writers never rename or replace a corrupt file	unchecked
+2026-12-11T04:59:15Z	registry-parity	run	2ba2c5d7	6138e95f008a9ecb	exit 0, 3 s	holds
+2026-12-11T04:59:18Z	pgid-identity	run	2ba2c5d7	8a78e7cfc9175618	exit 0, 0.4 s	holds
+2026-12-11T04:59:18Z	pgid-identity	sync	2ba2c5d7	8a78e7cfc9175618	group/pid protection also requires matching start time; wrong-start regression added to the command	holds
+2026-12-11T04:59:30Z	registry-parity	amend	2ba2c5d7	6138e95f008a9ecb	was {"property":"Registry load/list fail closed and writers never rename or replace a corrupt file","covers":"crates/codegen/distill-tty-utils/src/kept_resources.rs","command":"cargo test -p distill-tty-utils --lib -- corrupt_registry_refuses load_fails_closed list_is_read_only","level":"sampled"} evidence: start-time matching and corrupt-file refusal are one registry parity contract	unchecked
+2026-12-11T04:59:30Z	registry-parity	run	2ba2c5d7	6138e95f008a9ecb	exit 0, 3.1 s	holds
+2026-12-11T04:59:33Z	registry-parity	sync	2ba2c5d7	6138e95f008a9ecb	includes wrong-start keep matching; corrupt writers fail closed	holds
+2026-12-11T06:40:58Z	keep-registry	run	2ba2c5d7	ef3ebef25c7555fc	exit 0, 4.2 s	holds
+2026-12-11T06:41:02Z	pgid-identity	run	2ba2c5d7	e08f4e57a2043d44	exit 0, 0.2 s	holds
+2026-12-11T06:41:02Z	registry-fail-closed	run	2ba2c5d7	32b5199ed06c66fc	exit 0, 0.6 s	holds
+2026-12-11T06:41:03Z	registry-parity	run	2ba2c5d7	ef3ebef25c7555fc	exit 0, 0.2 s	holds
+2026-12-11T06:41:03Z	keep-registry	sync	2ba2c5d7	ef3ebef25c7555fc	load validates items fail-closed; list uses shared lock; writers do not rename corrupt files; start-time matching unchanged	holds
+2026-12-11T06:41:03Z	pgid-identity	sync	2ba2c5d7	e08f4e57a2043d44	identity matcher unchanged; tests only serialized	holds
+2026-12-11T06:41:03Z	registry-fail-closed	sync	2ba2c5d7	32b5199ed06c66fc	registry error guards unchanged	holds
+2026-12-11T06:41:03Z	registry-parity	sync	2ba2c5d7	ef3ebef25c7555fc	load/list parity plus corrupt refusal validated	holds
+2026-12-11T07:20:57Z	kept-closure	add	1ea381a2	959292a7a390558f	A kept process's group and descendants are protected before env-marker selection	unchecked
+2026-12-11T07:20:57Z	timer-fail-closed	add	1ea381a2	d8c2ff5c33e31c58	The async idle reaper does nothing destructive when keep state is unknown	unchecked
+2026-12-11T07:20:57Z	kept-closure	run	1ea381a2	959292a7a390558f	exit 0, 9.6 s	holds
+2026-12-11T07:21:07Z	timer-fail-closed	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 47.6 s	holds
+2026-12-11T07:21:54Z	session-env-reap	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 24.9 s	holds
+2026-12-11T07:22:19Z	session-env-reap	sync	1ea381a2	d8c2ff5c33e31c58	setsid regression now drives the real timer path and env sweep	holds
+2026-12-11T07:22:19Z	timer-fail-closed	sync	1ea381a2	d8c2ff5c33e31c58	async reaper checks registry health and tri-state keep	holds
+2026-12-11T07:22:19Z	kept-closure	sync	1ea381a2	959292a7a390558f	protected closure computed before env target selection	holds
+2026-12-11T07:25:51Z	lingering-groups	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 124.4 s	holds
+2026-12-11T07:27:56Z	keep-registry	run	1ea381a2	64d68af9a27331e1	exit 0, 3.2 s	holds
+2026-12-11T07:27:59Z	idle-grace	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 31.1 s	holds
+2026-12-11T07:28:30Z	exit-reap	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 18.5 s	holds
+2026-12-11T07:28:49Z	pgid-identity	run	1ea381a2	959292a7a390558f	exit 0, 0.2 s	holds
+2026-12-11T07:28:49Z	kept-running-survives-drop	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 21.4 s	holds
+2026-12-11T07:29:10Z	turn-lease	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 24.5 s	holds
+2026-12-11T07:29:35Z	registry-parity	run	1ea381a2	64d68af9a27331e1	exit 0, 0.3 s	holds
+2026-12-11T07:29:35Z	lingering-groups	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	keep-registry	sync	1ea381a2	64d68af9a27331e1	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	idle-grace	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	exit-reap	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	pgid-identity	sync	1ea381a2	959292a7a390558f	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	kept-running-survives-drop	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	turn-lease	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	registry-parity	sync	1ea381a2	64d68af9a27331e1	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:31:34Z	kept-closure	run	b4b8cc57	8c16a487f043919a	exit 0, 4.8 s	holds
+2026-12-11T07:31:39Z	kept-closure	sync	b4b8cc57	8c16a487f043919a	red now seeds closure removal: only kept pid protected, marked child killed	holds
+2026-12-11T08:02:00Z	registry-parity	amend	ba473cbf	44442fb1abd0a305	was {"property":"Registry load/list fail closed and writers never rename or replace a corrupt file","covers":"crates/codegen/distill-tty-utils/src/kept_resources.rs","command":"cargo test -p distill-tty-utils --lib -- corrupt_registry_refuses load_fails_closed list_is_read_only wrong_start_time_is_not_kept","level":"sampled"} evidence: list now returns Result and both missing/empty and corrupt cases are covered	unchecked
+2026-12-11T08:02:00Z	keep-registry	run	ba473cbf	44442fb1abd0a305	exit 0, 7.5 s	holds
+2026-12-11T08:02:07Z	keep-tool	run	ba473cbf	bb4aa9bbf025208f	exit 0, 49.8 s	holds
+2026-12-11T08:02:57Z	pgid-identity	run	ba473cbf	8c16a487f043919a	exit 0, 0.4 s	holds
+2026-12-11T08:02:58Z	registry-parity	run	ba473cbf	44442fb1abd0a305	exit 0, 0.4 s	holds
+2026-12-11T08:02:58Z	keep-registry	sync	ba473cbf	44442fb1abd0a305	list returns Result; missing empty, other failures Err	holds
+2026-12-11T08:02:58Z	keep-tool	sync	ba473cbf	bb4aa9bbf025208f	list tool surfaces registry errors instead of empty success	holds
+2026-12-11T08:02:58Z	pgid-identity	sync	ba473cbf	8c16a487f043919a	matching unchanged; list contract only	holds
+2026-12-11T08:02:58Z	registry-parity	sync	ba473cbf	44442fb1abd0a305	list Result contract and missing/empty tests added	holds
+2026-12-11T08:31:24Z	lingering-groups	run	dffde292	d8c2ff5c33e31c58	exit 0, 87.7 s	holds
+2026-12-11T08:32:52Z	kept-closure	run	dffde292	8c16a487f043919a	exit 0, 3.7 s	holds
+2026-12-11T08:44:23Z	exit-reap	run	dffde292	d8c2ff5c33e31c58	exit 0, 73.6 s	holds
+2026-12-11T08:44:23Z	turn-lease	run	dffde292	d8c2ff5c33e31c58	exit 0, 104.1 s	holds
+2026-12-11T08:46:17Z	exit-reap	amend	dffde292	f47a02045c6e5b0c	was {"property":"Dropping the terminal actor or headless shutdown kills unkept lingering groups","covers":"crates/codegen/distill-tools/src/computer/local/terminal.rs","command":"cargo test -p distill-tools --lib actor_drop_reaps_lingering_groups","level":"sampled"} evidence: 7834a92f reaps detached processes on headless and stdio exit; guard calls the tested global kill_all	unchecked
+2026-12-11T08:46:17Z	turn-lease	amend	dffde292	7ab0bc1e55ce47bf	was {"property":"A turn lease is released exactly once and arms the idle reap when the last turn ends","covers":"crates/codegen/distill-tools/src/computer/local/terminal.rs","command":"cargo test -p distill-tools --lib turn_lease_release_is_idempotent","level":"sampled"} evidence: b39d150d/b9554f60 add turn-aware idle timer and lease; shell turn guard calls the tested idempotent release and arming	unchecked
+2026-12-11T08:46:19Z	turn-lease	run	dffde292	7ab0bc1e55ce47bf	exit 0, 31.7 s	holds
+2026-12-11T08:46:19Z	exit-reap	run	dffde292	f47a02045c6e5b0c	exit 0, 63.6 s	holds
+2026-12-11T08:47:31Z	exit-reap	sync	dffde292	f47a02045c6e5b0c	headless shutdown guard drops the agent guard then calls the same global kill_all the actor-drop test covers; no new cleanup logic	holds
+2026-12-11T08:47:34Z	turn-lease	run	dffde292	7ab0bc1e55ce47bf	exit 0, 30 s	holds
+2026-12-11T08:48:04Z	turn-lease	sync	dffde292	7ab0bc1e55ce47bf	shell turn guard releases the tested lease once and turn end passes RC_AWAITING to the tested arm_lingering_reap; no new lease or timer logic	holds
+2026-12-11T08:48:11Z	waived-crates-codegen-distill-agent-src-builder-rs	waive	dffde292		Test expectation string adds keep_process, release_kept_process and list_kept_processes to the prompt tool list; keep-tool covers the tools.	waived
+2026-12-11T08:48:11Z	waived-crates-codegen-distill-agent-src-config-rs	waive	dffde292		Registers the three keep tools in each toolset; registration only, keep-tool covers behavior.	waived
+2026-12-11T08:48:11Z	waived-crates-codegen-distill-pager-bin-src-agent-command-rs	waive	dffde292		Agent stdio EOF calls global_process_scope().kill_all(); exit-reap covers the reap.	waived
+2026-12-11T08:48:11Z	waived-crates-codegen-distill-pager-bin-src-main-rs	waive	dffde292		Shutdown calls kill_all and startup spawns cleanup_orphan_browsers; exit-reap and x100-orphan-chrome cover both.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-bridge-rs	waive	dffde292		ToolBridge delegates begin, release and arm to the terminal backend; turn-lease covers the lease and arming.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-computer-types-rs	waive	dffde292		Adds trait method signatures with no-op defaults for the terminal backend; turn-lease covers the real implementation.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-implementations-distill-bash-mod-rs	waive	dffde292		Prompt string tells the model to use keep_process with the user's words; keep-tool covers the gate.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-implementations-distill-mod-rs	waive	dffde292		Module declarations and re-exports for the keep tools; keep-tool covers behavior.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-normalization-rs	waive	dffde292		Adds three ToolInput match arms that return None; enum glue for keep tools covered by keep-tool.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-registry-types-rs	waive	dffde292		Registers the three keep tools; registration only, keep-tool covers behavior.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-reminders-task-completion-rs	waive	dffde292		Adds three ToolOutput match arms to the no-completion-id group; output enum glue.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-types-output-rs	waive	dffde292		Adds ToolOutput variants and their Display arms for keep results; formatting only, keep-tool covers the tool.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-types-tool-io-rs	waive	dffde292		Adds three ToolInput variants; enum glue for keep tools covered by keep-tool.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-util-mod-rs	waive	dffde292		Re-exports the tty-utils process helpers; no new logic, covered by pgid-identity and kept-closure.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-util-spawn-rs	waive	dffde292		Re-exports tty-utils process-group helpers; no new logic, covered by the tty-utils properties.	waived
+2026-12-11T08:48:12Z	waived-crates-codegen-distill-x100-src-shots-mod-rs	waive	dffde292		Re-exports cleanup_orphan_browsers; x100-orphan-chrome covers the sweep.	waived

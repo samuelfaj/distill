@@ -486,6 +486,27 @@ impl ToolBridge {
         }
     }
 
+    /// A turn began on this backend (parent or subagent): suppress idle reaping.
+    pub async fn begin_turn(&self) {
+        if let Some(terminal) = &self.terminal {
+            terminal.begin_turn().await;
+        }
+    }
+
+    /// Release a turn lease exactly once from a Drop guard.
+    pub async fn release_turn_lease(&self) {
+        if let Some(terminal) = &self.terminal {
+            terminal.release_turn_lease().await;
+        }
+    }
+
+    /// Arm the idle timer that reaps groups left by commands whose shell exited.
+    pub async fn arm_lingering_reap(&self, awaiting: bool) {
+        if let Some(terminal) = &self.terminal {
+            terminal.arm_lingering_reap(awaiting).await;
+        }
+    }
+
     /// Kill all running background tasks owned by a specific session.
     /// Used during subagent teardown on a shared terminal backend.
     pub async fn kill_all_background_tasks_by_owner(&self, owner_session_id: &str) {

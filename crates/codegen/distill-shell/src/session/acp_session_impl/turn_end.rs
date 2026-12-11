@@ -379,6 +379,21 @@ impl SessionActor {
             )
             .await;
         }
+        // Arm the idle reap for groups left by finished commands. A subagent
+        // shares the parent's backend, so its turn end still releases the backend
+        // counter; the timer only arms once no parent or subagent turn is active.
+        if finalizes_turn {
+            let awaiting = self
+                .chat_state_handle
+                .get_trailing_assistant_report()
+                .await
+                .is_some_and(|text| text.lines().next() == Some("[[RC_AWAITING]]"));
+            self.agent
+                .borrow()
+                .tool_bridge()
+                .arm_lingering_reap(awaiting)
+                .await;
+        }
         if !self.finish_finalization_lease(&mut lease).await {
             tracing::error!(
                 prompt_id,

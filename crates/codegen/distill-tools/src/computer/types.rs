@@ -361,6 +361,12 @@ pub trait TerminalBackend: Send + Sync {
     /// to 10 s, then SIGKILL. Groups holding a kept pid are left alone.
     async fn reap_lingering(&self) {}
 
+    /// True when `pid` belongs to a process group this backend's session
+    /// started and still owns (live command or lingering group).
+    async fn owns_process(&self, _pid: u32) -> bool {
+        false
+    }
+
     async fn warm_shell(&self, _cwd: &std::path::Path) {}
 
     /// Reparent notification handles for all tasks owned by `old_owner_session_id`. Swaps the dead child session's

@@ -646,6 +646,9 @@ impl ToolRegistryBuilder {
         b.register::<distill::SchedulerCreateTool>();
         b.register::<distill::SchedulerDeleteTool>();
         b.register::<distill::SchedulerListTool>();
+        b.register::<distill::KeepProcessTool>();
+        b.register::<distill::ReleaseKeptProcessTool>();
+        b.register::<distill::ListKeptProcessesTool>();
         b.register::<codex::apply_patch::ApplyPatchTool>();
         b.register::<codex::list_dir::CodexListDirTool>();
         b.register::<codex::grep_files::CodexGrepFilesTool>();

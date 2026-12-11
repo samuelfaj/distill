@@ -94,6 +94,9 @@ pub enum ToolInput {
     SchedulerCreate(crate::implementations::distill::scheduler::create::SchedulerCreateInput),
     SchedulerDelete(crate::implementations::distill::scheduler::delete::SchedulerDeleteInput),
     SchedulerList(crate::implementations::distill::scheduler::list::SchedulerListInput),
+    KeepProcess(crate::implementations::distill::keep_process::KeepProcessInput),
+    ReleaseKeptProcess(crate::implementations::distill::keep_process::ReleaseKeptProcessInput),
+    ListKeptProcesses(crate::implementations::distill::keep_process::ListKeptProcessesInput),
     UpdateGoal(UpdateGoalInput),
     Workflow(crate::implementations::distill::workflow::WorkflowToolInput),
     /// Dynamic input for runtime-registered tools (MCP, etc.)

@@ -318,6 +318,12 @@ enum TerminalCommand {
         reply: oneshot::Sender<()>,
     },
 
+    /// Whether `pid` is in a group this actor's session started.
+    OwnsProcess {
+        pid: u32,
+        reply: oneshot::Sender<bool>,
+    },
+
     /// Reroute surviving tasks' notifications to the parent session; monitor
     /// pipelines are re-spawned so their events keep streaming.
     ReparentNotifications {
@@ -1220,6 +1226,9 @@ impl LocalTerminalActor {
                     self.reap_lingering_groups().await;
                 }
             }
+            TerminalCommand::OwnsProcess { pid, reply } => {
+                let _ = reply.send(self.owns_process(pid));
+            }
             TerminalCommand::ReapLingering { reply } => {
                 self.cancel_lingering_reap();
                 self.reap_lingering_groups().await;
@@ -1635,6 +1644,28 @@ impl LocalTerminalActor {
         if let Some(task) = self.lingering_reap_task.take() {
             task.abort();
         }
+    }
+
+    /// True when `pid`'s group is one this session still owns: a live
+    /// command's group or a group retained in `lingering`.
+    #[cfg(unix)]
+    fn owns_process(&self, pid: u32) -> bool {
+        let Some(pgid) = distill_tty_utils::process_group_of(pid) else {
+            return false;
+        };
+        self.processes.values().any(|process| {
+            process.is_running()
+                && process
+                    .process_group
+                    .as_ref()
+                    .and_then(|group| group.group_id())
+                    == Some(pgid)
+        }) || self.lingering.iter().any(|group| group.group_id() == Some(pgid))
+    }
+
+    #[cfg(not(unix))]
+    fn owns_process(&self, _pid: u32) -> bool {
+        false
     }
 
     /// SIGTERM each lingering group, wait up to 10 s, then SIGKILL survivors.
@@ -2919,6 +2950,19 @@ impl TerminalBackend for LocalTerminalBackend {
             return;
         }
         let _ = reply_rx.await;
+    }
+
+    async fn owns_process(&self, pid: u32) -> bool {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(TerminalCommand::OwnsProcess { pid, reply: reply_tx })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx.await.unwrap_or(false)
     }
 
     async fn reparent_notifications(

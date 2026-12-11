@@ -109,3 +109,5 @@ ts	id	event	commit	hash	note	result
 2026-12-11T07:29:35Z	kept-running-survives-drop	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
 2026-12-11T07:29:35Z	turn-lease	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
 2026-12-11T07:29:35Z	registry-parity	sync	1ea381a2	64d68af9a27331e1	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:31:34Z	kept-closure	run	b4b8cc57	8c16a487f043919a	exit 0, 4.8 s	holds
+2026-12-11T07:31:39Z	kept-closure	sync	b4b8cc57	8c16a487f043919a	red now seeds closure removal: only kept pid protected, marked child killed	holds

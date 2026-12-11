@@ -2704,7 +2704,7 @@ mod tests {
         let mut parent = std::process::Command::new("python3")
             .args([
                 "-c",
-                "import os,subprocess,sys,time; os.setsid(); p=subprocess.Popen(['python3','-c','import time; time.sleep(600)']); print(p.pid, flush=True); time.sleep(600)",
+                "import os,signal,subprocess,sys,time; os.setsid(); signal.signal(signal.SIGCHLD, signal.SIG_IGN); p=subprocess.Popen(['python3','-c','import time; time.sleep(600)']); print(p.pid, flush=True); time.sleep(600)",
             ])
             .env("GROK_SESSION_ID", "kept-parent")
             .stdout(std::process::Stdio::piped())

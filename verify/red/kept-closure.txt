@@ -1,6 +1,20 @@
 running 1 test
-test tests::kept_parent_closure_protects_marked_child ... ok
+kill: 8470: No such process
+test tests::kept_parent_closure_protects_marked_child ... FAILED
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 75 filtered out; finished in 1.67s
+failures:
 
-FAIL  seeded defect (kept closure not computed) caught by the check above
+---- tests::kept_parent_closure_protects_marked_child stdout ----
+
+thread 'tests::kept_parent_closure_protects_marked_child' (156044853) panicked at crates/codegen/distill-tty-utils/src/lib.rs:2744:9:
+marked child of a kept parent must survive
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::kept_parent_closure_protects_marked_child
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 75 filtered out; finished in 1.56s
+
+error: test failed, to rerun pass `-p distill-tty-utils --lib`
+FAIL  seeded defect (only the kept pid itself is protected; pgid/descendant closure dropped) caught by the check above

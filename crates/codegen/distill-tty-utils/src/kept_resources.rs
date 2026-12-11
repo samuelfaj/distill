@@ -65,19 +65,36 @@ pub fn load() -> Result<Vec<KeptProcess>, KeptError> {
                 path.display()
             ))
         })?;
-    Ok(items
-        .iter()
-        .filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("process"))
-        .filter_map(|item| {
-            let pid = item.get("pid")?.as_u64()?;
-            let pid = u32::try_from(pid).ok()?;
-            let start_time_secs = item.get("startTimeSec").and_then(|secs| secs.as_u64());
-            Some(KeptProcess {
-                pid,
-                start_time_secs,
-            })
-        })
-        .collect())
+    let mut kept = Vec::new();
+    for item in items {
+        if item.get("kind").and_then(|kind| kind.as_str()) != Some("process") {
+            continue;
+        }
+        let pid = item
+            .get("pid")
+            .and_then(|pid| pid.as_u64())
+            .and_then(|pid| u32::try_from(pid).ok())
+            .ok_or_else(|| {
+                KeptError(format!(
+                    "invalid registry {}: process item without a valid pid",
+                    path.display()
+                ))
+            })?;
+        let start_time_secs = match item.get("startTimeSec") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(secs) => Some(secs.as_u64().ok_or_else(|| {
+                KeptError(format!(
+                    "invalid registry {}: process {pid} startTimeSec is not an integer",
+                    path.display()
+                ))
+            })?),
+        };
+        kept.push(KeptProcess {
+            pid,
+            start_time_secs,
+        });
+    }
+    Ok(kept)
 }
 
 /// True when the registry can be read successfully. Callers that must not
@@ -99,9 +116,8 @@ pub fn kept_processes() -> Vec<KeptProcess> {
     load().unwrap_or_default()
 }
 
-/// True when a live kept pid belongs to `pgid`. The kernel start time must
-/// match when both sides have one; on platforms without a start-time reader the
-/// pid alone decides.
+/// True when a live kept pid belongs to `pgid` and its recorded start time
+/// matches the live process.
 pub fn group_is_kept(pgid: u32) -> bool {
     kept_processes()
         .into_iter()
@@ -188,12 +204,49 @@ fn lock_registry(_path: &std::path::Path) -> std::io::Result<RegistryLock> {
     Ok(RegistryLock)
 }
 
+/// Shared lock for read-only readers. Writers take the exclusive form.
+#[cfg(unix)]
+fn lock_registry_shared(path: &std::path::Path) -> std::io::Result<RegistryLock> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "kept-resources.json".to_owned());
+    let lock_path = path.with_file_name(format!("{name}.lock"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(lock_path)?;
+    loop {
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) };
+        if rc == 0 {
+            return Ok(RegistryLock(file));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn lock_registry_shared(_path: &std::path::Path) -> std::io::Result<RegistryLock> {
+    Ok(RegistryLock)
+}
+
 /// Record `pid` as kept. Returns the item written.
 ///
 /// `reason` must quote the user's request to keep it. The file is rewritten
 /// atomically (temp file + rename, mode 0600); unknown top-level fields and
-/// unknown item kinds survive the rewrite. A corrupt existing file is renamed
-/// to `<name>.corrupt-<unix secs>` first.
+/// unknown item kinds survive the rewrite. A corrupt existing file is an error;
+/// the writer never replaces it with a fresh registry.
 pub fn keep_process(
     pid: u32,
     reason: &str,
@@ -347,6 +400,9 @@ pub fn list() -> Vec<KeptItem> {
     let Some(path) = registry_path() else {
         return Vec::new();
     };
+    let Ok(_lock) = lock_registry_shared(&path) else {
+        return Vec::new();
+    };
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(_) => return Vec::new(),
@@ -407,24 +463,13 @@ fn read_for_update(path: &std::path::Path) -> std::io::Result<Option<serde_json:
     };
     match serde_json::from_str::<serde_json::Value>(&raw) {
         Ok(value) => Ok(Some(value)),
-        Err(_) => {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or_default();
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "kept-resources.json".to_owned());
-            let corrupt = path.with_file_name(format!("{name}.corrupt-{secs}"));
-            std::fs::rename(path, &corrupt)?;
-            tracing::warn!(
-                "keep registry was corrupt; moved {} to {}",
-                path.display(),
-                corrupt.display()
-            );
-            Ok(None)
-        }
+        Err(error) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "keep registry {} is corrupt ({error}); fix or delete the file before keeping or releasing",
+                path.display()
+            ),
+        )),
     }
 }
 
@@ -489,7 +534,6 @@ mod tests {
 
     /// `RC_KEPT_RESOURCES_PATH` is process-global; keep these tests from
     /// overwriting each other's value while they run in parallel.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn write_registry(path: &std::path::Path, body: &str) {
         std::fs::write(path, body).expect("write registry");
@@ -497,7 +541,9 @@ mod tests {
 
     #[test]
     fn reads_process_items_and_ignores_other_kinds() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "kept-registry-read-{}-{}",
             std::process::id(),
@@ -542,7 +588,9 @@ mod tests {
 
     #[test]
     fn missing_or_corrupt_registry_is_empty() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "kept-registry-empty-{}-{}",
             std::process::id(),
@@ -573,7 +621,9 @@ mod tests {
 
     #[test]
     fn corrupt_registry_skips_automatic_reap() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (dir, path) = temp_registry("corrupt-reap");
         write_registry(&path, "{ not json");
         let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
@@ -614,7 +664,9 @@ mod tests {
 
     #[test]
     fn a_kept_pid_protects_its_group() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "kept-registry-group-{}-{}",
             std::process::id(),
@@ -651,7 +703,9 @@ mod tests {
     /// still running.
     #[tokio::test]
     async fn kept_group_survives_scope_kill_all() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "kept-registry-scope-{}-{}",
             std::process::id(),
@@ -717,7 +771,9 @@ mod tests {
 
     #[test]
     fn writer_round_trip_preserves_unknown_data() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (dir, path) = temp_registry("write");
         write_registry(
             &path,
@@ -776,22 +832,25 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_registry_is_renamed_before_rewrite() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fn corrupt_registry_refuses_keep_and_release_without_rename() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (dir, path) = temp_registry("corrupt");
         write_registry(&path, "{ not json");
         let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
         unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
 
-        keep_process(std::process::id(), "user asked", None).expect("keep process");
-
+        let error = keep_process(std::process::id(), "user asked", None).expect_err("keep");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("fix or delete"));
+        assert!(release(&std::process::id().to_string()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
         let renamed = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(Result::ok)
             .any(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"));
-        assert!(renamed, "corrupt registry must be moved aside");
-        let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(serde_json::from_str::<serde_json::Value>(&raw).is_ok());
+        assert!(!renamed, "writers must never rename a corrupt registry");
 
         match previous {
             Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
@@ -801,8 +860,65 @@ mod tests {
     }
 
     #[test]
+    fn load_fails_closed_on_directory_and_invalid_items() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, path) = temp_registry("load-fail");
+        std::fs::create_dir_all(&path).unwrap();
+        let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+        unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+        assert!(load().is_err(), "a directory is not an empty registry");
+        std::fs::remove_dir(&path).unwrap();
+        write_registry(
+            &path,
+            r#"{"version":1,"items":[{"kind":"process","pid":"not-a-pid"}]}"#,
+        );
+        assert!(load().is_err(), "invalid process items must fail closed");
+        write_registry(
+            &path,
+            r#"{"version":1,"items":[{"kind":"process","pid":1,"startTimeSec":"bad"}]}"#,
+        );
+        assert!(load().is_err(), "invalid start time must fail closed");
+        match previous {
+            Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+            None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_is_read_only_on_corrupt_registry() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, path) = temp_registry("list-readonly");
+        write_registry(&path, "{ not json");
+        let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+        unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+        assert!(list().is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        let renamed = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"));
+        assert!(!renamed, "list must not rename or rewrite the registry");
+        assert!(
+            dir.join("kept-resources.json.lock").exists(),
+            "list takes the shared lock file"
+        );
+        match previous {
+            Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+            None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn empty_reason_is_refused() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (dir, path) = temp_registry("empty-reason");
         let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
         unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
@@ -820,7 +936,9 @@ mod tests {
 
     #[test]
     fn rekeep_merges_unknown_fields_and_takes_the_lock() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (dir, path) = temp_registry("merge");
         let pid = std::process::id();
         let start = crate::process_start_time_secs(pid)
@@ -857,7 +975,9 @@ mod tests {
 
     #[test]
     fn wrong_start_time_is_not_kept() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (dir, path) = temp_registry("wrong-start");
         let pid = std::process::id();
         let Some(actual) = crate::process_start_time_secs(pid) else {

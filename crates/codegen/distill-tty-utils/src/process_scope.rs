@@ -290,6 +290,9 @@ mod tests {
 
     #[tokio::test]
     async fn kill_all_reaps_every_enrolled_child() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         // The owner (here, the test) keeps the Arcs alive — as a live spawn site
         // would for as long as the child is running.
@@ -304,6 +307,9 @@ mod tests {
 
     #[tokio::test]
     async fn kill_all_is_idempotent() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         let (mut c, _g) = scope.spawn(sleeper()).unwrap();
         scope.kill_all();
@@ -316,6 +322,9 @@ mod tests {
     /// for it — it must NOT `killpg` a now-reapable/reused group id.
     #[tokio::test]
     async fn kill_all_skips_group_whose_owner_dropped() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         let (mut c, group) = scope.spawn(sleeper()).unwrap();
         assert_eq!(scope.live_count(), 1);
@@ -337,6 +346,9 @@ mod tests {
 
     #[tokio::test]
     async fn drop_reaps_children_while_owner_alive() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         // Owner Arc is held by the test, so the scope's weak is live; dropping
         // the scope's last handle must SIGKILL the still-owned group.
@@ -353,6 +365,9 @@ mod tests {
     /// caller must be told (enroll errors) so it doesn't proceed with a dead child.
     #[tokio::test]
     async fn only_a_terminal_enrollment_asks_for_a_hangup() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         let mut cmd = sleeper();
         scope.prepare(&mut cmd);
@@ -368,6 +383,9 @@ mod tests {
 
     #[tokio::test]
     async fn register_after_kill_all_reaps_immediately() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         scope.kill_all(); // close the scope
 
@@ -399,6 +417,9 @@ mod tests {
 
     #[test]
     fn enroll_std_after_close_kills_and_leaves_reap_to_caller() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         scope.kill_all();
         #[allow(clippy::disallowed_methods)] // test: exercises enroll_std after close
@@ -411,6 +432,9 @@ mod tests {
 
     #[test]
     fn enroll_std_owner_accepts_close_after_registration() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = ProcessScope::new();
         #[allow(clippy::disallowed_methods)] // test: exercises enroll_std
         let mut child = std_sleeper().spawn().expect("spawn sleeper");

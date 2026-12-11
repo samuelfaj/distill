@@ -70,3 +70,18 @@ ts	id	event	commit	hash	note	result
 2026-12-11T04:53:41Z	keep-tool	sync	b9554f60	0f1f3934bce9012d	keep tool authoring unchanged	holds
 2026-12-11T04:53:41Z	exit-reap	sync	b9554f60	6de52559a8f0c406	actor drop now identity signals and preserves kept handles	holds
 2026-12-11T04:53:41Z	pgid-identity	sync	b9554f60	8a78e7cfc9175618	matching unchanged; env scan uses same start-time identity	holds
+2026-12-11T04:59:12Z	registry-parity	add	2ba2c5d7	6138e95f008a9ecb	Registry load/list fail closed and writers never rename or replace a corrupt file	unchecked
+2026-12-11T04:59:15Z	registry-parity	run	2ba2c5d7	6138e95f008a9ecb	exit 0, 3 s	holds
+2026-12-11T04:59:18Z	pgid-identity	run	2ba2c5d7	8a78e7cfc9175618	exit 0, 0.4 s	holds
+2026-12-11T04:59:18Z	pgid-identity	sync	2ba2c5d7	8a78e7cfc9175618	group/pid protection also requires matching start time; wrong-start regression added to the command	holds
+2026-12-11T04:59:30Z	registry-parity	amend	2ba2c5d7	6138e95f008a9ecb	was {"property":"Registry load/list fail closed and writers never rename or replace a corrupt file","covers":"crates/codegen/distill-tty-utils/src/kept_resources.rs","command":"cargo test -p distill-tty-utils --lib -- corrupt_registry_refuses load_fails_closed list_is_read_only","level":"sampled"} evidence: start-time matching and corrupt-file refusal are one registry parity contract	unchecked
+2026-12-11T04:59:30Z	registry-parity	run	2ba2c5d7	6138e95f008a9ecb	exit 0, 3.1 s	holds
+2026-12-11T04:59:33Z	registry-parity	sync	2ba2c5d7	6138e95f008a9ecb	includes wrong-start keep matching; corrupt writers fail closed	holds
+2026-12-11T06:40:58Z	keep-registry	run	2ba2c5d7	ef3ebef25c7555fc	exit 0, 4.2 s	holds
+2026-12-11T06:41:02Z	pgid-identity	run	2ba2c5d7	e08f4e57a2043d44	exit 0, 0.2 s	holds
+2026-12-11T06:41:02Z	registry-fail-closed	run	2ba2c5d7	32b5199ed06c66fc	exit 0, 0.6 s	holds
+2026-12-11T06:41:03Z	registry-parity	run	2ba2c5d7	ef3ebef25c7555fc	exit 0, 0.2 s	holds
+2026-12-11T06:41:03Z	keep-registry	sync	2ba2c5d7	ef3ebef25c7555fc	load validates items fail-closed; list uses shared lock; writers do not rename corrupt files; start-time matching unchanged	holds
+2026-12-11T06:41:03Z	pgid-identity	sync	2ba2c5d7	e08f4e57a2043d44	identity matcher unchanged; tests only serialized	holds
+2026-12-11T06:41:03Z	registry-fail-closed	sync	2ba2c5d7	32b5199ed06c66fc	registry error guards unchanged	holds
+2026-12-11T06:41:03Z	registry-parity	sync	2ba2c5d7	ef3ebef25c7555fc	load/list parity plus corrupt refusal validated	holds

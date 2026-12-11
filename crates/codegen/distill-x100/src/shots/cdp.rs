@@ -1570,6 +1570,9 @@ fn is_browser_command(command: &str) -> bool {
 pub fn cleanup_orphan_browsers() {
     #[cfg(unix)]
     {
+        if !distill_tty_utils::kept_resources::registry_healthy() {
+            return;
+        }
         const PREFIX: &str = "--user-data-dir=";
         let Ok(output) = Command::new("ps").args(["-axo", "pid=,command="]).output() else {
             return;
@@ -1598,7 +1601,14 @@ pub fn cleanup_orphan_browsers() {
             if path.parent().is_none_or(|parent| parent != temp)
                 || !stale_profile(name, pid_alive)
                 || !is_browser_command(command)
+                || distill_tty_utils::kept_resources::pid_is_kept(pid)
             {
+                continue;
+            }
+            let Some(start) = distill_tty_utils::process_start_time_secs(pid) else {
+                continue;
+            };
+            if distill_tty_utils::process_start_time_secs(pid) != Some(start) {
                 continue;
             }
             // SAFETY: plain libc call; an ESRCH is the benign race we expect.

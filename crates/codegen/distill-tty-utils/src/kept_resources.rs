@@ -26,31 +26,43 @@ pub fn registry_path() -> Option<PathBuf> {
         .map(|home| home.join(".remote-code/kept-resources.json"))
 }
 
-/// Read every kept process item. Missing file, unreadable file, bad JSON and
-/// unknown kinds all yield no items (a corrupt file is reported once).
-pub fn kept_processes() -> Vec<KeptProcess> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptError(String);
+
+impl std::fmt::Display for KeptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for KeptError {}
+
+/// Read every kept process item. Missing file is an empty set; unreadable,
+/// corrupt, or structurally invalid registries are errors so callers can
+/// refuse destructive cleanup while keep state is unknown.
+pub fn load() -> Result<Vec<KeptProcess>, KeptError> {
     let Some(path) = registry_path() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
-            warn_once(&format!("cannot read {}: {error}", path.display()));
-            return Vec::new();
+            return Err(KeptError(format!("cannot read {}: {error}", path.display())));
         }
     };
-    let value: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(value) => value,
-        Err(error) => {
-            warn_once(&format!("corrupt {}: {error}", path.display()));
-            return Vec::new();
-        }
-    };
-    let Some(items) = value.get("items").and_then(|items| items.as_array()) else {
-        return Vec::new();
-    };
-    items
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| KeptError(format!("corrupt {}: {error}", path.display())))?;
+    let items = value
+        .get("items")
+        .and_then(|items| items.as_array())
+        .ok_or_else(|| {
+            KeptError(format!(
+                "invalid registry {}: items is not an array",
+                path.display()
+            ))
+        })?;
+    Ok(items
         .iter()
         .filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("process"))
         .filter_map(|item| {
@@ -62,7 +74,26 @@ pub fn kept_processes() -> Vec<KeptProcess> {
                 start_time_secs,
             })
         })
-        .collect()
+        .collect())
+}
+
+/// True when the registry can be read successfully. Callers that must not
+/// signal detached groups check this first.
+pub fn registry_healthy() -> bool {
+    match load() {
+        Ok(_) => true,
+        Err(error) => {
+            warn_once(&format!("keep registry unavailable: {error}"));
+            false
+        }
+    }
+}
+
+/// Compatibility helper: an unreadable registry is treated as empty here, so
+/// callers outside a reap path do not act on unknown state. Reapers must use
+/// load() / registry_healthy().
+pub fn kept_processes() -> Vec<KeptProcess> {
+    load().unwrap_or_default()
 }
 
 /// True when a live kept pid belongs to `pgid`. The kernel start time must
@@ -521,11 +552,56 @@ mod tests {
         let path = dir.join("missing.json");
         let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
         unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
-        assert!(kept_processes().is_empty());
+        assert!(load().expect("missing registry is empty").is_empty());
+        assert!(registry_healthy());
         write_registry(&path, "{ not json");
+        assert!(load().is_err());
+        assert!(!registry_healthy());
         assert!(kept_processes().is_empty());
         write_registry(&path, r#"{"items":"nope"}"#);
-        assert!(kept_processes().is_empty());
+        assert!(load().is_err());
+        assert!(!registry_healthy());
+        match previous {
+            Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+            None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_registry_skips_automatic_reap() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, path) = temp_registry("corrupt-reap");
+        write_registry(&path, "{ not json");
+        let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+        unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::ProcessScope::new();
+            let mut cmd = tokio::process::Command::new("sleep");
+            cmd.arg("600");
+            let (mut child, group) = scope.spawn(cmd).expect("spawn sleeper");
+            scope.kill_all();
+            let mut alive = true;
+            for _ in 0..20 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    alive = false;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            drop(group);
+            assert!(
+                alive,
+                "unknown keep state must not trigger automatic group cleanup"
+            );
+        });
         match previous {
             Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
             None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },

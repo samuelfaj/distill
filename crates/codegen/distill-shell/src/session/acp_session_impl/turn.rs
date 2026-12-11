@@ -18,6 +18,22 @@ const JEV_FINAL_CHECK_REMINDER_UNTIL_2_0_77: &str = "Review the user request and
 /// [`JEV_FINAL_CHECK_REMINDER`] offers it.
 pub(super) const FINAL_CHECK_NOTHING_OUTSTANDING: &str = "NOTHING_OUTSTANDING";
 
+/// Releases the backend turn lease when the turn future ends, however it ends.
+struct TurnLease(Option<std::sync::Arc<distill_tools::bridge::ToolBridge>>);
+
+impl Drop for TurnLease {
+    fn drop(&mut self) {
+        let Some(bridge) = self.0.take() else {
+            return;
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                bridge.release_turn_lease().await;
+            });
+        }
+    }
+}
+
 fn bounded_utf8(text: &str, max_bytes: usize, tail: bool) -> String {
     if text.len() <= max_bytes {
         return text.to_owned();
@@ -945,6 +961,7 @@ impl SessionActor {
         self.turn_stream_drained.lock().clear();
         self.jev_ledger.borrow_mut().take_final_check_hold();
         self.events.begin_turn();
+        let _turn_lease = TurnLease(Some(self.agent.borrow().tool_bridge().clone()));
         self.agent.borrow().tool_bridge().begin_turn().await;
         let model_id = self.current_model_id().await;
         let turn_number = self.chat_state_handle.get_prompt_index().await as u64;

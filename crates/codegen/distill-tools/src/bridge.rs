@@ -493,6 +493,13 @@ impl ToolBridge {
         }
     }
 
+    /// Release a turn lease exactly once from a Drop guard.
+    pub async fn release_turn_lease(&self) {
+        if let Some(terminal) = &self.terminal {
+            terminal.release_turn_lease().await;
+        }
+    }
+
     /// Arm the idle timer that reaps groups left by commands whose shell exited.
     pub async fn arm_lingering_reap(&self, awaiting: bool) {
         if let Some(terminal) = &self.terminal {

@@ -8,7 +8,8 @@
 pub use distill_tty_utils::{
     ProcessGroup, ProcessIdentity, ProcessScope, detach_command, detach_search_command,
     forget_group_members, global_process_scope, kill_recorded_group, new_process_group,
-    pids_matching_recorded, process_group_nodes, remember_group_members, terminate_recorded_group,
+    pids_matching_recorded, process_group_nodes, remember_group_members,
+    kill_env_session_processes, terminate_env_session_processes, terminate_recorded_group,
 };
 
 /// Reap an already-killed search child, bounded by

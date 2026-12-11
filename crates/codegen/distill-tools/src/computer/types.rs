@@ -360,6 +360,9 @@ pub trait TerminalBackend: Send + Sync {
     /// A turn began on this backend; suppress idle reaping until it ends.
     async fn begin_turn(&self) {}
 
+    /// The turn future ended; decrement the lease unless finalization already did.
+    async fn release_turn_lease(&self) {}
+
     #[cfg(test)]
     async fn active_turn_count(&self) -> usize {
         0
@@ -369,6 +372,9 @@ pub trait TerminalBackend: Send + Sync {
     async fn lingering_reap_armed(&self) -> bool {
         false
     }
+
+    #[cfg(test)]
+    async fn trigger_lingering_reap(&self) {}
 
     /// Reap the groups left behind by finished commands now: SIGTERM, wait up
     /// to 10 s, then SIGKILL. Groups holding a kept pid are left alone.

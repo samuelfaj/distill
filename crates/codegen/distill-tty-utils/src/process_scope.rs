@@ -211,6 +211,10 @@ impl Drop for ScopeInner {
 /// Hang up the groups that asked for it, one shared grace, then kill. A failed signal means the group already exited
 /// (ESRCH), which is benign and not actionable at this layer. A group holding a kept pid is skipped entirely.
 fn reap_groups(enrolled: &[Weak<ProcessGroup>]) {
+    if !crate::kept_resources::registry_healthy() {
+        tracing::warn!("keep registry unavailable; skipping automatic group cleanup");
+        return;
+    }
     let mut hung_up = false;
     for group in enrolled.iter().filter_map(Weak::upgrade) {
         if group.wants_hangup() && !group_is_kept(&group) {

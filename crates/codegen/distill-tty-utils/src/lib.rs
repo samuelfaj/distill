@@ -1028,6 +1028,242 @@ pub fn kill_recorded_group(_pgid: u32) -> bool {
     false
 }
 
+/// Read the value of GROK_SESSION_ID from a process environment when the OS
+/// exposes it. Apple platform binaries hide other processes' environments;
+/// this then returns None.
+#[cfg(target_os = "macos")]
+pub fn process_env_session_id(pid: u32) -> Option<String> {
+    sysctl_session_id(pid).or_else(|| ps_session_id(pid))
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_session_id(pid: u32) -> Option<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    let mut size = 0usize;
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let bytes = &buf[..size];
+    let needle = b"GROK_SESSION_ID=";
+    let start = bytes.windows(needle.len()).position(|w| w == needle)? + needle.len();
+    let end = bytes[start..].iter().position(|b| *b == 0)? + start;
+    Some(String::from_utf8_lossy(&bytes[start..end]).into_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn ps_session_id(pid: u32) -> Option<String> {
+    #[allow(clippy::disallowed_methods)]
+    let output = std::process::Command::new("ps")
+        .args(["-Eww", "-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let marker = "GROK_SESSION_ID=";
+    let start = text.find(marker)? + marker.len();
+    let end = text[start..]
+        .find(char::is_whitespace)
+        .unwrap_or(text.len() - start);
+    Some(text[start..start + end].to_owned())
+}
+
+#[cfg(target_os = "linux")]
+pub fn process_env_session_id(pid: u32) -> Option<String> {
+    let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    bytes
+        .split(|b| *b == 0)
+        .find_map(|entry| entry.strip_prefix(b"GROK_SESSION_ID="))
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+pub fn process_env_session_id(_pid: u32) -> Option<String> {
+    None
+}
+
+#[cfg(not(unix))]
+pub fn process_env_session_id(_pid: u32) -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
+fn process_uid(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                std::ptr::addr_of_mut!(info).cast(),
+                size,
+            )
+        };
+        (written == size).then_some(info.pbi_uid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.uid())
+    }
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[cfg(unix)]
+fn all_pids() -> Vec<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        // PROC_ALL_PIDS = 1.
+        let needed = unsafe { libc::proc_listpids(1, 0, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return Vec::new();
+        }
+        let count = needed as usize / std::mem::size_of::<libc::c_int>() + 16;
+        let mut pids = vec![0 as libc::c_int; count];
+        let size = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+        let written = unsafe { libc::proc_listpids(1, 0, pids.as_mut_ptr().cast(), size) };
+        if written <= 0 {
+            return Vec::new();
+        }
+        pids.truncate(written as usize / std::mem::size_of::<libc::c_int>());
+        pids.into_iter()
+            .filter(|pid| *pid > 0)
+            .map(|pid| pid as u32)
+            .collect()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_dir("/proc")
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .collect()
+    }
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    {
+        Vec::new()
+    }
+}
+
+/// Signal processes of this uid whose env GROK_SESSION_ID is in the given set,
+/// excluding tracked commands and kept pids. One bounded pass; each pid's
+/// start time is read before signalling.
+#[cfg(unix)]
+pub fn signal_env_session_processes(
+    session_ids: &std::collections::HashSet<String>,
+    exclude: &std::collections::HashSet<u32>,
+    signal: i32,
+) -> usize {
+    if session_ids.is_empty() {
+        return 0;
+    }
+    let own_uid = unsafe { libc::geteuid() };
+    let own_pid = std::process::id();
+    let mut signalled = 0;
+    for pid in all_pids() {
+        if pid == own_pid || exclude.contains(&pid) {
+            continue;
+        }
+        if process_uid(pid) != Some(own_uid) {
+            continue;
+        }
+        let Some(session_id) = process_env_session_id(pid) else {
+            continue;
+        };
+        if !session_ids.contains(&session_id) {
+            continue;
+        }
+        if crate::kept_resources::pid_is_kept(pid) {
+            continue;
+        }
+        let Some(start) = process_start_time_secs(pid) else {
+            continue;
+        };
+        if process_start_time_secs(pid) != Some(start) {
+            continue;
+        }
+        unsafe {
+            libc::kill(pid as libc::pid_t, signal);
+        }
+        signalled += 1;
+    }
+    signalled
+}
+
+#[cfg(not(unix))]
+pub fn signal_env_session_processes(
+    _session_ids: &std::collections::HashSet<String>,
+    _exclude: &std::collections::HashSet<u32>,
+    _signal: i32,
+) -> usize {
+    0
+}
+
+#[cfg(unix)]
+pub fn terminate_env_session_processes(
+    session_ids: &std::collections::HashSet<String>,
+    exclude: &std::collections::HashSet<u32>,
+) -> usize {
+    signal_env_session_processes(session_ids, exclude, libc::SIGTERM)
+}
+
+#[cfg(unix)]
+pub fn kill_env_session_processes(
+    session_ids: &std::collections::HashSet<String>,
+    exclude: &std::collections::HashSet<u32>,
+) -> usize {
+    signal_env_session_processes(session_ids, exclude, libc::SIGKILL)
+}
+
+#[cfg(not(unix))]
+pub fn terminate_env_session_processes(
+    _session_ids: &std::collections::HashSet<String>,
+    _exclude: &std::collections::HashSet<u32>,
+) -> usize {
+    0
+}
+
+#[cfg(not(unix))]
+pub fn kill_env_session_processes(
+    _session_ids: &std::collections::HashSet<String>,
+    _exclude: &std::collections::HashSet<u32>,
+) -> usize {
+    0
+}
+
 /// Kernel start time in epoch seconds for `pid`. macOS read is cheap
 /// (`pbi_start_tvsec`); Linux derives it from `/proc/<pid>/stat`.
 #[cfg(target_os = "macos")]
@@ -2374,6 +2610,22 @@ mod tests {
         let foreign = if own == 2 { 3 } else { 2 };
         let id = ProcessGroupId::new(foreign).expect("foreign pgid should be accepted");
         assert_eq!(id.get(), foreign);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_session_env_from_child() {
+        #[allow(clippy::disallowed_methods)]
+        let mut child = std::process::Command::new("python3")
+            .args(["-c", "import time; time.sleep(30)"])
+            .env("GROK_SESSION_ID", "env-read-test")
+            .spawn()
+            .expect("spawn child");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let value = process_env_session_id(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(value.as_deref(), Some("env-read-test"));
     }
 
     #[test]

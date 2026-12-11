@@ -1691,7 +1691,10 @@ impl LocalTerminalActor {
                     .as_ref()
                     .and_then(|group| group.group_id())
                     == Some(pgid)
-        }) || self.lingering.iter().any(|group| group.group_id() == Some(pgid))
+        }) || self
+            .lingering
+            .iter()
+            .any(|group| group.group_id() == Some(pgid))
     }
 
     #[cfg(not(unix))]
@@ -2987,7 +2990,10 @@ impl TerminalBackend for LocalTerminalBackend {
         let (reply_tx, reply_rx) = oneshot::channel();
         if self
             .cmd_tx
-            .send(TerminalCommand::OwnsProcess { pid, reply: reply_tx })
+            .send(TerminalCommand::OwnsProcess {
+                pid,
+                reply: reply_tx,
+            })
             .await
             .is_err()
         {

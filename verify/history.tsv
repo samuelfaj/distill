@@ -18,3 +18,15 @@ ts	id	event	commit	hash	note	result
 2026-12-11T00:07:41Z	lingering-groups	sync	bef2ea2e	02a94108a59db2fd	terminal.rs gained owns_process query only; lingering retention and kill_all unchanged	holds
 2026-12-11T00:07:41Z	keep-registry	sync	bef2ea2e	d99dd7a5e324f68f	kept_resources.rs gained writer/release/list and tests; group_is_kept and kill_all skipping unchanged	holds
 2026-12-11T00:07:41Z	idle-grace	sync	bef2ea2e	02a94108a59db2fd	terminal.rs gained owns_process query only; idle grace unchanged	holds
+2026-12-11T00:34:04Z	lingering-groups	run	7834a92f	0b6813acddab85db	exit 0, 28.8 s	holds
+2026-12-11T00:34:33Z	idle-grace	run	7834a92f	0b6813acddab85db	exit 0, 12.4 s	holds
+2026-12-11T00:34:48Z	lingering-groups	sync	7834a92f	0b6813acddab85db	terminal.rs gained actor Drop reaping owned groups; detached child scope kill unchanged	holds
+2026-12-11T00:34:48Z	idle-grace	sync	7834a92f	0b6813acddab85db	terminal.rs gained actor Drop only; idle grace unchanged	holds
+2026-12-11T00:34:52Z	exit-reap	add	7834a92f	0b6813acddab85db	Dropping the terminal actor or headless shutdown kills unkept lingering groups	unchecked
+2026-12-11T00:35:42Z	exit-reap	run	7834a92f	0b6813acddab85db	exit 0, 14.3 s	holds
+2026-12-11T00:36:20Z	lingering-groups	run	7834a92f	6589fdc7a65fa2a3	exit 0, 20.5 s	holds
+2026-12-11T00:36:40Z	idle-grace	run	7834a92f	6589fdc7a65fa2a3	exit 0, 24.7 s	holds
+2026-12-11T00:37:05Z	exit-reap	run	7834a92f	6589fdc7a65fa2a3	exit 0, 21.5 s	holds
+2026-12-11T00:37:29Z	lingering-groups	sync	7834a92f	6589fdc7a65fa2a3	terminal.rs owns_process formatting only after adding actor Drop; detached child scope kill unchanged	holds
+2026-12-11T00:37:29Z	idle-grace	sync	7834a92f	6589fdc7a65fa2a3	terminal.rs owns_process formatting only after adding actor Drop; idle grace unchanged	holds
+2026-12-11T00:37:29Z	exit-reap	sync	7834a92f	6589fdc7a65fa2a3	actor Drop and headless shutdown guard reap unkept groups; test covers actor drop path	holds

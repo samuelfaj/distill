@@ -10,3 +10,11 @@ ts	id	event	commit	hash	note	result
 2026-12-10T23:39:07Z	lingering-groups	run	aa537077	ffa22eb97bb64dbc	exit 0, 11.9 s	holds
 2026-12-10T23:39:19Z	keep-registry	sync	aa537077	fe208b46ebeecbf0	moved ENV_LOCK drop before async poll; kill is async so wait for exit	holds
 2026-12-10T23:39:19Z	lingering-groups	sync	aa537077	ffa22eb97bb64dbc	terminal.rs gained idle reap plumbing; group retention and scope kill_all unchanged	holds
+2026-12-11T00:06:43Z	keep-tool	add	bef2ea2e	6ed516e7c8d6a863	A process is kept only when this session owns its pid and the reason is non-empty	unchecked
+2026-12-11T00:06:47Z	keep-tool	run	bef2ea2e	6ed516e7c8d6a863	exit 0, 8.8 s	holds
+2026-12-11T00:07:11Z	lingering-groups	run	bef2ea2e	02a94108a59db2fd	exit 0, 13.9 s	holds
+2026-12-11T00:07:25Z	keep-registry	run	bef2ea2e	d99dd7a5e324f68f	exit 0, 1.5 s	holds
+2026-12-11T00:07:27Z	idle-grace	run	bef2ea2e	02a94108a59db2fd	exit 0, 11.5 s	holds
+2026-12-11T00:07:41Z	lingering-groups	sync	bef2ea2e	02a94108a59db2fd	terminal.rs gained owns_process query only; lingering retention and kill_all unchanged	holds
+2026-12-11T00:07:41Z	keep-registry	sync	bef2ea2e	d99dd7a5e324f68f	kept_resources.rs gained writer/release/list and tests; group_is_kept and kill_all skipping unchanged	holds
+2026-12-11T00:07:41Z	idle-grace	sync	bef2ea2e	02a94108a59db2fd	terminal.rs gained owns_process query only; idle grace unchanged	holds

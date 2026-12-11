@@ -311,6 +311,12 @@ enum TerminalCommand {
     ExitWithoutShutdown,
 
     #[cfg(test)]
+    SetLingeringGrace {
+        millis: u64,
+        reply: oneshot::Sender<()>,
+    },
+
+    #[cfg(test)]
     TriggerLingeringReap {
         reply: oneshot::Sender<()>,
     },
@@ -340,6 +346,8 @@ enum TerminalCommand {
     LingeringReapEscalate {
         groups: Vec<LingeringGroup>,
         epoch: u64,
+        session_ids: std::collections::HashSet<String>,
+        exclude: std::collections::HashSet<u32>,
     },
 
     LingeringGroupsRetained {
@@ -666,10 +674,17 @@ impl LingeringGroup {
         crate::util::pids_matching_recorded(&self.members, &crate::util::process_group_nodes(pgid))
     }
 
-    fn is_kept(&self) -> bool {
-        self.alive_pids()
-            .into_iter()
-            .any(distill_tty_utils::kept_resources::pid_is_kept)
+    /// None means keep state is unknown and nothing may be signalled.
+    fn is_kept(&self) -> Option<bool> {
+        let mut any = false;
+        for pid in self.alive_pids() {
+            match distill_tty_utils::kept_resources::pid_keep_state(pid) {
+                Ok(true) => any = true,
+                Ok(false) => {}
+                Err(_) => return None,
+            }
+        }
+        Some(any)
     }
 
     fn forget(&self) {
@@ -687,6 +702,14 @@ impl Drop for LocalTerminalActor {
     fn drop(&mut self) {
         if !distill_tty_utils::kept_resources::registry_healthy() {
             tracing::warn!("keep registry unavailable; leaving actor groups alone");
+            // Unknown keep state: drop nothing that could kill a child handle.
+            for process in std::mem::take(&mut self.processes).into_values() {
+                std::mem::forget(process);
+            }
+            #[cfg(unix)]
+            for entry in std::mem::take(&mut self.lingering) {
+                entry.forget();
+            }
             return;
         }
         #[cfg(unix)]
@@ -714,7 +737,7 @@ impl Drop for LocalTerminalActor {
         }
         #[cfg(unix)]
         for entry in &self.lingering {
-            if !entry.is_kept()
+            if matches!(entry.is_kept(), Some(false))
                 && let Some(pgid) = entry.pgid()
             {
                 crate::util::kill_recorded_group(pgid);
@@ -725,21 +748,33 @@ impl Drop for LocalTerminalActor {
 }
 
 #[cfg(unix)]
-async fn terminate_lingering(mut groups: Vec<LingeringGroup>) -> Vec<LingeringGroup> {
+async fn terminate_lingering(
+    mut groups: Vec<LingeringGroup>,
+    session_ids: std::collections::HashSet<String>,
+    exclude: std::collections::HashSet<u32>,
+    grace: Duration,
+) -> Vec<LingeringGroup> {
+    if !distill_tty_utils::kept_resources::registry_healthy() {
+        return groups;
+    }
     let mut alive = Vec::new();
     for entry in groups.drain(..) {
         if entry.alive_pids().is_empty() {
             entry.forget();
-        } else if entry.is_kept() {
-            alive.push(entry);
         } else {
-            if let Some(pgid) = entry.pgid() {
-                crate::util::terminate_recorded_group(pgid);
+            match entry.is_kept() {
+                None | Some(true) => alive.push(entry),
+                Some(false) => {
+                    if let Some(pgid) = entry.pgid() {
+                        crate::util::terminate_recorded_group(pgid);
+                    }
+                    alive.push(entry);
+                }
             }
-            alive.push(entry);
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    crate::util::terminate_env_session_processes(&session_ids, &exclude);
+    let deadline = Instant::now() + grace;
     loop {
         alive.retain(|entry| !entry.alive_pids().is_empty());
         if alive.is_empty() || Instant::now() >= deadline {
@@ -775,6 +810,9 @@ struct LocalTerminalActor {
     /// Bumped whenever the timer is replaced, so a stale wake-up is ignored.
     #[cfg(unix)]
     lingering_reap_epoch: u64,
+
+    /// Grace before SIGKILL for the async idle reap; tests shorten it.
+    lingering_grace: Duration,
 
     /// Turns active on this backend, across parent and subagent sessions.
     active_turns: usize,
@@ -871,6 +909,7 @@ impl LocalTerminalActor {
             lingering_reap_task: None,
             #[cfg(unix)]
             lingering_reap_epoch: 0,
+            lingering_grace: Duration::from_secs(10),
             active_turns: 0,
             known_session_ids: std::collections::HashSet::new(),
             #[cfg(test)]
@@ -1397,6 +1436,11 @@ impl LocalTerminalActor {
                 self.spawn_lingering_reap(epoch);
             }
             #[cfg(test)]
+            TerminalCommand::SetLingeringGrace { millis, reply } => {
+                self.lingering_grace = Duration::from_millis(millis);
+                let _ = reply.send(());
+            }
+            #[cfg(test)]
             TerminalCommand::ExitWithoutShutdown => {
                 self.exit_without_shutdown = true;
             }
@@ -1406,20 +1450,33 @@ impl LocalTerminalActor {
                 self.spawn_lingering_reap(epoch);
                 let _ = reply.send(());
             }
-            TerminalCommand::LingeringReapEscalate { groups, epoch } => {
+            TerminalCommand::LingeringReapEscalate {
+                groups,
+                epoch,
+                session_ids,
+                exclude,
+            } => {
                 let mut retained = Vec::new();
-                let escalate = epoch == self.lingering_reap_epoch;
+                let escalate = epoch == self.lingering_reap_epoch
+                    && distill_tty_utils::kept_resources::registry_healthy();
                 for entry in groups {
                     if entry.alive_pids().is_empty() {
                         entry.forget();
-                    } else if entry.is_kept() || !escalate {
-                        retained.push(entry);
                     } else {
-                        if let Some(pgid) = entry.pgid() {
-                            crate::util::kill_recorded_group(pgid);
+                        match entry.is_kept() {
+                            None | Some(true) | Some(false) if !escalate => retained.push(entry),
+                            None | Some(true) => retained.push(entry),
+                            Some(false) => {
+                                if let Some(pgid) = entry.pgid() {
+                                    crate::util::kill_recorded_group(pgid);
+                                }
+                                entry.forget();
+                            }
                         }
-                        entry.forget();
                     }
+                }
+                if escalate {
+                    crate::util::kill_env_session_processes(&session_ids, &exclude);
                 }
                 self.lingering.extend(retained);
             }
@@ -1848,19 +1905,26 @@ impl LocalTerminalActor {
     }
 
     fn spawn_lingering_reap(&mut self, epoch: u64) {
-        if epoch != self.lingering_reap_epoch {
+        if epoch != self.lingering_reap_epoch
+            || !distill_tty_utils::kept_resources::registry_healthy()
+        {
             return;
         }
         let groups = std::mem::take(&mut self.lingering);
+        let (session_ids, exclude) = self.session_env_targets();
+        let grace = self.lingering_grace;
         let Some(tx) = self.self_tx.upgrade() else {
             return;
         };
         tokio::spawn(async move {
-            let survivors = terminate_lingering(groups).await;
+            let survivors =
+                terminate_lingering(groups, session_ids.clone(), exclude.clone(), grace).await;
             let _ = tx
                 .send(TerminalCommand::LingeringReapEscalate {
                     groups: survivors,
                     epoch,
+                    session_ids,
+                    exclude,
                 })
                 .await;
         });
@@ -1976,7 +2040,7 @@ impl LocalTerminalActor {
                 entry.forget();
                 continue;
             }
-            if entry.is_kept() {
+            if entry.is_kept() != Some(false) {
                 tracing::info!(
                     pgid,
                     pids = ?pids,
@@ -3271,6 +3335,19 @@ impl TerminalBackend for LocalTerminalBackend {
             .send(TerminalCommand::LingeringReapArmed { reply: reply_tx })
             .await;
         reply_rx.await.unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    async fn set_lingering_grace(&self, millis: u64) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self
+            .cmd_tx
+            .send(TerminalCommand::SetLingeringGrace {
+                millis,
+                reply: reply_tx,
+            })
+            .await;
+        let _ = reply_rx.await;
     }
 
     #[cfg(test)]
@@ -5648,13 +5725,72 @@ mod tests {
                 .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output));
             let guard = KillPidOnDrop(pid);
             assert!(test_pid_is_alive(pid));
-            backend.reap_lingering().await;
+            backend.set_lingering_grace(200).await;
+            backend.trigger_lingering_reap().await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while test_pid_is_alive(pid) && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             assert!(
                 !test_pid_is_alive(pid),
-                "env-marker sweep must reap a setsid child"
+                "real idle timer must reap a setsid child through the env sweep"
             );
             drop(guard);
             scope.kill_all();
+        });
+    }
+
+    #[test]
+    fn timer_reap_skips_destructive_work_on_corrupt_registry() {
+        let _guard = KEEP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let scope = crate::util::ProcessScope::new();
+            let backend = LocalTerminalBackend::new_local_with_scope(
+                SearchShadowConfig::default(),
+                scope.clone(),
+                None,
+            );
+            let result = backend
+                .run(make_request("nohup sleep 600 >/dev/null 2>&1 & echo $!"))
+                .await
+                .expect("spawn lingering child");
+            let pid: u32 = result
+                .combined_output
+                .lines()
+                .last()
+                .and_then(|line| line.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no pid in output: {:?}", result.combined_output));
+            let guard = KillPidOnDrop(pid);
+            let dir = std::env::temp_dir().join(format!(
+                "terminal-corrupt-timer-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("kept-resources.json");
+            std::fs::write(&path, "{ not json").unwrap();
+            let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+            unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+            backend.set_lingering_grace(100).await;
+            backend.trigger_lingering_reap().await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let alive = test_pid_is_alive(pid);
+            match previous {
+                Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+                None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            drop(guard);
+            scope.kill_all();
+            assert!(alive, "corrupt registry must stop the real timer reaper");
         });
     }
 

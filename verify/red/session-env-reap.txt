@@ -5,15 +5,15 @@ failures:
 
 ---- computer::local::terminal::tests::env_marker_reaps_new_session_child stdout ----
 
-thread 'computer::local::terminal::tests::env_marker_reaps_new_session_child' (152802984) panicked at crates/codegen/distill-tools/src/computer/local/terminal.rs:5652:13:
-env-marker sweep must reap a setsid child
+thread 'computer::local::terminal::tests::env_marker_reaps_new_session_child' (155164398) panicked at crates/codegen/distill-tools/src/computer/local/terminal.rs:5737:13:
+real idle timer must reap a setsid child through the env sweep
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
 
 failures:
     computer::local::terminal::tests::env_marker_reaps_new_session_child
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3389 filtered out; finished in 2.31s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3390 filtered out; finished in 6.48s
 
 error: test failed, to rerun pass `-p distill-tools --lib`
-FAIL  seeded defect (all env sweeps disabled) caught by the check above
+FAIL  seeded defect (timer path skips env sweep) caught by the check above

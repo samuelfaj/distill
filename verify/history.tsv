@@ -85,3 +85,27 @@ ts	id	event	commit	hash	note	result
 2026-12-11T06:41:03Z	pgid-identity	sync	2ba2c5d7	e08f4e57a2043d44	identity matcher unchanged; tests only serialized	holds
 2026-12-11T06:41:03Z	registry-fail-closed	sync	2ba2c5d7	32b5199ed06c66fc	registry error guards unchanged	holds
 2026-12-11T06:41:03Z	registry-parity	sync	2ba2c5d7	ef3ebef25c7555fc	load/list parity plus corrupt refusal validated	holds
+2026-12-11T07:20:57Z	kept-closure	add	1ea381a2	959292a7a390558f	A kept process's group and descendants are protected before env-marker selection	unchecked
+2026-12-11T07:20:57Z	timer-fail-closed	add	1ea381a2	d8c2ff5c33e31c58	The async idle reaper does nothing destructive when keep state is unknown	unchecked
+2026-12-11T07:20:57Z	kept-closure	run	1ea381a2	959292a7a390558f	exit 0, 9.6 s	holds
+2026-12-11T07:21:07Z	timer-fail-closed	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 47.6 s	holds
+2026-12-11T07:21:54Z	session-env-reap	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 24.9 s	holds
+2026-12-11T07:22:19Z	session-env-reap	sync	1ea381a2	d8c2ff5c33e31c58	setsid regression now drives the real timer path and env sweep	holds
+2026-12-11T07:22:19Z	timer-fail-closed	sync	1ea381a2	d8c2ff5c33e31c58	async reaper checks registry health and tri-state keep	holds
+2026-12-11T07:22:19Z	kept-closure	sync	1ea381a2	959292a7a390558f	protected closure computed before env target selection	holds
+2026-12-11T07:25:51Z	lingering-groups	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 124.4 s	holds
+2026-12-11T07:27:56Z	keep-registry	run	1ea381a2	64d68af9a27331e1	exit 0, 3.2 s	holds
+2026-12-11T07:27:59Z	idle-grace	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 31.1 s	holds
+2026-12-11T07:28:30Z	exit-reap	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 18.5 s	holds
+2026-12-11T07:28:49Z	pgid-identity	run	1ea381a2	959292a7a390558f	exit 0, 0.2 s	holds
+2026-12-11T07:28:49Z	kept-running-survives-drop	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 21.4 s	holds
+2026-12-11T07:29:10Z	turn-lease	run	1ea381a2	d8c2ff5c33e31c58	exit 0, 24.5 s	holds
+2026-12-11T07:29:35Z	registry-parity	run	1ea381a2	64d68af9a27331e1	exit 0, 0.3 s	holds
+2026-12-11T07:29:35Z	lingering-groups	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	keep-registry	sync	1ea381a2	64d68af9a27331e1	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	idle-grace	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	exit-reap	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	pgid-identity	sync	1ea381a2	959292a7a390558f	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	kept-running-survives-drop	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	turn-lease	sync	1ea381a2	d8c2ff5c33e31c58	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
+2026-12-11T07:29:35Z	registry-parity	sync	1ea381a2	64d68af9a27331e1	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds

@@ -1192,11 +1192,62 @@ pub fn signal_env_session_processes(
     if session_ids.is_empty() {
         return 0;
     }
+    let Ok(kept) = crate::kept_resources::load() else {
+        // Unknown keep state means nothing may be signalled from this sweep.
+        return 0;
+    };
+    let all = all_pids();
+    let parents: std::collections::HashMap<u32, u32> = all
+        .iter()
+        .filter_map(|pid| Some((*pid, process_parent_pid(*pid)?)))
+        .collect();
+    let groups: std::collections::HashMap<u32, u32> = all
+        .iter()
+        .filter_map(|pid| Some((*pid, process_group_of(*pid)?)))
+        .collect();
+    let mut protected = std::collections::HashSet::new();
+    for pid in &all {
+        let Some(live_start) = process_start_time_secs(*pid) else {
+            continue;
+        };
+        let kept_live = kept.iter().any(|entry| {
+            entry.pid == *pid
+                && matches!(
+                    (entry.start_time_secs, live_start),
+                    (Some(recorded), live) if recorded == live
+                )
+        });
+        if !kept_live {
+            continue;
+        }
+        protected.insert(*pid);
+        if let Some(group) = groups.get(pid) {
+            for (member, member_group) in &groups {
+                if member_group == group {
+                    protected.insert(*member);
+                }
+            }
+        }
+    }
+    loop {
+        let before = protected.len();
+        for pid in &all {
+            if parents
+                .get(pid)
+                .is_some_and(|parent| protected.contains(parent))
+            {
+                protected.insert(*pid);
+            }
+        }
+        if protected.len() == before {
+            break;
+        }
+    }
     let own_uid = unsafe { libc::geteuid() };
     let own_pid = std::process::id();
     let mut signalled = 0;
-    for pid in all_pids() {
-        if pid == own_pid || exclude.contains(&pid) {
+    for pid in all {
+        if pid == own_pid || exclude.contains(&pid) || protected.contains(&pid) {
             continue;
         }
         if process_uid(pid) != Some(own_uid) {
@@ -2631,6 +2682,89 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(value.as_deref(), Some("env-read-test"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kept_parent_closure_protects_marked_child() {
+        use std::collections::HashSet;
+        use std::io::BufRead;
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "kept-closure-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kept-resources.json");
+        #[allow(clippy::disallowed_methods)]
+        let mut parent = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import os,subprocess,sys,time; os.setsid(); p=subprocess.Popen(['python3','-c','import time; time.sleep(600)']); print(p.pid, flush=True); time.sleep(600)",
+            ])
+            .env("GROK_SESSION_ID", "kept-parent")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn marked parent");
+        let child_pid: u32 = std::io::BufReader::new(parent.stdout.take().unwrap())
+            .lines()
+            .next()
+            .and_then(|line| line.ok()?.trim().parse().ok())
+            .expect("child pid");
+        let parent_pid = parent.id();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let start = process_start_time_secs(parent_pid).expect("parent start");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"version":1,"items":[{{"kind":"process","pid":{parent_pid},"startTimeSec":{start}}}]}}"#
+            ),
+        )
+        .unwrap();
+        let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+        unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+        #[allow(clippy::disallowed_methods)]
+        let mut sentinel = std::process::Command::new("python3")
+            .args(["-c", "import time; time.sleep(600)"])
+            .spawn()
+            .expect("spawn sentinel");
+        #[allow(clippy::disallowed_methods)]
+        let mut marked_peer = std::process::Command::new("python3")
+            .args(["-c", "import time; time.sleep(600)"])
+            .env("GROK_SESSION_ID", "kept-parent")
+            .spawn()
+            .expect("spawn marked peer");
+        let mut ids = HashSet::new();
+        ids.insert("kept-parent".to_owned());
+        terminate_env_session_processes(&ids, &HashSet::new());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let parent_alive = parent.try_wait().ok().flatten().is_none();
+        let child_alive = process_identity(child_pid).is_some();
+        let sentinel_alive = sentinel.try_wait().ok().flatten().is_none();
+        let peer_alive = marked_peer.try_wait().ok().flatten().is_none();
+        let _ = marked_peer.kill();
+        let _ = marked_peer.wait();
+        let _ = parent.kill();
+        let _ = parent.wait();
+        #[allow(clippy::disallowed_methods)]
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &child_pid.to_string()])
+            .status();
+        let _ = sentinel.kill();
+        let _ = sentinel.wait();
+        match previous {
+            Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+            None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(parent_alive, "kept parent must survive the env sweep");
+        assert!(child_alive, "marked child of a kept parent must survive");
+        assert!(sentinel_alive, "unmarked sentinel must survive");
+        assert!(!peer_alive, "marked non-kept process must be swept");
     }
 
     #[test]

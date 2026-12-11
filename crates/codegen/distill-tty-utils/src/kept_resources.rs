@@ -127,6 +127,24 @@ pub fn group_is_kept(pgid: u32) -> bool {
 /// True when `pid` is a kept process. Requires both the recorded and the live
 /// start time; a missing reader value never matches.
 pub fn pid_is_kept(pid: u32) -> bool {
+    pid_keep_state(pid).unwrap_or(false)
+}
+
+/// Fail-closed keep check: `Err` means keep state is unknown.
+pub fn pid_keep_state(pid: u32) -> Result<bool, KeptError> {
+    let kept = load()?;
+    let live_start = crate::process_start_time_secs(pid);
+    Ok(kept.into_iter().any(|entry| {
+        entry.pid == pid
+            && matches!(
+                (entry.start_time_secs, live_start),
+                (Some(recorded), Some(live)) if recorded == live
+            )
+    }))
+}
+
+#[allow(dead_code)]
+fn pid_is_kept_legacy(pid: u32) -> bool {
     let live_start = crate::process_start_time_secs(pid);
     kept_processes().into_iter().any(|kept| {
         kept.pid == pid

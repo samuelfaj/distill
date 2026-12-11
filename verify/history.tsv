@@ -48,3 +48,25 @@ ts	id	event	commit	hash	note	result
 2026-12-11T01:20:07Z	x100-orphan-chrome	run	b0c56ff5	497c4becad617983	exit 0, 5.7 s	holds
 2026-12-11T01:20:12Z	keep-registry	sync	b0c56ff5	8eae56744b926155	kept_resources clippy fixes only: lock truncate flag, indexed access removed; matching unchanged	holds
 2026-12-11T01:20:12Z	x100-orphan-chrome	sync	b0c56ff5	497c4becad617983	matcher path parsing handles spaced app bundles; browser basename list unchanged	holds
+2026-12-11T04:46:15Z	registry-fail-closed	add	b9554f60	42ba85c0d56188b5	A damaged keep registry blocks every automatic group cleanup	unchecked
+2026-12-11T04:46:15Z	session-env-reap	add	b9554f60	6de52559a8f0c406	A setsid child carrying this session's GROK_SESSION_ID is reaped at idle or teardown	unchecked
+2026-12-11T04:46:15Z	kept-running-survives-drop	add	b9554f60	6de52559a8f0c406	A kept running command survives terminal actor drop	unchecked
+2026-12-11T04:46:15Z	turn-lease	add	b9554f60	6de52559a8f0c406	A turn lease is released exactly once and arms the idle reap when the last turn ends	unchecked
+2026-12-11T04:46:15Z	registry-fail-closed	run	b9554f60	42ba85c0d56188b5	exit 0, 6 s	holds
+2026-12-11T04:46:21Z	session-env-reap	run	b9554f60	6de52559a8f0c406	exit 0, 70.8 s	holds
+2026-12-11T04:47:32Z	kept-running-survives-drop	run	b9554f60	6de52559a8f0c406	exit 0, 34.4 s	holds
+2026-12-11T04:48:07Z	turn-lease	run	b9554f60	6de52559a8f0c406	exit 0, 66.7 s	holds
+2026-12-11T04:49:21Z	lingering-groups	run	b9554f60	6de52559a8f0c406	exit 0, 108.7 s	holds
+2026-12-11T04:51:09Z	keep-registry	run	b9554f60	eba320e9d29c7b49	exit 0, 2.9 s	holds
+2026-12-11T04:51:12Z	idle-grace	run	b9554f60	6de52559a8f0c406	exit 0, 32.1 s	holds
+2026-12-11T04:51:44Z	x100-orphan-chrome	run	b9554f60	08e953e32ea94ccd	exit 0, 29.5 s	holds
+2026-12-11T04:52:14Z	keep-tool	run	b9554f60	0f1f3934bce9012d	exit 0, 32 s	holds
+2026-12-11T04:52:46Z	exit-reap	run	b9554f60	6de52559a8f0c406	exit 0, 53.3 s	holds
+2026-12-11T04:53:39Z	pgid-identity	run	b9554f60	8a78e7cfc9175618	exit 0, 1.7 s	holds
+2026-12-11T04:53:41Z	lingering-groups	sync	b9554f60	6de52559a8f0c406	terminal idle reap moved to task; lingering retention/signalling now identity-based	holds
+2026-12-11T04:53:41Z	keep-registry	sync	b9554f60	eba320e9d29c7b49	load split, registry-healthy guards, kept checks use pid+start	holds
+2026-12-11T04:53:41Z	idle-grace	sync	b9554f60	6de52559a8f0c406	idle timer gated by turn leases; values unchanged	holds
+2026-12-11T04:53:41Z	x100-orphan-chrome	sync	b9554f60	08e953e32ea94ccd	sweep now fail-closed on registry and browser-basename gated	holds
+2026-12-11T04:53:41Z	keep-tool	sync	b9554f60	0f1f3934bce9012d	keep tool authoring unchanged	holds
+2026-12-11T04:53:41Z	exit-reap	sync	b9554f60	6de52559a8f0c406	actor drop now identity signals and preserves kept handles	holds
+2026-12-11T04:53:41Z	pgid-identity	sync	b9554f60	8a78e7cfc9175618	matching unchanged; env scan uses same start-time identity	holds

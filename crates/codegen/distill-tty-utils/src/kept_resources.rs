@@ -48,7 +48,10 @@ pub fn load() -> Result<Vec<KeptProcess>, KeptError> {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
-            return Err(KeptError(format!("cannot read {}: {error}", path.display())));
+            return Err(KeptError(format!(
+                "cannot read {}: {error}",
+                path.display()
+            )));
         }
     };
     let value: serde_json::Value = serde_json::from_str(&raw)

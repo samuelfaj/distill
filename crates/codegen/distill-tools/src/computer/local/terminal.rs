@@ -308,6 +308,9 @@ enum TerminalCommand {
     TurnStarted,
 
     #[cfg(test)]
+    ExitWithoutShutdown,
+
+    #[cfg(test)]
     TriggerLingeringReap {
         reply: oneshot::Sender<()>,
     },
@@ -779,6 +782,9 @@ struct LocalTerminalActor {
     /// Every owner session id that has run a command here, kept past task eviction.
     known_session_ids: std::collections::HashSet<String>,
 
+    #[cfg(test)]
+    exit_without_shutdown: bool,
+
     processes: HashMap<String, ProcessState>,
 
     child_exit: ChildExitWake,
@@ -867,6 +873,8 @@ impl LocalTerminalActor {
             lingering_reap_epoch: 0,
             active_turns: 0,
             known_session_ids: std::collections::HashSet::new(),
+            #[cfg(test)]
+            exit_without_shutdown: false,
             processes: HashMap::new(),
             child_exit: ChildExitWake::new(),
             completion_waiters: HashMap::new(),
@@ -1181,7 +1189,13 @@ impl LocalTerminalActor {
 
                 cmd = self.cmd_rx.recv() => {
                     match cmd {
-                        Some(cmd) => self.handle_command(cmd).await,
+                        Some(cmd) => {
+                            self.handle_command(cmd).await;
+                            #[cfg(test)]
+                            if self.exit_without_shutdown {
+                                break;
+                            }
+                        }
                         None => {
                             self.shutdown_all().await;
                             break;
@@ -1381,6 +1395,10 @@ impl LocalTerminalActor {
             }
             TerminalCommand::LingeringReapDue { epoch } => {
                 self.spawn_lingering_reap(epoch);
+            }
+            #[cfg(test)]
+            TerminalCommand::ExitWithoutShutdown => {
+                self.exit_without_shutdown = true;
             }
             #[cfg(test)]
             TerminalCommand::TriggerLingeringReap { reply } => {
@@ -1886,7 +1904,9 @@ impl LocalTerminalActor {
 
     /// Session ids and tracked pids for the env-marker safety net.
     #[cfg(unix)]
-    fn session_env_targets(&self) -> (
+    fn session_env_targets(
+        &self,
+    ) -> (
         std::collections::HashSet<String>,
         std::collections::HashSet<u32>,
     ) {
@@ -3251,6 +3271,11 @@ impl TerminalBackend for LocalTerminalBackend {
             .send(TerminalCommand::LingeringReapArmed { reply: reply_tx })
             .await;
         reply_rx.await.unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    async fn shutdown_actor(&self) {
+        let _ = self.cmd_tx.send(TerminalCommand::ExitWithoutShutdown).await;
     }
 
     #[cfg(test)]
@@ -5453,7 +5478,6 @@ mod tests {
     static KEEP_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    #[ignore = "running-child handle ownership needs follow-up; see answers.md F4"]
     fn actor_drop_preserves_kept_running_child() {
         let _guard = KEEP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -5468,24 +5492,6 @@ mod tests {
                 scope.clone(),
                 None,
             );
-            let bg = backend
-                .run_background(make_request("echo $$; exec sleep 600"))
-                .await
-                .expect("spawn background child");
-            let mut pid = None;
-            for _ in 0..100 {
-                if let Some(task) = backend.get_task(&bg.task_id).await {
-                    if let Some(line) = task.output.lines().last()
-                        && let Ok(value) = line.trim().parse::<u32>()
-                    {
-                        pid = Some(value);
-                        break;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            let pid = pid.expect("background pid");
-            let guard = KillPidOnDrop(pid);
             let dir = std::env::temp_dir().join(format!(
                 "terminal-kept-running-{}-{}",
                 std::process::id(),
@@ -5495,6 +5501,24 @@ mod tests {
                     .as_nanos()
             ));
             std::fs::create_dir_all(&dir).unwrap();
+            let pid_file = dir.join("pid");
+            let command = format!("echo $$ > {}; exec sleep 600", pid_file.display());
+            let worker_backend = backend.clone();
+            let worker = tokio::task::spawn_local(async move {
+                let _ = worker_backend.run(make_request(&command)).await;
+            });
+            let mut pid = None;
+            for _ in 0..200 {
+                if let Ok(text) = std::fs::read_to_string(&pid_file)
+                    && let Ok(value) = text.trim().parse::<u32>()
+                {
+                    pid = Some(value);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let pid = pid.expect("running command pid");
+            let guard = KillPidOnDrop(pid);
             let path = dir.join("kept-resources.json");
             let start = distill_tty_utils::process_start_time_secs(pid)
                 .map(|secs| secs.to_string())
@@ -5508,6 +5532,10 @@ mod tests {
             .unwrap();
             let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
             unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+            backend.shutdown_actor().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            worker.abort();
+            let _ = worker.await;
             drop(backend);
             tokio::time::sleep(Duration::from_millis(200)).await;
             let alive = test_pid_is_alive(pid);
@@ -5593,7 +5621,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "env scan under LocalSet needs follow-up; see answers.md F2"]
     fn env_marker_reaps_new_session_child() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -5607,9 +5634,8 @@ mod tests {
                 scope.clone(),
                 None,
             );
-            let mut req = make_request(
-                "python3 -c 'import os; os.setsid(); os.execvp(\"sleep\", [\"sleep\", \"600\"])' & echo $!",
-            );
+            let mut req =
+                make_request("python3 -c 'import os,time; os.setsid(); time.sleep(600)' & echo $!");
             req.env
                 .insert("GROK_SESSION_ID".to_string(), "setsid-test".to_string());
             req.owner_session_id = Some("setsid-test".to_string());

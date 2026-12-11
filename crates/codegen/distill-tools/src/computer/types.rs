@@ -376,6 +376,9 @@ pub trait TerminalBackend: Send + Sync {
     #[cfg(test)]
     async fn trigger_lingering_reap(&self) {}
 
+    #[cfg(test)]
+    async fn shutdown_actor(&self) {}
+
     /// Reap the groups left behind by finished commands now: SIGTERM, wait up
     /// to 10 s, then SIGKILL. Groups holding a kept pid are left alone.
     async fn reap_lingering(&self) {}

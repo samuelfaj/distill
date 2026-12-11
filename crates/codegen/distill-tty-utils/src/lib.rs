@@ -1132,7 +1132,9 @@ fn process_uid(pid: u32) -> Option<u32> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.uid())
+        std::fs::metadata(format!("/proc/{pid}"))
+            .ok()
+            .map(|m| m.uid())
     }
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
     {

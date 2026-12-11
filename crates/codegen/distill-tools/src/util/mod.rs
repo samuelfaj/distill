@@ -2,10 +2,10 @@
 pub mod base64_images;
 pub mod binary;
 pub mod command_display;
+pub mod distill_home;
 pub mod env;
 pub mod fs;
 pub mod git_detect;
-pub mod distill_home;
 pub mod hash;
 pub mod image_compress;
 pub use distill_image as image_validate;
@@ -25,12 +25,13 @@ pub(crate) mod vendor;
 
 pub use crate::implementations::distill::grep::ripgrep::rg_path;
 pub use command_display::strip_redundant_session_cd;
+pub use distill_home::{distill_home, grok_application};
+pub use distill_tty_utils::detach_std_command;
 #[cfg(unix)]
 pub use env::detach_from_tty;
 pub use env::substitute_plugin_tokens;
 pub use env::{GROK_AGENT_ENV, GROK_AGENT_ENV_VALUE, apply_grok_agent_marker, pager_env};
 pub use fs::{UnicodePathMatch, canonicalize_with_timeout, try_resolve_unicode_filename};
-pub use distill_home::{grok_application, distill_home};
 pub use path_suggestions::format_not_found_error;
 pub use remap::{remap_json_keys, remap_schema_properties, reverse_map};
 pub use shell_env_policy::{
@@ -39,13 +40,12 @@ pub use shell_env_policy::{
 };
 pub use spawn::{
     ProcessGroup, ProcessIdentity, ProcessScope, detach_command, detach_search_command,
-    forget_group_members, global_process_scope, kill_recorded_group, new_process_group,
-    pids_matching_recorded, process_group_nodes, reap_killed_search_child, remember_group_members,
-    kill_env_session_processes, terminate_env_session_processes, terminate_recorded_group,
+    forget_group_members, global_process_scope, kill_env_session_processes, kill_recorded_group,
+    new_process_group, pids_matching_recorded, process_group_nodes, reap_killed_search_child,
+    remember_group_members, terminate_env_session_processes, terminate_recorded_group,
 };
 pub use truncate::{
     DEFAULT_SOFT_WRAP_WIDTH, ceil_char_boundary, estimate_tokens, floor_char_boundary,
     format_bytes, soft_wrap_line, soft_wrap_lines, truncate_line, truncate_str,
     truncate_str_with_marker,
 };
-pub use distill_tty_utils::detach_std_command;

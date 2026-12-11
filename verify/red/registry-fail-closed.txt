@@ -1,0 +1,19 @@
+running 1 test
+test kept_resources::tests::corrupt_registry_skips_automatic_reap ... FAILED
+
+failures:
+
+---- kept_resources::tests::corrupt_registry_skips_automatic_reap stdout ----
+
+thread 'kept_resources::tests::corrupt_registry_skips_automatic_reap' (152756387) panicked at crates/codegen/distill-tty-utils/src/kept_resources.rs:603:13:
+unknown keep state must not trigger automatic group cleanup
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    kept_resources::tests::corrupt_registry_skips_automatic_reap
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 72 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p distill-tty-utils --lib`
+FAIL  seeded defect (registry error ignored) caught by the check above

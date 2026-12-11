@@ -269,10 +269,22 @@ impl distill_tool_runtime::Tool for ListKeptProcessesTool {
         _ctx: distill_tool_runtime::ToolCallContext,
         _input: ListKeptProcessesInput,
     ) -> Result<ListKeptProcessesOutput, distill_tool_runtime::ToolError> {
-        let processes = distill_tty_utils::kept_resources::list()
-            .into_iter()
-            .map(KeptProcessOutput::from)
-            .collect();
+        let processes =
+            distill_tty_utils::kept_resources::list()
+                .map_err(|error| {
+                    let path = distill_tty_utils::kept_resources::registry_file_path()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "unknown path".to_owned());
+                    distill_tool_runtime::ToolError::execution(
+                        distill_tool_protocol::ToolId::new("list_kept_processes").expect("valid"),
+                        format!(
+                            "The keep registry at {path} cannot be read ({error}). Kept processes cannot be determined, and automatic cleanup of detached processes is paused until the file is fixed or deleted."
+                        ),
+                    )
+                })?
+                .into_iter()
+                .map(KeptProcessOutput::from)
+                .collect();
         Ok(ListKeptProcessesOutput { processes })
     }
 }

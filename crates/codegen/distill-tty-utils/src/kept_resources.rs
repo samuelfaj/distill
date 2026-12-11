@@ -414,28 +414,54 @@ pub fn release(id_or_pid: &str) -> std::io::Result<bool> {
 }
 
 /// Every process item currently in the registry.
-pub fn list() -> Vec<KeptItem> {
+pub fn list() -> Result<Vec<KeptItem>, KeptError> {
     let Some(path) = registry_path() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let Ok(_lock) = lock_registry_shared(&path) else {
-        return Vec::new();
-    };
+    let _lock = lock_registry_shared(&path)
+        .map_err(|error| KeptError(format!("cannot lock {}: {error}", path.display())))?;
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
-        Err(_) => return Vec::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(KeptError(format!(
+                "cannot read {}: {error}",
+                path.display()
+            )));
+        }
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return Vec::new();
-    };
-    let Some(items) = value.get("items").and_then(|items| items.as_array()) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("process"))
-        .filter_map(item_from_value)
-        .collect()
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| KeptError(format!("corrupt {}: {error}", path.display())))?;
+    let items = value
+        .get("items")
+        .and_then(|items| items.as_array())
+        .ok_or_else(|| {
+            KeptError(format!(
+                "invalid registry {}: items is not an array",
+                path.display()
+            ))
+        })?;
+    let mut kept = Vec::new();
+    for item in items {
+        if item.get("kind").and_then(|kind| kind.as_str()) != Some("process") {
+            continue;
+        }
+        kept.push(item_from_value(item).ok_or_else(|| {
+            KeptError(format!(
+                "invalid registry {}: malformed process item",
+                path.display()
+            ))
+        })?);
+    }
+    Ok(kept)
+}
+
+/// Registry path used in user-facing diagnostics, when resolvable.
+pub fn registry_file_path() -> Option<std::path::PathBuf> {
+    registry_path()
 }
 
 fn item_to_value(item: &KeptItem) -> serde_json::Value {
@@ -812,7 +838,7 @@ mod tests {
         assert_eq!(item.reason, "user asked to keep the dev server");
         assert_eq!(item.owner_session_id.as_deref(), Some("sess-1"));
 
-        let listed = list();
+        let listed = list().expect("list registry");
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().any(|entry| entry.pid == item.pid));
         assert!(listed.iter().any(|entry| entry.pid == 1));
@@ -906,6 +932,26 @@ mod tests {
     }
 
     #[test]
+    fn list_missing_and_empty_registry_is_ok_empty() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, path) = temp_registry("list-empty");
+        let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
+        unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
+        assert!(list().expect("missing is empty").is_empty());
+        write_registry(&path, "");
+        assert!(list().expect("empty file is empty").is_empty());
+        write_registry(&path, r#"{"version":1,"items":[]}"#);
+        assert!(list().expect("empty items").is_empty());
+        match previous {
+            Some(value) => unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", value) },
+            None => unsafe { std::env::remove_var("RC_KEPT_RESOURCES_PATH") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn list_is_read_only_on_corrupt_registry() {
         let _guard = crate::TEST_ENV_LOCK
             .lock()
@@ -914,7 +960,7 @@ mod tests {
         write_registry(&path, "{ not json");
         let previous = std::env::var_os("RC_KEPT_RESOURCES_PATH");
         unsafe { std::env::set_var("RC_KEPT_RESOURCES_PATH", &path) };
-        assert!(list().is_empty());
+        assert!(list().is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
         let renamed = std::fs::read_dir(&dir)
             .unwrap()

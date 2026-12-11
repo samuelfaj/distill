@@ -111,3 +111,12 @@ ts	id	event	commit	hash	note	result
 2026-12-11T07:29:35Z	registry-parity	sync	1ea381a2	64d68af9a27331e1	round 2: terminal/lib env and timer changes; timer/keep behavior covered by new regressions	holds
 2026-12-11T07:31:34Z	kept-closure	run	b4b8cc57	8c16a487f043919a	exit 0, 4.8 s	holds
 2026-12-11T07:31:39Z	kept-closure	sync	b4b8cc57	8c16a487f043919a	red now seeds closure removal: only kept pid protected, marked child killed	holds
+2026-12-11T08:02:00Z	registry-parity	amend	ba473cbf	44442fb1abd0a305	was {"property":"Registry load/list fail closed and writers never rename or replace a corrupt file","covers":"crates/codegen/distill-tty-utils/src/kept_resources.rs","command":"cargo test -p distill-tty-utils --lib -- corrupt_registry_refuses load_fails_closed list_is_read_only wrong_start_time_is_not_kept","level":"sampled"} evidence: list now returns Result and both missing/empty and corrupt cases are covered	unchecked
+2026-12-11T08:02:00Z	keep-registry	run	ba473cbf	44442fb1abd0a305	exit 0, 7.5 s	holds
+2026-12-11T08:02:07Z	keep-tool	run	ba473cbf	bb4aa9bbf025208f	exit 0, 49.8 s	holds
+2026-12-11T08:02:57Z	pgid-identity	run	ba473cbf	8c16a487f043919a	exit 0, 0.4 s	holds
+2026-12-11T08:02:58Z	registry-parity	run	ba473cbf	44442fb1abd0a305	exit 0, 0.4 s	holds
+2026-12-11T08:02:58Z	keep-registry	sync	ba473cbf	44442fb1abd0a305	list returns Result; missing empty, other failures Err	holds
+2026-12-11T08:02:58Z	keep-tool	sync	ba473cbf	bb4aa9bbf025208f	list tool surfaces registry errors instead of empty success	holds
+2026-12-11T08:02:58Z	pgid-identity	sync	ba473cbf	8c16a487f043919a	matching unchanged; list contract only	holds
+2026-12-11T08:02:58Z	registry-parity	sync	ba473cbf	44442fb1abd0a305	list Result contract and missing/empty tests added	holds

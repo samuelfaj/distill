@@ -941,7 +941,8 @@ pub fn pids_matching_recorded(recorded: &[ProcessIdentity], nodes: &[ProcessNode
         .collect()
 }
 
-fn recorded_members() -> &'static std::sync::Mutex<std::collections::HashMap<u32, Vec<ProcessIdentity>>> {
+fn recorded_members()
+-> &'static std::sync::Mutex<std::collections::HashMap<u32, Vec<ProcessIdentity>>> {
     static MEMBERS: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<u32, Vec<ProcessIdentity>>>,
     > = std::sync::OnceLock::new();

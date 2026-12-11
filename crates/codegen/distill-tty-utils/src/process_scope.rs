@@ -214,9 +214,7 @@ fn reap_groups(enrolled: &[Weak<ProcessGroup>]) {
     let mut hung_up = false;
     for group in enrolled.iter().filter_map(Weak::upgrade) {
         if group.wants_hangup() && !group_is_kept(&group) {
-            let delivered = group
-                .group_id()
-                .is_some_and(crate::hangup_recorded_group);
+            let delivered = group.group_id().is_some_and(crate::hangup_recorded_group);
             if !delivered {
                 let _ = group.hangup();
             }
@@ -248,9 +246,10 @@ fn reap_groups(enrolled: &[Weak<ProcessGroup>]) {
             reason = "scope kill_all",
             "reaping process group"
         );
-        if group.group_id().is_some_and(|pgid| {
-            crate::recorded_group_members(pgid).is_empty()
-        }) {
+        if group
+            .group_id()
+            .is_some_and(|pgid| crate::recorded_group_members(pgid).is_empty())
+        {
             let _ = group.kill();
         } else if let Some(pgid) = group.group_id() {
             // Known members only: never killpg a possibly reused group.

@@ -689,7 +689,6 @@ impl Drop for LocalTerminalActor {
     }
 }
 
-
 struct LocalTerminalActor {
     cmd_rx: mpsc::Receiver<TerminalCommand>,
 
@@ -1772,9 +1771,10 @@ impl LocalTerminalActor {
                     .as_ref()
                     .and_then(|group| group.group_id())
                     == Some(pgid)
-        }) || self.lingering.iter().any(|entry| {
-            entry.pgid() == Some(pgid) && entry.alive_pids().contains(&pid)
-        })
+        }) || self
+            .lingering
+            .iter()
+            .any(|entry| entry.pgid() == Some(pgid) && entry.alive_pids().contains(&pid))
     }
 
     #[cfg(not(unix))]

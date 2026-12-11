@@ -69,9 +69,9 @@ pub fn kept_processes() -> Vec<KeptProcess> {
 /// match when both sides have one; on platforms without a start-time reader the
 /// pid alone decides.
 pub fn group_is_kept(pgid: u32) -> bool {
-    kept_processes().into_iter().any(|kept| {
-        crate::process_group_of(kept.pid) == Some(pgid) && pid_is_kept(kept.pid)
-    })
+    kept_processes()
+        .into_iter()
+        .any(|kept| crate::process_group_of(kept.pid) == Some(pgid) && pid_is_kept(kept.pid))
 }
 
 /// True when `pid` is a kept process. Requires both the recorded and the live
@@ -249,14 +249,12 @@ pub fn keep_process(
             .get("startTimeSec")
             .and_then(|secs| secs.as_u64())
             .or(merged.start_time_secs);
-        merged.owner_session_id = owner_session_id
-            .map(str::to_owned)
-            .or_else(|| {
-                existing
-                    .get("ownerSessionId")
-                    .and_then(|owner| owner.as_str())
-                    .map(str::to_owned)
-            });
+        merged.owner_session_id = owner_session_id.map(str::to_owned).or_else(|| {
+            existing
+                .get("ownerSessionId")
+                .and_then(|owner| owner.as_str())
+                .map(str::to_owned)
+        });
         let mut value = item_to_value(&merged);
         if let Some(slot) = items.get_mut(index) {
             if let (Some(value), Some(existing)) = (value.as_object_mut(), slot.as_object()) {

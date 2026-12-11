@@ -231,6 +231,10 @@ impl crate::types::tool_metadata::ToolMetadata for ListKeptProcessesTool {
     fn description_template(&self) -> &str {
         "List processes currently kept from automatic cleanup."
     }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
 }
 
 impl distill_tool_runtime::Tool for ListKeptProcessesTool {

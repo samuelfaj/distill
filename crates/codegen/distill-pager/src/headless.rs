@@ -1078,8 +1078,7 @@ pub async fn run_single_turn(
             anyhow::bail!("{msg}");
         }
     };
-    let _shutdown_guard =
-        HeadlessShutdownGuard::new(cancel.clone(), Some(spawned.thread_handle));
+    let _shutdown_guard = HeadlessShutdownGuard::new(cancel.clone(), Some(spawned.thread_handle));
     let (acp_tx, mut acp_rx) = (spawned.channel.tx, spawned.channel.rx);
     crate::unified_log::init(acp_tx.clone());
     crate::unified_log::info(

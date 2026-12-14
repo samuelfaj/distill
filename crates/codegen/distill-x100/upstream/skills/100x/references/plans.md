@@ -39,7 +39,7 @@ Deploys are not part of a plan standard. Putting something online is the owner's
 
 For an owner on ChatGPT with Codex. Run it the same way as the Claude standards above: the preset, the helper settings, then the five jobs, from "What to run". The owner says the plan, and nothing detects it. A plan the owner does not name gets no standard.
 
-Models are named by family: Astra, Sol and Luna. Use the newest version of each that the app lists, which is GPT-6.2 for Astra and Sol at the moment (`gpt-6.2-astra`, `gpt-6.2-sol`, out November 17, 2026). Never write an older version into a role while a newer one is listed. Luna has no 6.2 yet, so it takes its latest. Go may not list the newest models: use the newest it shows and say so in a line.
+Models are named by family: Astra, Sol and Luna. Use the newest version of each that the app lists, and prefer the `chatgpt/<family>-latest` ids (`chatgpt/astra-latest`, `chatgpt/sol-latest`, `chatgpt/luna-latest`) so each role follows new releases without edits. Never write an older version into a role while a newer one is listed. As of December 2026 the newest are `gpt-6.3-astra` (out December 2026), `gpt-6.2-sol`, and Luna's latest. Go may not list the newest models: use the newest it shows and say so in a line.
 
 This came from third-party pages and a few OpenAI help pages. They disagree in places, and nobody has run these standards. The plan names and prices change, and OpenAI has said the ChatGPT and Codex limits will be shared from December.
 

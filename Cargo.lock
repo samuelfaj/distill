@@ -5001,7 +5001,7 @@ dependencies = [
 
 [[package]]
 name = "distill-version"
-version = "2.0.94"
+version = "2.0.95"
 dependencies = [
  "semver",
 ]

@@ -1713,7 +1713,7 @@ fn provider_effort_note(model_id: &str) -> Option<&'static str> {
         )
     } else if has(&["gpt", "codex", "o3", "o4"]) {
         Some(
-            "OpenAI: reasoning tokens bill as output and add latency. OpenAI recommends low for tool use, planning and search, medium as the default for most work, high for hard agentic coding, and xhigh for the hardest coding and review. On GPT-6.2, xhigh is the useful top: max adds 0 to 1 point for 55% to 59% more cost, so avoid max.",
+            "OpenAI: reasoning tokens bill as output and add latency. OpenAI recommends low for tool use, planning and search, medium as the default for most work, high for hard agentic coding, and xhigh for the hardest coding and review. On GPT-6.2 and later, xhigh is the useful top: max adds 0 to 1 point for 55% to 59% more cost, so avoid max.",
         )
     } else {
         None

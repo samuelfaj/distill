@@ -1,6 +1,7 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 //! The signed-in ChatGPT account's model catalog and per-model effort menus.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -173,9 +174,35 @@ struct WireEffort {
     description: Option<String>,
 }
 
+/// Split a `gpt-<version>-<family>` slug into its family and numeric version.
+fn family_and_version(slug: &str) -> Option<(&str, Vec<u64>)> {
+    let (version, family) = slug.strip_prefix("gpt-")?.rsplit_once('-')?;
+    if family.is_empty() || !family.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return None;
+    }
+    let version = version
+        .split('.')
+        .map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    Some((family, version))
+}
+
+fn version_is_newer(candidate: &[u64], current: &[u64]) -> bool {
+    let len = candidate.len().max(current.len());
+    for index in 0..len {
+        let candidate = candidate.get(index).copied().unwrap_or(0);
+        let current = current.get(index).copied().unwrap_or(0);
+        if candidate != current {
+            return candidate > current;
+        }
+    }
+    false
+}
+
 fn convert_models(mut response: ModelsResponse, base_url: &str) -> IndexMap<String, ModelEntry> {
     response.models.sort_by_key(|model| model.priority);
-    response
+    let mut models: IndexMap<String, ModelEntry> = response
         .models
         .into_iter()
         .filter(|model| !model.slug.trim().is_empty())
@@ -251,7 +278,44 @@ fn convert_models(mut response: ModelsResponse, base_url: &str) -> IndexMap<Stri
                 },
             )
         })
-        .collect()
+        .collect();
+
+    // One `chatgpt/<family>-latest` alias per family, pointing at the newest
+    // listed version so configs follow new releases without edits.
+    let mut newest: HashMap<String, (Vec<u64>, ModelEntry)> = HashMap::new();
+    for (key, entry) in &models {
+        if entry.info.hidden {
+            continue;
+        }
+        let Some(slug) = key.strip_prefix("chatgpt/") else {
+            continue;
+        };
+        let Some((family, version)) = family_and_version(slug) else {
+            continue;
+        };
+        let replace = newest
+            .get(family)
+            .is_none_or(|(current, _)| version_is_newer(&version, current));
+        if replace {
+            newest.insert(family.to_owned(), (version, entry.clone()));
+        }
+    }
+    for (family, (_, mut entry)) in newest {
+        let alias = format!("chatgpt/{family}-latest");
+        if models.contains_key(&alias) {
+            continue;
+        }
+        entry.info.id = Some(alias.clone());
+        let original_name = entry
+            .info
+            .name
+            .clone()
+            .unwrap_or_else(|| entry.info.model.clone());
+        entry.info.name = Some(format!("{original_name} (latest {family})"));
+        entry.info.hidden = false;
+        models.insert(alias, entry);
+    }
+    models
 }
 
 #[cfg(test)]
@@ -337,18 +401,43 @@ mod tests {
     }
 
     #[test]
+    fn account_catalog_exposes_newest_listed_family_aliases() {
+        let response = serde_json::from_value(serde_json::json!({"models": [
+            {"slug":"gpt-6-astra", "visibility":"list"},
+            {"slug":"gpt-6.2-astra", "visibility":"list"},
+            {"slug":"gpt-6.3-astra", "visibility":"list"},
+            {"slug":"gpt-6.2-sol", "visibility":"list"},
+            {"slug":"gpt-6-luna", "visibility":"list"},
+            {"slug":"gpt-6.4-astra", "visibility":"hide"}
+        ]}))
+        .unwrap();
+        let models = convert_models(response, codex_auth::CODEX_INFERENCE_BASE_URL);
+
+        assert_eq!(models["chatgpt/astra-latest"].info.model, "gpt-6.3-astra");
+        assert_eq!(
+            models["chatgpt/astra-latest"].info.id.as_deref(),
+            Some("chatgpt/astra-latest")
+        );
+        assert_eq!(models["chatgpt/sol-latest"].info.model, "gpt-6.2-sol");
+        assert_eq!(models["chatgpt/luna-latest"].info.model, "gpt-6-luna");
+    }
+
+    #[test]
     fn account_catalog_preserves_new_codex_model_ids() {
         let response = serde_json::from_value(serde_json::json!({"models": [
             {"slug":"gpt-6.2-sol", "visibility":"list"},
-            {"slug":"gpt-6.2-astra", "visibility":"list"}
+            {"slug":"gpt-6.2-astra", "visibility":"list"},
+            {"slug":"gpt-6.3-astra", "visibility":"list"}
         ]}))
         .unwrap();
         let models = convert_models(response, codex_auth::CODEX_INFERENCE_BASE_URL);
 
         assert!(models.contains_key("chatgpt/gpt-6.2-sol"));
         assert!(models.contains_key("chatgpt/gpt-6.2-astra"));
+        assert!(models.contains_key("chatgpt/gpt-6.3-astra"));
         assert_eq!(models["chatgpt/gpt-6.2-sol"].info.model, "gpt-6.2-sol");
         assert_eq!(models["chatgpt/gpt-6.2-astra"].info.model, "gpt-6.2-astra");
+        assert_eq!(models["chatgpt/gpt-6.3-astra"].info.model, "gpt-6.3-astra");
     }
 
     #[test]

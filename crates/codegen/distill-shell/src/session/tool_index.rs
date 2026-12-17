@@ -128,6 +128,16 @@ pub(crate) struct ToolMetadataSnapshot {
     pub tools: Vec<ToolMetadata>,
     pub servers: Vec<ServerMetadata>,
     pub mcp_initialized: bool,
+    /// Wakes [`Bm25ToolSearchIndex::wait_until_ready`] when `mcp_initialized` flips true.
+    ready_notify: Arc<tokio::sync::Notify>,
+}
+
+impl ToolMetadataSnapshot {
+    /// Mark MCP init complete and wake any [`ToolSearchIndex::wait_until_ready`] waiter.
+    pub(crate) fn mark_ready(&mut self) {
+        self.mcp_initialized = true;
+        self.ready_notify.notify_waiters();
+    }
 }
 
 /// Holds a shared snapshot of MCP tool metadata behind a `std::sync::Mutex`.
@@ -255,6 +265,24 @@ impl ToolSearchIndex for Bm25ToolSearchIndex {
                 }
             })
             .collect()
+    }
+
+    /// Global init completion: resolves when the snapshot's `mcp_initialized` flag is true.
+    fn wait_until_ready(&self) -> futures::future::BoxFuture<'static, ()> {
+        let snapshot = Arc::clone(&self.snapshot);
+        Box::pin(async move {
+            loop {
+                let notify = Arc::clone(&snapshot.lock().unwrap().ready_notify);
+                let notified = notify.notified();
+                // Enable before re-checking the flag; `notify_waiters` stores no permit.
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if snapshot.lock().unwrap().mcp_initialized {
+                    return;
+                }
+                notified.await;
+            }
+        })
     }
 
     /// The text the full announcement would show for `server` (sanitized and

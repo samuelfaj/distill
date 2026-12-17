@@ -92,7 +92,7 @@ pub(super) struct InitPublication {
 
 impl InitPublication {
     pub(super) fn complete(&self, mcp_state: &mut McpState) {
-        self.tool_metadata_snapshot.lock().unwrap().mcp_initialized = true;
+        self.tool_metadata_snapshot.lock().unwrap().mark_ready();
         mcp_state.complete_init();
         // The reminder re-checks the failed servers against the complete state.
         self.mcp_reminder_dirty

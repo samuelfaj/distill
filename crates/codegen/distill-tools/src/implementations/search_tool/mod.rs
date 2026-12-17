@@ -20,6 +20,9 @@ pub const MAX_MCP_DESCRIPTION_LENGTH: usize = 2048;
 
 const TRUNCATION_SUFFIX: &str = "\u{2026} [truncated]";
 
+/// Upper bound on waiting for a not-yet-ready index before a miss is reported as partial.
+const READY_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Truncate a string to `MAX_MCP_DESCRIPTION_LENGTH` chars, appending a
 /// suffix if truncated. Operates on char boundaries to avoid splitting
 /// multi-byte characters.
@@ -309,7 +312,19 @@ impl distill_tool_runtime::Tool for SearchTool {
         let tool_index = tool_index.0.clone();
 
         let limit = input.limit.unwrap_or(5) as usize;
-        let snapshot = tool_index.search_snapshot(&input.query, limit);
+        let mut snapshot = tool_index.search_snapshot(&input.query, limit);
+        // A miss while MCP init is pending is not final: the tool may be published
+        // moments later. Wait (bounded) for readiness, then look again once.
+        let mut wait_expired = false;
+        if !snapshot.is_ready && snapshot.results.is_empty() {
+            if tokio::time::timeout(READY_WAIT_TIMEOUT, tool_index.wait_until_ready())
+                .await
+                .is_err()
+            {
+                wait_expired = true;
+            }
+            snapshot = tool_index.search_snapshot(&input.query, limit);
+        }
 
         // Event: search_tool.search (telemetry — before grouping)
         let all_results_json: Vec<serde_json::Value> = snapshot
@@ -370,7 +385,11 @@ impl distill_tool_runtime::Tool for SearchTool {
             "partial"
         };
         let note = if !snapshot.is_ready {
-            Some("Some MCP servers are still connecting. Results may be incomplete.")
+            Some(if wait_expired {
+                "Some MCP servers are still connecting. Timed out waiting for them; results may be incomplete, retry later."
+            } else {
+                "Some MCP servers are still connecting. Results may be incomplete."
+            })
         } else if snapshot.total_hidden_tools == 0 && result_groups.is_empty() {
             // Ready but empty: help distinguish "MCP not set up / inheritance
             // off" from a query that simply matched nothing. Wording is
@@ -405,6 +424,7 @@ mod tests {
         SearchSnapshot, ServerSummary, ToolIndex, ToolSearchIndex, ToolSearchResult,
     };
     use distill_tool_runtime::Tool;
+    use std::sync::Arc;
 
     struct StaticToolIndex {
         snapshot: SearchSnapshot,
@@ -531,6 +551,146 @@ mod tests {
             !note.contains("parent session"),
             "must not assume a parent session (tool is shared with top-level sessions), got: {note}"
         );
+    }
+
+    async fn run_search(index: Arc<dyn ToolSearchIndex>, query: &str) -> serde_json::Value {
+        let resources = crate::types::resources::Resources::default().into_shared();
+        resources.lock().await.insert(ToolIndex(index));
+        let mut ctx =
+            distill_tool_runtime::ToolCallContext::new(distill_tool_protocol::ToolCallId::new_v7());
+        ctx.extensions.insert(resources);
+        let output = SearchTool
+            .run(
+                ctx,
+                SearchToolInput {
+                    query: query.into(),
+                    limit: Some(5),
+                },
+            )
+            .await
+            .unwrap();
+        let ToolOutput::SearchTool(output) = output else {
+            panic!("expected search tool output");
+        };
+        serde_json::from_str(&output.content).unwrap()
+    }
+
+    fn late_tool_snapshot() -> SearchSnapshot {
+        SearchSnapshot {
+            results: vec![ToolSearchResult {
+                tool_name: "linear__save_issue".into(),
+                server_name: "linear".into(),
+                description: "Create a Linear issue".into(),
+                score: 1.0,
+                parameters: vec![],
+                input_schema: serde_json::json!({"type": "object"}),
+            }],
+            total_hidden_tools: 1,
+            is_ready: true,
+        }
+    }
+
+    /// First lookup misses while init is pending; the wait publishes the tool.
+    struct LatePublishingIndex {
+        snapshot: std::sync::Mutex<SearchSnapshot>,
+    }
+
+    impl LatePublishingIndex {
+        fn new() -> Self {
+            Self {
+                snapshot: std::sync::Mutex::new(SearchSnapshot {
+                    results: vec![],
+                    total_hidden_tools: 0,
+                    is_ready: false,
+                }),
+            }
+        }
+    }
+
+    impl ToolSearchIndex for LatePublishingIndex {
+        fn search_snapshot(&self, _query: &str, _limit: usize) -> SearchSnapshot {
+            self.snapshot.lock().unwrap().clone()
+        }
+
+        fn list_server_summaries(&self) -> Vec<ServerSummary> {
+            Vec::new()
+        }
+
+        fn wait_until_ready(&self) -> futures::future::BoxFuture<'static, ()> {
+            *self.snapshot.lock().unwrap() = late_tool_snapshot();
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    /// A miss while MCP init is pending must not end the turn: the late-published
+    /// tool is found by the same `search_tool` call once init completes.
+    #[tokio::test]
+    async fn pending_index_miss_waits_and_finds_late_published_tool() {
+        let json = run_search(Arc::new(LatePublishingIndex::new()), "linear__save_issue").await;
+        assert_eq!(json.get("status"), Some(&serde_json::json!("ready")));
+        assert_eq!(
+            json.pointer("/results/0/tools/0/tool_name"),
+            Some(&serde_json::json!("linear__save_issue"))
+        );
+    }
+
+    /// An index that never becomes ready reports partial after the bounded wait.
+    #[tokio::test(start_paused = true)]
+    async fn never_ready_index_returns_partial_after_deadline() {
+        struct NeverReadyIndex;
+        impl ToolSearchIndex for NeverReadyIndex {
+            fn search_snapshot(&self, _query: &str, _limit: usize) -> SearchSnapshot {
+                SearchSnapshot {
+                    results: vec![],
+                    total_hidden_tools: 0,
+                    is_ready: false,
+                }
+            }
+
+            fn list_server_summaries(&self) -> Vec<ServerSummary> {
+                Vec::new()
+            }
+
+            fn wait_until_ready(&self) -> futures::future::BoxFuture<'static, ()> {
+                Box::pin(std::future::pending())
+            }
+        }
+
+        let started = tokio::time::Instant::now();
+        let json = run_search(Arc::new(NeverReadyIndex), "linear__save_issue").await;
+        assert!(started.elapsed() >= READY_WAIT_TIMEOUT);
+        assert_eq!(json.get("status"), Some(&serde_json::json!("partial")));
+        let note = json
+            .get("note")
+            .and_then(|v| v.as_str())
+            .expect("partial response sets note");
+        assert!(note.contains("retry later"), "got: {note}");
+    }
+
+    /// A ready index with no match is a final answer: it must not wait.
+    #[tokio::test]
+    async fn ready_empty_index_does_not_wait() {
+        struct ReadyEmptyNoWaitIndex;
+        impl ToolSearchIndex for ReadyEmptyNoWaitIndex {
+            fn search_snapshot(&self, _query: &str, _limit: usize) -> SearchSnapshot {
+                SearchSnapshot {
+                    results: vec![],
+                    total_hidden_tools: 1,
+                    is_ready: true,
+                }
+            }
+
+            fn list_server_summaries(&self) -> Vec<ServerSummary> {
+                Vec::new()
+            }
+
+            fn wait_until_ready(&self) -> futures::future::BoxFuture<'static, ()> {
+                panic!("ready index lookup must not wait for readiness");
+            }
+        }
+
+        let json = run_search(Arc::new(ReadyEmptyNoWaitIndex), "linear__save_issue").await;
+        assert_eq!(json.get("status"), Some(&serde_json::json!("ready")));
     }
 
     // -- truncate_description tests --

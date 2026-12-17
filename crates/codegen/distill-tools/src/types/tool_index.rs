@@ -69,6 +69,13 @@ pub trait ToolSearchIndex: Send + Sync {
     fn server_instructions(&self, _server: &str) -> Option<String> {
         None
     }
+
+    /// Resolve once the index is ready (`search_snapshot` reports `is_ready`).
+    /// A lookup that misses while the index is still warming up waits on this
+    /// before treating the miss as final. The default returns immediately.
+    fn wait_until_ready(&self) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// Resource wrapper for injecting a `ToolSearchIndex` into `Resources`. Same pattern as

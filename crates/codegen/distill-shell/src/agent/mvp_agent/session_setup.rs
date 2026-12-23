@@ -653,8 +653,11 @@ impl MvpAgent {
             )
             .await
         }
-        .map_err(|_| {
-            acp::Error::auth_required().data("No available account route for this session")
+        .map_err(|error| {
+            crate::agent::account_routing::no_route_error(
+                "No available account route for this session",
+                &error,
+            )
         })?;
         let account_route =
             crate::agent::account_routing::AccountRoute::read(&session_sampling.extra_headers)
@@ -1130,7 +1133,13 @@ impl MvpAgent {
             }
         } else {
             crate::agent::account_routing::select_startup_config(&load_session_sampling, &self.models_manager.models(), true).await
-        }.map_err(|_| acp::Error::auth_required().data("Saved account route is unavailable"))?;
+        }
+        .map_err(|error| {
+            crate::agent::account_routing::no_route_error(
+                "Saved account route is unavailable",
+                &error,
+            )
+        })?;
         let (summary_client, summary_model) = self.build_summary_client(&load_session_sampling)?;
         let title_utility_lane =
             self.build_title_utility_lane(&load_session_sampling, &summary_model);

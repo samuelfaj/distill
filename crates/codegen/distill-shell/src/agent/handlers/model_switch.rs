@@ -258,8 +258,11 @@ pub(crate) async fn apply(
                 true,
             )
             .await
-            .map_err(|_| {
-                acp::Error::auth_required().data("Selected model has no available account")
+            .map_err(|error| {
+                crate::agent::account_routing::no_route_error(
+                    "Selected model has no available account",
+                    &error,
+                )
             })?
         }
     };

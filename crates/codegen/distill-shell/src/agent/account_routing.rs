@@ -5,6 +5,7 @@ use super::config::{
 use crate::accounts::{
     AccountStore, AutoOption, AutoStrategy, Provider, QuotaSnapshot, QuotaStatus,
 };
+use agent_client_protocol as acp;
 use anyhow::{Result, anyhow, ensure};
 use chrono::{Duration, Utc};
 use distill_sampler::SamplerConfig;
@@ -193,7 +194,33 @@ pub(crate) fn rank_routes(
     routes.into_iter().map(|(route, _)| route).collect()
 }
 
-/// Auto options whose account is connected and whose models match the provider.
+/// The cached quota of an option that can serve, or why it cannot. The reason is shown to people, so
+/// it never repeats provider text, which may carry a response body.
+fn usable_option(
+    store: &AccountStore,
+    option: &AutoOption,
+    models: &IndexMap<String, ModelEntry>,
+) -> std::result::Result<Option<QuotaSnapshot>, String> {
+    let status = store
+        .get(&option.account_id)
+        .and_then(|account| {
+            store.status(&account.id, grok_for_provider(account.provider)?.as_ref())
+        })
+        .map_err(|_| "its saved account cannot be read".to_owned())?;
+    if !status.connected {
+        return Err("signed out".to_owned());
+    }
+    let main = find_model_by_id(models, &option.main_model)
+        .filter(|main| main.info.user_selectable)
+        .ok_or_else(|| format!("{} is not available right now", option.main_model))?;
+    if provider_for_url(&main.info.base_url) != Some(status.account.provider) {
+        return Err(format!("this account cannot run {}", option.main_model));
+    }
+    Ok(status.quota)
+}
+
+/// Auto options that can serve: connected, with a known main model of their own provider. One that
+/// cannot is left out, so it never takes the other accounts down with it.
 /// Reads only cached account status and quota; callers decide whether to refresh.
 fn auto_candidates(
     store: &AccountStore,
@@ -201,39 +228,99 @@ fn auto_candidates(
     models: &IndexMap<String, ModelEntry>,
     previous: Option<&AccountRoute>,
     worker: bool,
-) -> Result<Vec<(AccountRoute, Option<QuotaSnapshot>)>> {
+) -> Vec<(AccountRoute, Option<QuotaSnapshot>)> {
     let mut candidates = Vec::new();
     for option in options {
         if previous.is_some_and(|route| route.failed_options.contains(&option.id)) {
             continue;
         }
-        let account = store.get(&option.account_id)?;
-        if !store
-            .status(&account.id, grok_for_provider(account.provider)?.as_ref())?
-            .connected
-        {
-            continue;
-        }
-        let main = find_model_by_id(models, &option.main_model).ok_or_else(|| {
-            anyhow!(
-                "Auto option `{}` references unavailable main model",
-                option.id
-            )
-        })?;
-        ensure!(
-            main.info.user_selectable
-                && provider_for_url(&main.info.base_url) == Some(account.provider),
-            "Auto option `{}` has a provider/model mismatch",
-            option.id
-        );
+        let quota = match usable_option(store, option, models) {
+            Ok(quota) => quota,
+            Err(reason) => {
+                tracing::warn!(option = %option.id, %reason, "Auto option left out");
+                continue;
+            }
+        };
         let mut route = route_for_option(option, worker);
         if let Some(previous) = previous {
             route.operation_id = previous.operation_id.clone();
             route.failed_options = previous.failed_options.clone();
         }
-        candidates.push((route, store.quota_snapshot(&account.id)?));
+        candidates.push((route, quota));
     }
-    Ok(candidates)
+    candidates
+}
+
+/// No account can serve the session. The text is written here, so it is safe to show.
+#[derive(Debug)]
+struct NoRoute(String);
+impl std::fmt::Display for NoRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for NoRoute {}
+
+/// `summary`, followed by the reasons when this module wrote them.
+pub(crate) fn no_route_error(summary: &str, error: &anyhow::Error) -> acp::Error {
+    acp::Error::auth_required().data(match error.downcast_ref::<NoRoute>() {
+        Some(reasons) => format!("{summary}: {reasons}"),
+        None => summary.to_owned(),
+    })
+}
+
+/// Why each Auto option was passed over, one `account: reason` each.
+fn auto_refusals(
+    store: &AccountStore,
+    options: &[AutoOption],
+    models: &IndexMap<String, ModelEntry>,
+) -> NoRoute {
+    let reasons = options.iter().map(|option| {
+        let account = store
+            .get(&option.account_id)
+            .map_or_else(|_| option.account_id.clone(), |account| account.label);
+        let reason = usable_option(store, option, models).map_or_else(
+            |reason| reason,
+            |quota| {
+                let mut candidate = [(route_for_option(option, false), quota)];
+                apply_model_quotas(&mut candidate, models);
+                let quota = candidate[0].1.as_ref();
+                if known_remaining(quota) != Some(0.0) {
+                    return "its sign-in could not be renewed".to_owned();
+                }
+                match quota.and_then(|quota| quota_reset(quota.detail.as_ref()?)) {
+                    Some(at) => format!(
+                        "quota used up, resets {}",
+                        at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+                    ),
+                    None => "quota used up".to_owned(),
+                }
+            },
+        );
+        format!("{account}: {reason}")
+    });
+    NoRoute(reasons.collect::<Vec<_>>().join("; "))
+}
+
+/// When the last used-up window of a ChatGPT or Claude quota opens again.
+fn quota_reset(detail: &serde_json::Value) -> Option<chrono::DateTime<Utc>> {
+    let used_up = |used: &serde_json::Value| used.as_f64().is_some_and(|used| used >= 100.0);
+    let chatgpt = ["primary_window", "secondary_window"]
+        .iter()
+        .filter_map(|name| detail.get("rate_limit")?.get(name))
+        .filter(|window| used_up(&window["used_percent"]))
+        .filter_map(|window| chrono::DateTime::from_timestamp(window["reset_at"].as_i64()?, 0));
+    let claude = [
+        "five_hour",
+        "seven_day",
+        "seven_day_opus",
+        "seven_day_sonnet",
+    ]
+    .iter()
+    .filter_map(|name| detail.get(name))
+    .filter(|window| used_up(&window["utilization"]))
+    .filter_map(|window| window["resets_at"].as_str()?.parse().ok());
+    chatgpt.chain(claude).max()
 }
 
 /// Rank evaluated Auto candidates and expand a worker's fallback attempts.
@@ -296,7 +383,7 @@ pub(crate) fn preview_auto_route(
         return Ok(None);
     }
     let worker = previous.as_ref().is_some_and(|route| route.worker);
-    let candidates = auto_candidates(store, &routing.options, models, previous.as_ref(), worker)?;
+    let candidates = auto_candidates(store, &routing.options, models, previous.as_ref(), worker);
     Ok(auto_routes(
         candidates,
         models,
@@ -323,7 +410,7 @@ pub(crate) async fn routes_for_turn(
     let worker = previous.as_ref().is_some_and(|route| route.worker);
     let mut candidates = Vec::new();
     if routing.enabled && !pinned {
-        candidates = auto_candidates(store, &routing.options, models, previous.as_ref(), worker)?;
+        candidates = auto_candidates(store, &routing.options, models, previous.as_ref(), worker);
         refresh_stale_quotas(store, &mut candidates).await;
         return Ok(auto_routes(
             candidates,
@@ -387,7 +474,7 @@ pub(crate) async fn routes_for_turn(
     let ranked = rank_routes(candidates, AutoStrategy::HighestRemaining);
     ensure!(
         !connected || !ranked.is_empty(),
-        "All accounts for this provider have exhausted quota"
+        NoRoute("every account that can run this model has used up its quota".to_owned())
     );
     Ok(ranked.into_iter().take(1).collect())
 }
@@ -404,14 +491,20 @@ pub(crate) async fn select_startup_config(
         current.extra_headers.insert(PIN_HEADER.into(), "1".into());
     }
     let routes = routes_for_turn(&store, models, &current, !pinned).await?;
-    if !routes.is_empty() {
-        return config_for_routes(&store, models, &current, &routes).await;
+    let routing = store.load_routing()?;
+    let auto = routing.enabled && !pinned;
+    if routes.is_empty() && !auto {
+        return Ok(current);
     }
-    ensure!(
-        !store.load_routing()?.enabled || pinned,
-        "All account routing options are exhausted or unavailable"
-    );
-    Ok(current)
+    config_for_routes(&store, models, &current, &routes)
+        .await
+        .map_err(|error| {
+            if auto {
+                auto_refusals(&store, &routing.options, models).into()
+            } else {
+                error
+            }
+        })
 }
 
 /// `auto` is a logical choice and is never sent as a provider model slug.

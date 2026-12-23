@@ -704,6 +704,158 @@ fn account_routing_refreshes_missing_quota_and_reuses_fresh_cache() {
 }
 
 #[test]
+#[serial_test::serial]
+fn auto_uses_the_other_accounts_when_one_option_cannot_serve() {
+    // WHY: on 2026-12-23 ChatGPT's model list did not load. Its option then failed every Auto session with
+    // "No available account route", although three Claude accounts had quota left.
+    isolated(
+        "agent::account_routing::tests::auto_uses_the_other_accounts_when_one_option_cannot_serve",
+        || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            tokio::task::LocalSet::new().block_on(&runtime, async {
+                let mut fixture = NamedAccounts::new(crate::codex_auth::CODEX_INFERENCE_BASE_URL);
+                fixture.models.shift_remove("gpt-6.1-sol");
+                // "one" runs gpt-6.1-sol; the workers of the others name it too, which is not fatal either.
+                let selected = explicit_auto_config(&fixture.base(), &fixture.models)
+                    .await
+                    .expect("the accounts whose model is known must serve");
+                let route = AccountRoute::read(&selected.extra_headers)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(route.account_id, "two");
+                let turn = routes_for_turn(&fixture.store, &fixture.models, &selected, true)
+                    .await
+                    .unwrap();
+                assert!(turn.iter().all(|route| route.account_id != "one"));
+
+                // An account whose saved files are damaged is one unusable option, not a broken Auto.
+                std::fs::write(
+                    fixture
+                        .store
+                        .credential_path("two")
+                        .unwrap()
+                        .with_file_name("quota.json"),
+                    "not json",
+                )
+                .unwrap();
+                let selected = explicit_auto_config(&fixture.base(), &fixture.models)
+                    .await
+                    .unwrap();
+                let route = AccountRoute::read(&selected.extra_headers)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(route.account_id, "three");
+            });
+        },
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn auto_names_the_reason_of_each_account_and_never_repeats_provider_text() {
+    // WHY: "Authentication required: No available account route" sent people to sign in again, which
+    // cannot fix a spent quota or a model list that did not load.
+    isolated(
+        "agent::account_routing::tests::auto_names_the_reason_of_each_account_and_never_repeats_provider_text",
+        || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            tokio::task::LocalSet::new().block_on(&runtime, async {
+                let mut fixture = NamedAccounts::new(crate::codex_auth::CODEX_INFERENCE_BASE_URL);
+                fixture.add_expired_claude();
+                fixture.models.shift_remove("gpt-6.1-sol");
+                fixture.quota("three", Some(0.0));
+                fixture.store.logout("two", None).await.unwrap();
+                let error = explicit_auto_config(&fixture.base(), &fixture.models)
+                    .await
+                    .expect_err("no account can serve");
+                let shown = no_route_error("No available account route for this session", &error);
+                assert_eq!(
+                    shown.data.unwrap().as_str().unwrap(),
+                    "No available account route for this session: \
+                     Expired Claude: its sign-in could not be renewed; \
+                     one: gpt-6.1-sol is not available right now; \
+                     two: signed out; \
+                     three: quota used up"
+                );
+                let foreign = anyhow!("refresh failed: {{\"secret\":\"body\"}}");
+                assert_eq!(
+                    no_route_error("Saved account route is unavailable", &foreign)
+                        .data
+                        .unwrap(),
+                    "Saved account route is unavailable"
+                );
+            });
+        },
+    );
+}
+
+#[test]
+fn quota_reset_is_the_last_used_up_window() {
+    let weekly = 1_798_326_015;
+    let chatgpt = serde_json::json!({"rate_limit": {
+        "primary_window": {"used_percent": 0.0, "reset_at": 1_798_056_113},
+        "secondary_window": {"used_percent": 100.0, "reset_at": weekly},
+    }});
+    assert_eq!(quota_reset(&chatgpt).unwrap().timestamp(), weekly);
+    let claude = serde_json::json!({
+        "five_hour": {"utilization": 100.0, "resets_at": "2026-12-23T17:00:00Z"},
+        "seven_day": {"utilization": 44.0, "resets_at": "2026-12-27T14:00:00Z"},
+        "seven_day_opus": null,
+    });
+    assert_eq!(
+        quota_reset(&claude).unwrap().to_rfc3339(),
+        "2026-12-23T17:00:00+00:00"
+    );
+    assert!(quota_reset(&serde_json::json!({"usage": 1})).is_none());
+}
+
+#[test]
+#[serial_test::serial]
+fn a_model_list_that_cannot_be_loaded_keeps_the_last_one_of_the_same_login() {
+    // WHY: MacCode starts a new process per conversation, and a new process knew no ChatGPT model at all
+    // while the list could not be loaded.
+    isolated(
+        "agent::account_routing::tests::a_model_list_that_cannot_be_loaded_keeps_the_last_one_of_the_same_login",
+        || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let fixture = NamedAccounts::new("http://127.0.0.1:9");
+                let store = &fixture.store;
+                let identity = |id: &str| {
+                    let path = store.credential_path(id).unwrap();
+                    crate::codex_auth::load_credentials_at(&path).unwrap().unwrap().identity()
+                };
+                let list = |id: &str| crate::accounts::SavedModelList {
+                    identity: identity(id),
+                    body: serde_json::json!({"models": [{"slug": "gpt-6.2-sol", "visibility": "list"}]}),
+                };
+                // A list of another login must not leak into this account.
+                store.save_model_list("one", &list("two")).unwrap();
+                assert!(crate::codex_models::refresh().await.is_err());
+                assert!(crate::codex_models::cached_models().is_empty());
+
+                store.save_model_list("one", &list("one")).unwrap();
+                assert!(crate::codex_models::refresh().await.is_err());
+                assert!(crate::codex_models::cached_models().contains_key("chatgpt/gpt-6.2-sol"));
+
+                store.logout("one", None).await.unwrap();
+                assert!(store.saved_model_list("one", &identity("two")).is_none());
+                assert!(!store.credential_path("one").unwrap().with_file_name("models.json").exists());
+            });
+        },
+    );
+}
+
+#[test]
 fn account_routing_claude_pair_quota_and_provider_specific_402() {
     let mut models = IndexMap::new();
     models.insert(

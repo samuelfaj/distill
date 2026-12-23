@@ -4,8 +4,8 @@
 //! Same shape as [`crate::codex_models`]: an account-scoped, short-lived memory
 //! cache that is never written into the Grok catalog. The list comes from the
 //! Anthropic Models API with the subscription bearer; when that call fails the
-//! account still gets a small built-in list, so signing in always leaves at
-//! least one model to pick.
+//! account keeps the last list it returned, or gets a small built-in one, so
+//! signing in always leaves at least one model to pick.
 
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -16,6 +16,7 @@ use indexmap::IndexMap;
 use parking_lot::RwLock;
 use serde::Deserialize;
 
+use crate::accounts::{AccountStore, SavedModelList};
 use crate::agent::config::{ModelEntry, ModelInfo};
 use crate::claude_auth::{self, ClaudeAuthIdentity};
 
@@ -54,18 +55,20 @@ struct Catalog {
 static CATALOG: LazyLock<RwLock<Option<Catalog>>> = LazyLock::new(|| RwLock::new(None));
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn catalog_credential_paths() -> anyhow::Result<Vec<std::path::PathBuf>> {
-    let store = crate::accounts::AccountStore::default();
+fn catalog_accounts(store: &AccountStore) -> anyhow::Result<Vec<(String, std::path::PathBuf)>> {
     Ok(store
         .list()?
         .into_iter()
         .filter(|account| account.provider == crate::accounts::Provider::Claude)
-        .filter_map(|account| store.credential_path(&account.id).ok())
+        .filter_map(|account| {
+            let path = store.credential_path(&account.id).ok()?;
+            Some((account.id, path))
+        })
         .collect())
 }
 
 pub(crate) fn cached_models() -> IndexMap<String, ModelEntry> {
-    for path in catalog_credential_paths().unwrap_or_default() {
+    for (_, path) in catalog_accounts(&AccountStore::default()).unwrap_or_default() {
         let models = cached_models_for(claude_auth::load_credentials_at(&path).ok().flatten());
         if !models.is_empty() {
             return models;
@@ -89,16 +92,17 @@ fn cached_models_for(
 }
 
 /// Refreshes the cache from a usable signed-in account. If every catalog fetch
-/// fails, preserve the existing built-in fallback for a still-connected account.
+/// fails, a still-connected account keeps its last list, else the built-in one.
 pub(crate) async fn refresh() -> anyhow::Result<()> {
     refresh_from(MODELS_BASE_URL).await
 }
 
 async fn refresh_from(base_url: &str) -> anyhow::Result<()> {
     let _refresh = REFRESH.lock().await;
+    let store = AccountStore::default();
     let mut last_error = None;
     let mut fallback = None;
-    for path in catalog_credential_paths()? {
+    for (id, path) in catalog_accounts(&store)? {
         let credentials = match claude_auth::fresh_credentials_at(&path).await {
             Ok(Some(credentials)) => credentials,
             Ok(None) => continue,
@@ -114,11 +118,19 @@ async fn refresh_from(base_url: &str) -> anyhow::Result<()> {
             return Ok(());
         }
         let models = match fetch_models(base_url, &credentials.access_token).await {
-            Ok(models) if !models.is_empty() => models,
+            Ok((models, body)) if !models.is_empty() => {
+                let identity = identity.clone();
+                let _ = store.save_model_list(&id, &SavedModelList { identity, body });
+                models
+            }
             Ok(_) => fallback_models(),
             Err(error) => {
+                let unreachable = provider_unreachable(&error);
                 last_error = Some(error);
-                fallback.get_or_insert((path, identity));
+                fallback.get_or_insert((id, path, identity));
+                if unreachable {
+                    break;
+                }
                 continue;
             }
         };
@@ -136,16 +148,23 @@ async fn refresh_from(base_url: &str) -> anyhow::Result<()> {
             return Ok(());
         }
     }
-    if let Some((path, identity)) = fallback
+    if let Some((id, path, identity)) = fallback
         && claude_auth::load_credentials_at(&path)
             .ok()
             .flatten()
             .is_some_and(|current| current.identity() == identity)
     {
-        *CATALOG.write() = Some(Catalog {
+        let mut catalog = CATALOG.write();
+        let known = catalog
+            .take()
+            .filter(|catalog| catalog.identity == identity)
+            .map(|catalog| catalog.models)
+            .or_else(|| convert_list(store.saved_model_list(&id, &identity)?).ok())
+            .filter(|models| !models.is_empty());
+        *catalog = Some(Catalog {
             identity,
             fetched_at: Instant::now(),
-            models: fallback_models(),
+            models: known.unwrap_or_else(fallback_models),
         });
     }
     if let Some(error) = last_error {
@@ -153,6 +172,13 @@ async fn refresh_from(base_url: &str) -> anyhow::Result<()> {
     }
     *CATALOG.write() = None;
     Ok(())
+}
+
+/// Every account asks the same server, so when it cannot be reached the next account only waits again.
+pub(crate) fn provider_unreachable(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|error| error.is_timeout() || error.is_connect())
 }
 
 #[derive(Deserialize)]
@@ -242,10 +268,11 @@ impl WireCapabilities {
     }
 }
 
+/// The account's models and the list as received.
 async fn fetch_models(
     base_url: &str,
     access_token: &str,
-) -> anyhow::Result<IndexMap<String, ModelEntry>> {
+) -> anyhow::Result<(IndexMap<String, ModelEntry>, serde_json::Value)> {
     let response = reqwest::Client::new()
         .get(format!("{}/models", base_url.trim_end_matches('/')))
         .query(&[("limit", "100")])
@@ -261,11 +288,17 @@ async fn fetch_models(
         "Claude models returned {}",
         response.status()
     );
-    let wire: ModelsResponse = response
+    let body: serde_json::Value = response
         .json()
         .await
         .context("Invalid Claude model catalog")?;
-    Ok(convert_models(wire))
+    Ok((convert_list(body.clone())?, body))
+}
+
+fn convert_list(body: serde_json::Value) -> anyhow::Result<IndexMap<String, ModelEntry>> {
+    serde_json::from_value(body)
+        .map(convert_models)
+        .context("Invalid Claude model catalog")
 }
 
 fn model_entry(
@@ -462,7 +495,7 @@ mod tests {
         )
         .await;
 
-        let models = fetch_models(&url, "token").await.unwrap();
+        let (models, _) = fetch_models(&url, "token").await.unwrap();
 
         assert_eq!(models.len(), 2, "a blank id is not a model");
         let test = &models["claude/claude-test-1"].info;

@@ -197,7 +197,7 @@ pub struct CodexCredentials {
 /// Account-scoped identity captured when a Codex session is configured.
 /// Token refresh may rotate the bearer, but requests fail closed if this
 /// identity changes underneath the running session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexAuthIdentity {
     account_id: Option<String>,
     chatgpt_user_id: Option<String>,

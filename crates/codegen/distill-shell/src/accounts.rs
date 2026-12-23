@@ -119,6 +119,13 @@ pub struct QuotaSnapshot {
     pub remaining_percent: Option<f64>,
     pub detail: Option<serde_json::Value>,
 }
+/// The provider's model list as it was last received. New processes start with no list, so without this
+/// a moment of trouble at the provider would leave a configured model unknown.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SavedModelList<I> {
+    pub identity: I,
+    pub body: serde_json::Value,
+}
 #[derive(Clone, Debug)]
 pub struct AccountLoginFeedback {
     pub authorization_url: String,
@@ -450,13 +457,11 @@ impl AccountStore {
         );
         let path = self.path_for(&account)?;
         // Keep the lock inode: refresh/login waiters may already have it open.
-        for path in [path, self.quota_path(id)?] {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
         }
+        self.forget_state(id)?;
         registry.accounts.retain(|a| a.id != id);
         atomic_json(&self.registry_path(), &registry)
     }
@@ -680,12 +685,7 @@ impl AccountStore {
         self.path_for(account)?;
         std::fs::rename(staged_path, path)?;
         // A successful re-login may intentionally change identity; its old quota is no longer valid.
-        match std::fs::remove_file(self.quota_path(&account.id)?) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        Ok(())
+        self.forget_state(&account.id)
     }
     pub async fn logout(&self, id: &str, grok: Option<GrokLoginConfig>) -> Result<()> {
         let account = self.get(id)?;
@@ -709,12 +709,7 @@ impl AccountStore {
                 .clear()?;
             }
         }
-        match std::fs::remove_file(self.quota_path(id)?) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        Ok(())
+        self.forget_state(id)
     }
     pub async fn apply_credentials(
         &self,
@@ -779,15 +774,49 @@ impl AccountStore {
         Ok(())
     }
     fn quota_path(&self, id: &str) -> Result<PathBuf> {
+        self.state_path(id, "quota.json")
+    }
+    fn model_list_path(&self, id: &str) -> Result<PathBuf> {
+        self.state_path(id, "models.json")
+    }
+    fn state_path(&self, id: &str, file: &str) -> Result<PathBuf> {
         self.get(id)?;
         ensure!(valid_id(id), "Invalid account id");
         let root = self.home.join("accounts");
         let directory = root.join(id);
-        let path = directory.join("quota.json");
+        let path = directory.join(file);
         for candidate in [&root, &directory, &path] {
             no_symlink(candidate)?;
         }
         Ok(path)
+    }
+    /// Quota and model list belong to the login that fetched them.
+    fn forget_state(&self, id: &str) -> Result<()> {
+        for path in [self.quota_path(id)?, self.model_list_path(id)?] {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn save_model_list<I: Serialize>(
+        &self,
+        id: &str,
+        list: &SavedModelList<I>,
+    ) -> Result<()> {
+        atomic_json(&self.model_list_path(id)?, list)
+    }
+    /// The list saved for exactly this login, if any.
+    pub(crate) fn saved_model_list<I>(&self, id: &str, identity: &I) -> Option<serde_json::Value>
+    where
+        I: serde::de::DeserializeOwned + PartialEq,
+    {
+        let bytes = std::fs::read(self.model_list_path(id).ok()?).ok()?;
+        serde_json::from_slice::<SavedModelList<I>>(&bytes)
+            .ok()
+            .filter(|saved| saved.identity == *identity)
+            .map(|saved| saved.body)
     }
     /// Last checked quota; consumers decide whether fetched_at is fresh enough for routing.
     pub fn quota_snapshot(&self, id: &str) -> Result<Option<QuotaSnapshot>> {

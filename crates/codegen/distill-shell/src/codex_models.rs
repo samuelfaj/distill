@@ -57,20 +57,26 @@ pub(crate) fn cached_models() -> IndexMap<String, ModelEntry> {
         .unwrap_or_default()
 }
 
-/// Account-scoped, short-lived memory cache. Never writes into the Grok catalog. When the provider's list
-/// cannot be loaded, a still-connected account keeps the last list it returned.
+/// Account-scoped, short-lived memory cache. Never writes into the Grok catalog. When the provider cannot be
+/// asked, a still-connected account keeps the last list it returned; one the provider refused does not.
 pub(crate) async fn refresh() -> anyhow::Result<()> {
     let _refresh = REFRESH.lock().await;
     let base_url = codex_auth::inference_base_url();
     let store = AccountStore::default();
+    let accounts = catalog_accounts(&store)?;
     let mut last_error = None;
-    let mut fallback = None;
-    for (id, path) in catalog_accounts(&store)? {
-        let credentials = match codex_auth::fresh_credentials_at(&path).await {
+    let mut refused = Vec::new();
+    for (id, path) in &accounts {
+        let credentials = match codex_auth::fresh_credentials_at(path).await {
             Ok(Some(credentials)) => credentials,
             Ok(None) => continue,
             Err(error) => {
+                let unreachable = crate::claude_models::provider_unreachable(&error);
                 last_error = Some(error);
+                if unreachable {
+                    break;
+                }
+                refused.push(id);
                 continue;
             }
         };
@@ -82,16 +88,14 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
         }) {
             return Ok(());
         }
-        let models = match fetch_models(&base_url, &credentials).await {
-            Ok((models, body)) => {
-                let identity = identity.clone();
-                let _ = store.save_model_list(&id, &SavedModelList { identity, body });
-                models
-            }
+        let (models, body) = match fetch_models(&base_url, &credentials).await {
+            Ok(list) => list,
             Err(error) => {
                 let unreachable = crate::claude_models::provider_unreachable(&error);
+                if crate::claude_models::login_refused(&error) {
+                    refused.push(id);
+                }
                 last_error = Some(error);
-                fallback.get_or_insert((id, path, identity));
                 if unreachable {
                     break;
                 }
@@ -99,12 +103,16 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
             }
         };
         // A login/logout during discovery must not publish another account's models.
-        if codex_auth::load_credentials_at(&path)
+        if codex_auth::load_credentials_at(path)
             .ok()
             .flatten()
             .is_some_and(|current| current.identity() == identity)
             && base_url == codex_auth::inference_base_url()
         {
+            if identity.names_account() && !models.is_empty() {
+                let identity = identity.clone();
+                let _ = store.save_model_list(id, &SavedModelList { identity, body });
+            }
             *CATALOG.write() = Some(Catalog {
                 identity,
                 base_url,
@@ -114,17 +122,25 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
             return Ok(());
         }
     }
-    if let Some((id, path, identity)) = fallback
-        && codex_auth::load_credentials_at(&path)
-            .ok()
-            .flatten()
-            .is_some_and(|current| current.identity() == identity)
-        && !CATALOG
-            .read()
-            .as_ref()
-            .is_some_and(|catalog| catalog.identity == identity && catalog.base_url == base_url)
-        && let Some(body) = store.saved_model_list(&id, &identity)
-        && let Ok(models) = convert_list(body, &base_url)
+    let mut unanswered = accounts
+        .iter()
+        .filter(|(id, _)| last_error.is_some() && !refused.contains(&id))
+        .filter_map(|(id, path)| {
+            let credentials = codex_auth::load_credentials_at(path).ok().flatten()?;
+            Some((id, credentials.identity()))
+        });
+    let in_memory = CATALOG
+        .read()
+        .as_ref()
+        .filter(|catalog| catalog.base_url == base_url)
+        .map(|catalog| catalog.identity.clone());
+    if !unanswered
+        .clone()
+        .any(|(_, identity)| Some(identity) == in_memory)
+        && let Some((identity, models)) = unanswered.find_map(|(id, identity)| {
+            let body = store.saved_model_list(id, &identity)?;
+            Some((identity, convert_list(body, &base_url).ok()?))
+        })
     {
         *CATALOG.write() = Some(Catalog {
             identity,
@@ -167,12 +183,10 @@ async fn fetch_models(
         .send()
         .await
         .context("Could not load ChatGPT models")?;
-    anyhow::ensure!(
-        response.status().is_success(),
-        "ChatGPT models returned {}",
-        response.status()
-    );
+    let status = response.status();
     let body: serde_json::Value = response
+        .error_for_status()
+        .with_context(|| format!("ChatGPT models returned {status}"))?
         .json()
         .await
         .context("Invalid ChatGPT model catalog")?;

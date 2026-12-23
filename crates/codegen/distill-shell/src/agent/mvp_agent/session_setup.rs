@@ -592,6 +592,16 @@ impl MvpAgent {
                     None
                 }
             });
+        // The model of an account whose list did not load: another account must not answer in its place.
+        if let Some(requested) = build_custom_model_id.as_deref()
+            && resolved_custom_model.is_none()
+            && disallowed_custom.is_none()
+            && crate::agent::account_routing::names_auto_model(requested)
+        {
+            return Err(
+                acp::Error::auth_required().data(format!("{requested} is not available right now"))
+            );
+        }
         if model_agent_type.is_none()
             && custom_model_id.is_none()
             && let Ok(default_model) =

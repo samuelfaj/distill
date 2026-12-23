@@ -168,6 +168,13 @@ pub struct ClaudeAuthIdentity {
     account_uuid: Option<String>,
 }
 
+impl ClaudeAuthIdentity {
+    /// Two logins without an id compare equal, so nothing may be remembered for them.
+    pub(crate) fn names_account(&self) -> bool {
+        self.account_uuid.is_some()
+    }
+}
+
 impl ClaudeCredentials {
     pub(crate) fn identity(&self) -> ClaudeAuthIdentity {
         ClaudeAuthIdentity {

@@ -204,6 +204,13 @@ pub struct CodexAuthIdentity {
     is_workspace_account: bool,
 }
 
+impl CodexAuthIdentity {
+    /// Two logins without an id compare equal, so nothing may be remembered for them.
+    pub(crate) fn names_account(&self) -> bool {
+        self.account_id.is_some() || self.chatgpt_user_id.is_some()
+    }
+}
+
 impl CodexCredentials {
     pub(crate) fn identity(&self) -> CodexAuthIdentity {
         CodexAuthIdentity {

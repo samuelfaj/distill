@@ -87,9 +87,11 @@ pub(crate) async fn apply(
             &agent.models_manager.models(),
         )
         .await
-        .map_err(|_| {
-            acp::Error::invalid_params()
-                .data("Auto requires enabled options with an available account")
+        .map_err(|error| {
+            acp::Error::invalid_params().data(crate::agent::account_routing::no_route_text(
+                "Auto requires enabled options with an available account",
+                &error,
+            ))
         })?;
         let route = crate::agent::account_routing::AccountRoute::read(&selected.extra_headers)
             .ok()
@@ -222,8 +224,12 @@ pub(crate) async fn apply(
             &agent.models_manager.models(),
         )
         .await
-        .map_err(|_| acp::Error::auth_required())?
-        {
+        .map_err(|error| {
+            crate::agent::account_routing::no_route_error(
+                "Saved account route is unavailable",
+                &error,
+            )
+        })? {
             Some(config) => config,
             None => {
                 let mut prepared =

@@ -262,10 +262,27 @@ impl std::fmt::Display for NoRoute {
 impl std::error::Error for NoRoute {}
 
 /// `summary`, followed by the reasons when this module wrote them.
-pub(crate) fn no_route_error(summary: &str, error: &anyhow::Error) -> acp::Error {
-    acp::Error::auth_required().data(match error.downcast_ref::<NoRoute>() {
+pub(crate) fn no_route_text(summary: &str, error: &anyhow::Error) -> String {
+    match error.downcast_ref::<NoRoute>() {
         Some(reasons) => format!("{summary}: {reasons}"),
         None => summary.to_owned(),
+    }
+}
+
+pub(crate) fn no_route_error(summary: &str, error: &anyhow::Error) -> acp::Error {
+    acp::Error::auth_required().data(no_route_text(summary, error))
+}
+
+/// Whether the user put this model in Auto. Then it is a model of one of the accounts, also while that
+/// account's list did not load.
+pub(crate) fn names_auto_model(model: &str) -> bool {
+    AccountStore::default().load_routing().is_ok_and(|routing| {
+        routing.enabled
+            && routing.options.iter().any(|option| {
+                option.main_model == model
+                    || option.worker_model() == model
+                    || option.worker_fallback_model.as_deref() == Some(model)
+            })
     })
 }
 
@@ -282,13 +299,21 @@ fn auto_refusals(
         let reason = usable_option(store, option, models).map_or_else(
             |reason| reason,
             |quota| {
-                let mut candidate = [(route_for_option(option, false), quota)];
+                let route = route_for_option(option, false);
+                let metered: Vec<_> = metered_models(&route, models)
+                    .map(|model| model.info.model.clone())
+                    .collect();
+                let mut candidate = [(route, quota)];
                 apply_model_quotas(&mut candidate, models);
-                let quota = candidate[0].1.as_ref();
-                if known_remaining(quota) != Some(0.0) {
-                    return "its sign-in could not be renewed".to_owned();
+                let [(_, quota)] = &candidate;
+                if known_remaining(quota.as_ref()) != Some(0.0) {
+                    return "it could not be reached or its sign-in could not be renewed"
+                        .to_owned();
                 }
-                match quota.and_then(|quota| quota_reset(quota.detail.as_ref()?)) {
+                match quota
+                    .as_ref()
+                    .and_then(|quota| quota_reset(quota.detail.as_ref()?, &metered))
+                {
                     Some(at) => format!(
                         "quota used up, resets {}",
                         at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
@@ -302,8 +327,8 @@ fn auto_refusals(
     NoRoute(reasons.collect::<Vec<_>>().join("; "))
 }
 
-/// When the last used-up window of a ChatGPT or Claude quota opens again.
-fn quota_reset(detail: &serde_json::Value) -> Option<chrono::DateTime<Utc>> {
+/// When the last used-up window of a ChatGPT or Claude quota that counts for these models opens again.
+fn quota_reset(detail: &serde_json::Value, metered: &[String]) -> Option<chrono::DateTime<Utc>> {
     let used_up = |used: &serde_json::Value| used.as_f64().is_some_and(|used| used >= 100.0);
     let chatgpt = ["primary_window", "secondary_window"]
         .iter()
@@ -311,13 +336,14 @@ fn quota_reset(detail: &serde_json::Value) -> Option<chrono::DateTime<Utc>> {
         .filter(|window| used_up(&window["used_percent"]))
         .filter_map(|window| chrono::DateTime::from_timestamp(window["reset_at"].as_i64()?, 0));
     let claude = [
-        "five_hour",
-        "seven_day",
-        "seven_day_opus",
-        "seven_day_sonnet",
+        ("five_hour", ""),
+        ("seven_day", ""),
+        ("seven_day_opus", CLAUDE_OPUS),
+        ("seven_day_sonnet", CLAUDE_SONNET),
     ]
     .iter()
-    .filter_map(|name| detail.get(name))
+    .filter(|(_, family)| family.is_empty() || metered.iter().any(|model| model.contains(family)))
+    .filter_map(|(name, _)| detail.get(name))
     .filter(|window| used_up(&window["utilization"]))
     .filter_map(|window| window["resets_at"].as_str()?.parse().ok());
     chatgpt.chain(claude).max()
@@ -411,7 +437,9 @@ pub(crate) async fn routes_for_turn(
     let mut candidates = Vec::new();
     if routing.enabled && !pinned {
         candidates = auto_candidates(store, &routing.options, models, previous.as_ref(), worker);
-        refresh_stale_quotas(store, &mut candidates).await;
+        let accounts = routing.options.iter().map(|option| &option.account_id);
+        let choice = accounts.collect::<std::collections::HashSet<_>>().len() > 1;
+        refresh_stale_quotas(store, &mut candidates, choice).await;
         return Ok(auto_routes(
             candidates,
             models,
@@ -469,7 +497,8 @@ pub(crate) async fn routes_for_turn(
             store.quota_snapshot(&account.id)?,
         ));
     }
-    refresh_stale_quotas(store, &mut candidates).await;
+    let choice = candidates.len() > 1;
+    refresh_stale_quotas(store, &mut candidates, choice).await;
     apply_model_quotas(&mut candidates, models);
     let ranked = rank_routes(candidates, AutoStrategy::HighestRemaining);
     ensure!(
@@ -935,6 +964,26 @@ fn model_config_for_route(
     Ok(config)
 }
 
+const CLAUDE_OPUS: &str = "claude-opus";
+const CLAUDE_SONNET: &str = "claude-sonnet";
+
+/// The models of a route that draw on the quota of its account. A separate worker provider has a separate
+/// quota. With a fallback, a depleted primary worker must not eliminate the whole option.
+fn metered_models<'a>(
+    route: &AccountRoute,
+    models: &'a IndexMap<String, ModelEntry>,
+) -> impl Iterator<Item = &'a ModelEntry> {
+    let main = find_model_by_id(models, &route.main_model);
+    let worker = find_model_by_id(models, &route.worker_model).filter(|worker| {
+        route.worker_fallback_model.is_none()
+            && !worker.has_configured_auth()
+            && main.is_some_and(|main| {
+                provider_for_url(&main.info.base_url) == provider_for_url(&worker.info.base_url)
+            })
+    });
+    main.into_iter().chain(worker)
+}
+
 fn apply_model_quotas(
     candidates: &mut [(AccountRoute, Option<QuotaSnapshot>)],
     models: &IndexMap<String, ModelEntry>,
@@ -951,20 +1000,10 @@ fn apply_model_quotas(
         else {
             continue;
         };
-        // A separate worker provider has a separate quota. With a fallback, a
-        // depleted primary worker must not eliminate the whole option.
-        let main = find_model_by_id(models, &route.main_model);
-        let worker = find_model_by_id(models, &route.worker_model).filter(|worker| {
-            route.worker_fallback_model.is_none()
-                && !worker.has_configured_auth()
-                && main.is_some_and(|main| {
-                    provider_for_url(&main.info.base_url) == provider_for_url(&worker.info.base_url)
-                })
-        });
-        for model in main.into_iter().chain(worker) {
-            let window = if model.info.model.contains("claude-opus") {
+        for model in metered_models(route, models) {
+            let window = if model.info.model.contains(CLAUDE_OPUS) {
                 usage.seven_day_opus.as_ref()
-            } else if model.info.model.contains("claude-sonnet") {
+            } else if model.info.model.contains(CLAUDE_SONNET) {
                 usage.seven_day_sonnet.as_ref()
             } else {
                 None
@@ -992,16 +1031,14 @@ fn grok_for_provider(provider: Provider) -> Result<Option<crate::accounts::GrokL
     }
 }
 
-/// One bounded refresh per stale account at selection time, never per stream chunk.
+/// One bounded refresh per stale account at selection time, never per stream chunk. `choice` is whether the
+/// user has more than one account to choose from, also when only one of them can serve right now.
 async fn refresh_stale_quotas(
     store: &AccountStore,
     candidates: &mut [(AccountRoute, Option<QuotaSnapshot>)],
+    choice: bool,
 ) {
-    let unique: std::collections::HashSet<_> = candidates
-        .iter()
-        .map(|(route, _)| route.account_id.clone())
-        .collect();
-    if unique.len() < 2 {
+    if !choice {
         return;
     }
     let mut refreshing = std::collections::HashSet::new();

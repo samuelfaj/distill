@@ -163,9 +163,16 @@ async fn fetch_usage_with_credentials(
 
 /// The account a session started with. Refresh rotates the bearer, but requests
 /// fail closed if a re-login swapped the account underneath a running session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaudeAuthIdentity {
     account_uuid: Option<String>,
+}
+
+impl ClaudeAuthIdentity {
+    /// Two logins without an id compare equal, so nothing may be remembered for them.
+    pub(crate) fn names_account(&self) -> bool {
+        self.account_uuid.is_some()
+    }
 }
 
 impl ClaudeCredentials {

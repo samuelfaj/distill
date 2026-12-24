@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 use parking_lot::RwLock;
 use serde::Deserialize;
 
+use crate::accounts::{AccountStore, SavedModelList};
 use crate::agent::config::{ModelEntry, ModelInfo};
 use crate::codex_auth::{self, CodexAuthIdentity};
 
@@ -26,24 +27,26 @@ struct Catalog {
 static CATALOG: LazyLock<RwLock<Option<Catalog>>> = LazyLock::new(|| RwLock::new(None));
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn catalog_credential_paths() -> anyhow::Result<Vec<std::path::PathBuf>> {
-    let store = crate::accounts::AccountStore::default();
+fn catalog_accounts(store: &AccountStore) -> anyhow::Result<Vec<(String, std::path::PathBuf)>> {
     Ok(store
         .list()?
         .into_iter()
         .filter(|account| account.provider == crate::accounts::Provider::Chatgpt)
-        .filter_map(|account| store.credential_path(&account.id).ok())
+        .filter_map(|account| {
+            let path = store.credential_path(&account.id).ok()?;
+            Some((account.id, path))
+        })
         .collect())
 }
 
 pub(crate) fn cached_models() -> IndexMap<String, ModelEntry> {
-    let paths = catalog_credential_paths().unwrap_or_default();
+    let accounts = catalog_accounts(&AccountStore::default()).unwrap_or_default();
     CATALOG
         .read()
         .as_ref()
         .filter(|catalog| {
             catalog.base_url == codex_auth::inference_base_url()
-                && paths.iter().any(|path| {
+                && accounts.iter().any(|(_, path)| {
                     codex_auth::load_credentials_at(path)
                         .ok()
                         .flatten()
@@ -54,17 +57,26 @@ pub(crate) fn cached_models() -> IndexMap<String, ModelEntry> {
         .unwrap_or_default()
 }
 
-/// Account-scoped, short-lived memory cache. Never writes into the Grok catalog.
+/// Account-scoped, short-lived memory cache. Never writes into the Grok catalog. When the provider cannot be
+/// asked, a still-connected account keeps the last list it returned; one the provider refused does not.
 pub(crate) async fn refresh() -> anyhow::Result<()> {
     let _refresh = REFRESH.lock().await;
     let base_url = codex_auth::inference_base_url();
+    let store = AccountStore::default();
+    let accounts = catalog_accounts(&store)?;
     let mut last_error = None;
-    for path in catalog_credential_paths()? {
-        let credentials = match codex_auth::fresh_credentials_at(&path).await {
+    let mut refused = Vec::new();
+    for (id, path) in &accounts {
+        let credentials = match codex_auth::fresh_credentials_at(path).await {
             Ok(Some(credentials)) => credentials,
             Ok(None) => continue,
             Err(error) => {
+                let unreachable = crate::claude_models::provider_unreachable(&error);
                 last_error = Some(error);
+                if unreachable {
+                    break;
+                }
+                refused.push(id);
                 continue;
             }
         };
@@ -76,20 +88,31 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
         }) {
             return Ok(());
         }
-        let models = match fetch_models(&base_url, &credentials).await {
-            Ok(models) => models,
+        let (models, body) = match fetch_models(&base_url, &credentials).await {
+            Ok(list) => list,
             Err(error) => {
+                let unreachable = crate::claude_models::provider_unreachable(&error);
+                if crate::claude_models::login_refused(&error) {
+                    refused.push(id);
+                }
                 last_error = Some(error);
+                if unreachable {
+                    break;
+                }
                 continue;
             }
         };
         // A login/logout during discovery must not publish another account's models.
-        if codex_auth::load_credentials_at(&path)
+        if codex_auth::load_credentials_at(path)
             .ok()
             .flatten()
             .is_some_and(|current| current.identity() == identity)
             && base_url == codex_auth::inference_base_url()
         {
+            if identity.names_account() && !models.is_empty() {
+                let identity = identity.clone();
+                let _ = store.save_model_list(id, &SavedModelList { identity, body });
+            }
             *CATALOG.write() = Some(Catalog {
                 identity,
                 base_url,
@@ -99,6 +122,33 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
             return Ok(());
         }
     }
+    let mut unanswered = accounts
+        .iter()
+        .filter(|(id, _)| last_error.is_some() && !refused.contains(&id))
+        .filter_map(|(id, path)| {
+            let credentials = codex_auth::load_credentials_at(path).ok().flatten()?;
+            Some((id, credentials.identity()))
+        });
+    let in_memory = CATALOG
+        .read()
+        .as_ref()
+        .filter(|catalog| catalog.base_url == base_url)
+        .map(|catalog| catalog.identity.clone());
+    if !unanswered
+        .clone()
+        .any(|(_, identity)| Some(identity) == in_memory)
+        && let Some((identity, models)) = unanswered.find_map(|(id, identity)| {
+            let body = store.saved_model_list(id, &identity)?;
+            Some((identity, convert_list(body, &base_url).ok()?))
+        })
+    {
+        *CATALOG.write() = Some(Catalog {
+            identity,
+            base_url,
+            fetched_at: Instant::now(),
+            models,
+        });
+    }
     if let Some(error) = last_error {
         return Err(error);
     }
@@ -106,10 +156,11 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The account's models and the list as received.
 async fn fetch_models(
     base_url: &str,
     credentials: &codex_auth::CodexCredentials,
-) -> anyhow::Result<IndexMap<String, ModelEntry>> {
+) -> anyhow::Result<(IndexMap<String, ModelEntry>, serde_json::Value)> {
     let version = codex_auth::codex_client_version();
     let mut request = reqwest::Client::new()
         .get(format!("{}/models", base_url.trim_end_matches('/')))
@@ -132,16 +183,23 @@ async fn fetch_models(
         .send()
         .await
         .context("Could not load ChatGPT models")?;
-    anyhow::ensure!(
-        response.status().is_success(),
-        "ChatGPT models returned {}",
-        response.status()
-    );
-    let wire: ModelsResponse = response
+    let status = response.status();
+    let body: serde_json::Value = response
+        .error_for_status()
+        .with_context(|| format!("ChatGPT models returned {status}"))?
         .json()
         .await
         .context("Invalid ChatGPT model catalog")?;
-    Ok(convert_models(wire, base_url))
+    Ok((convert_list(body.clone(), base_url)?, body))
+}
+
+fn convert_list(
+    body: serde_json::Value,
+    base_url: &str,
+) -> anyhow::Result<IndexMap<String, ModelEntry>> {
+    serde_json::from_value(body)
+        .map(|wire| convert_models(wire, base_url))
+        .context("Invalid ChatGPT model catalog")
 }
 
 #[derive(Deserialize)]

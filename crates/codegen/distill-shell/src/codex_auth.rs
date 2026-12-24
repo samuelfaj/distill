@@ -197,11 +197,18 @@ pub struct CodexCredentials {
 /// Account-scoped identity captured when a Codex session is configured.
 /// Token refresh may rotate the bearer, but requests fail closed if this
 /// identity changes underneath the running session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexAuthIdentity {
     account_id: Option<String>,
     chatgpt_user_id: Option<String>,
     is_workspace_account: bool,
+}
+
+impl CodexAuthIdentity {
+    /// Two logins without an id compare equal, so nothing may be remembered for them.
+    pub(crate) fn names_account(&self) -> bool {
+        self.account_id.is_some() || self.chatgpt_user_id.is_some()
+    }
 }
 
 impl CodexCredentials {

@@ -947,10 +947,14 @@ impl ModelsManager {
     }
 
     pub(crate) async fn refresh_chatgpt_models(&self) {
-        if let Err(error) = crate::codex_models::refresh().await {
+        let (chatgpt, claude) = tokio::join!(
+            crate::codex_models::refresh(),
+            crate::claude_models::refresh()
+        );
+        if let Err(error) = chatgpt {
             tracing::warn!(%error, "ChatGPT model catalog refresh failed");
         }
-        if let Err(error) = crate::claude_models::refresh().await {
+        if let Err(error) = claude {
             tracing::warn!(%error, "Claude model catalog refresh failed");
         }
         let config = self.inner.cfg.read().clone();

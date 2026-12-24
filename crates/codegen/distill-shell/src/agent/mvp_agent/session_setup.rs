@@ -592,6 +592,16 @@ impl MvpAgent {
                     None
                 }
             });
+        // The model of an account whose list did not load: another account must not answer in its place.
+        if let Some(requested) = build_custom_model_id.as_deref()
+            && resolved_custom_model.is_none()
+            && disallowed_custom.is_none()
+            && crate::agent::account_routing::names_auto_model(requested)
+        {
+            return Err(
+                acp::Error::auth_required().data(format!("{requested} is not available right now"))
+            );
+        }
         if model_agent_type.is_none()
             && custom_model_id.is_none()
             && let Ok(default_model) =
@@ -653,8 +663,11 @@ impl MvpAgent {
             )
             .await
         }
-        .map_err(|_| {
-            acp::Error::auth_required().data("No available account route for this session")
+        .map_err(|error| {
+            crate::agent::account_routing::no_route_error(
+                "No available account route for this session",
+                &error,
+            )
         })?;
         let account_route =
             crate::agent::account_routing::AccountRoute::read(&session_sampling.extra_headers)
@@ -1130,7 +1143,13 @@ impl MvpAgent {
             }
         } else {
             crate::agent::account_routing::select_startup_config(&load_session_sampling, &self.models_manager.models(), true).await
-        }.map_err(|_| acp::Error::auth_required().data("Saved account route is unavailable"))?;
+        }
+        .map_err(|error| {
+            crate::agent::account_routing::no_route_error(
+                "Saved account route is unavailable",
+                &error,
+            )
+        })?;
         let (summary_client, summary_model) = self.build_summary_client(&load_session_sampling)?;
         let title_utility_lane =
             self.build_title_utility_lane(&load_session_sampling, &summary_model);

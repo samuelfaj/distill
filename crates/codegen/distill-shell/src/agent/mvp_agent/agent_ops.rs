@@ -4657,7 +4657,7 @@ impl MvpAgent {
             }
         } else {
             crate::agent::account_routing::select_startup_config(&sampling_config, &self.models_manager.models(), true).await
-        }.map_err(|_| acp::Error::auth_required().data("No available account route for this session"))?;
+        }.map_err(|error| crate::agent::account_routing::no_route_error("No available account route for this session", &error))?;
         crate::extensions::session_worker_model::pin_from_meta(
             &mut sampling_config.extra_headers,
             session_meta,

@@ -12,6 +12,7 @@ fn make_snapshot_with_servers(
         tools,
         servers,
         mcp_initialized: true,
+        ..Default::default()
     }))
 }
 
@@ -331,11 +332,40 @@ fn gateway_only_snapshot_can_stay_partial() {
         }],
         servers: vec![],
         mcp_initialized: false,
+        ..Default::default()
     })));
 
     let snap = index.search_snapshot("grafana", 5);
     assert_eq!(snap.results.len(), 1);
     assert!(!snap.is_ready);
+}
+
+#[tokio::test]
+async fn wait_until_ready_resolves_after_publication() {
+    let snapshot = Arc::new(Mutex::new(ToolMetadataSnapshot {
+        mcp_initialized: false,
+        ..Default::default()
+    }));
+    let index = Arc::new(Bm25ToolSearchIndex::new(Arc::clone(&snapshot)));
+    let waiter = {
+        let index = Arc::clone(&index);
+        tokio::spawn(async move { index.wait_until_ready().await })
+    };
+    tokio::task::yield_now().await;
+    assert!(!waiter.is_finished(), "not ready yet, waiter must block");
+    snapshot.lock().unwrap().mark_ready();
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+        .await
+        .expect("wait_until_ready should resolve once init completes")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn wait_until_ready_returns_immediately_when_ready() {
+    let index = Bm25ToolSearchIndex::new(make_snapshot(vec![]));
+    tokio::time::timeout(std::time::Duration::from_secs(1), index.wait_until_ready())
+        .await
+        .expect("already-ready index must not block");
 }
 
 #[test]

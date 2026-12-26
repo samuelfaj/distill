@@ -147,3 +147,8 @@ ts	id	event	commit	hash	note	result
 2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-util-mod-rs	waive	dffde292		Re-exports the tty-utils process helpers; no new logic, covered by pgid-identity and kept-closure.	waived
 2026-12-11T08:48:12Z	waived-crates-codegen-distill-tools-src-util-spawn-rs	waive	dffde292		Re-exports tty-utils process-group helpers; no new logic, covered by the tty-utils properties.	waived
 2026-12-11T08:48:12Z	waived-crates-codegen-distill-x100-src-shots-mod-rs	waive	dffde292		Re-exports cleanup_orphan_browsers; x100-orphan-chrome covers the sweep.	waived
+2026-12-26T04:09:46Z	waived-crates-codegen-distill-shell-src-session-acp-session-impl-sampler-turn-tests-rs	waive	6f037e3f		Test file is the check for account-transport-retry; it asserts the route and outcome directly and holds no separate logic.	waived
+2026-12-26T04:09:49Z	account-transport-retry	add	6f037e3f	e4bc0598ea7bb660	On an account route a transport failure (Http or IdleTimeout) before output is retried on the same account and can still complete the turn; a 429 is not retried on that account and fails over to the next one at once.	unchecked
+2026-12-26T04:09:49Z	account-transport-retry	run	6f037e3f	e4bc0598ea7bb660	exit 0, 45.5 s	holds
+2026-12-26T04:43:46Z	account-transport-retry	run	6f037e3f	e4bc0598ea7bb660	exit 0, 39.7 s	holds
+2026-12-26T04:44:33Z	account-transport-retry	run	0a198cdb	e4bc0598ea7bb660	exit 0, 60.2 s	holds

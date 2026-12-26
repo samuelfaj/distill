@@ -2317,6 +2317,183 @@ fn account_routing_real_turn_exhausted_auth_and_partial_output_fail_closed() {
 }
 
 #[test]
+#[serial_test::serial]
+fn account_routing_transport_failure_retries_same_account_and_429_fails_over() {
+    crate::agent::account_routing::tests::isolated(
+        "session::acp_session::sampler_turn::tests::account_routing_transport_failure_retries_same_account_and_429_fails_over",
+        || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            tokio::task::LocalSet::new().block_on(&runtime, async {
+                use super::super::TurnParkState;
+                use super::super::support::{
+                    create_test_actor, drain_gateway, drain_persistence, transient_state,
+                };
+                use crate::agent::account_routing::tests::NamedAccounts;
+                use crate::session::acp_session::SamplerTurnOutcome;
+                use distill_sampler::{RetryPolicy, SamplerActor};
+                use distill_test_support::sse::responses_api_script_exact;
+                use distill_test_support::{MockInferenceServer, MockModelEntry, ScriptedResponse};
+                use std::sync::Arc;
+                use std::sync::atomic::{AtomicUsize, Ordering};
+
+                let server = MockInferenceServer::start_with_models(vec![
+                    MockModelEntry::new("gpt-6.1-sol").with_api_backend("responses"),
+                ])
+                .await
+                .unwrap();
+                // Closes the first connection before any response header, then forwards to the mock.
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let proxy = format!("http://{}/v1", listener.local_addr().unwrap());
+                let upstream = server
+                    .url()
+                    .trim_start_matches("http://")
+                    .trim_end_matches("/v1")
+                    .to_owned();
+                let accepted = Arc::new(AtomicUsize::new(0));
+                let counter = accepted.clone();
+                tokio::spawn(async move {
+                    while let Ok((mut client, _)) = listener.accept().await {
+                        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                            continue;
+                        }
+                        let upstream = upstream.clone();
+                        tokio::spawn(async move {
+                            let mut mock = tokio::net::TcpStream::connect(upstream).await.unwrap();
+                            let _ = tokio::io::copy_bidirectional(&mut client, &mut mock).await;
+                        });
+                    }
+                });
+                let fixture = NamedAccounts::new(&proxy);
+                let (events, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+                let sampler = SamplerActor::spawn(fixture.base(), RetryPolicy::default(), events);
+                let (gateway, rx) = tokio::sync::mpsc::unbounded_channel();
+                drain_gateway(rx);
+                let (persistence, rx) = tokio::sync::mpsc::unbounded_channel();
+                drain_persistence(rx);
+                let mut actor = create_test_actor(0, 262_144, 85, gateway, persistence).await;
+                actor.sampler_handle = sampler;
+                for (id, model) in &fixture.models {
+                    actor.models_manager.insert_test_entry(id, model.clone());
+                }
+                actor.chat_state_handle.replace_conversation(vec![
+                    distill_sampling_types::ConversationItem::system("system"),
+                    distill_sampling_types::ConversationItem::user("answer"),
+                ]);
+                let actor = Arc::new(actor);
+                let drainer = actor.clone();
+                tokio::task::spawn_local(async move {
+                    while let Some(event) = event_rx.recv().await {
+                        drainer.handle_sampling_event(event).await;
+                    }
+                });
+                let mut budget = actor.rate_limit_wait_budget(None);
+                server.enqueue_response(
+                    "/v1/responses",
+                    ScriptedResponse::sse(responses_api_script_exact("recovered", "gpt-6.1-sol")),
+                );
+                let accounts = || -> Vec<String> {
+                    server
+                        .requests()
+                        .iter()
+                        .filter(|r| r.path == "/v1/responses")
+                        .map(|r| {
+                            r.header("chatgpt-account-id")
+                                .unwrap_or_default()
+                                .to_owned()
+                        })
+                        .collect()
+                };
+
+                let request = actor
+                    .chat_state_handle
+                    .build_request(
+                        vec![],
+                        None,
+                        false,
+                        None,
+                        actor.session_id_string(),
+                        "account-dropped".into(),
+                    )
+                    .await
+                    .unwrap();
+                let result = actor
+                    .run_turn_via_sampler(
+                        request,
+                        &mut budget,
+                        transient_state(0, true),
+                        false,
+                        TurnParkState::Fresh,
+                    )
+                    .await;
+                assert!(
+                    matches!(result, Ok(SamplerTurnOutcome::Response(..))),
+                    "a dropped connection must not end the turn: {:?}",
+                    result.err()
+                );
+                assert_eq!(
+                    accepted.load(Ordering::SeqCst),
+                    2,
+                    "one dropped, one retried"
+                );
+                assert_eq!(accounts(), ["wire-one"], "a network blip keeps the account");
+
+                actor.chat_state_handle.increment_prompt_index();
+                server.enqueue_response(
+                    "/v1/responses",
+                    ScriptedResponse::json(
+                        429,
+                        serde_json::json!({"error":{"message":"rate limit"}}),
+                    ),
+                );
+                server.enqueue_response(
+                    "/v1/responses",
+                    ScriptedResponse::sse(responses_api_script_exact("failed over", "gpt-6-luna")),
+                );
+                let request = actor
+                    .chat_state_handle
+                    .build_request(
+                        vec![],
+                        None,
+                        false,
+                        None,
+                        actor.session_id_string(),
+                        "account-limited".into(),
+                    )
+                    .await
+                    .unwrap();
+                let started = std::time::Instant::now();
+                let result = actor
+                    .run_turn_via_sampler(
+                        request,
+                        &mut budget,
+                        transient_state(0, true),
+                        false,
+                        TurnParkState::Fresh,
+                    )
+                    .await;
+                assert!(
+                    result.is_ok(),
+                    "quota moves to the next account: {:?}",
+                    result.err()
+                );
+                assert_eq!(
+                    accounts()[1..],
+                    ["wire-one", "wire-two"],
+                    "429 is not retried on the same account"
+                );
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(2),
+                    "429 fails over without backoff"
+                );
+            });
+        },
+    );
+}
+
+#[test]
 fn account_routing_deepseek_worker_haiku_and_luna_fallbacks() {
     crate::agent::account_routing::tests::isolated(
         "session::acp_session::sampler_turn::tests::account_routing_deepseek_worker_haiku_and_luna_fallbacks",

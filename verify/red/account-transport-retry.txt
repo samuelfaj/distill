@@ -1,0 +1,36 @@
+
+running 1 test
+test session::acp_session::sampler_turn::tests::account_routing_transport_failure_retries_same_account_and_429_fails_over ... FAILED
+
+failures:
+
+---- session::acp_session::sampler_turn::tests::account_routing_transport_failure_retries_same_account_and_429_fails_over stdout ----
+
+thread 'session::acp_session::sampler_turn::tests::account_routing_transport_failure_retries_same_account_and_429_fails_over' (285836918) panicked at crates/codegen/distill-shell/src/agent/account_routing_tests.rs:23:5:
+isolated account test failed: 
+running 1 test
+test session::acp_session::sampler_turn::tests::account_routing_transport_failure_retries_same_account_and_429_fails_over ... FAILED
+
+failures:
+
+failures:
+    session::acp_session::sampler_turn::tests::account_routing_transport_failure_retries_same_account_and_429_fails_over
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7905 filtered out; finished in 0.62s
+
+
+
+thread 'session::acp_session::sampler_turn::tests::account_routing_transport_failure_retries_same_account_and_429_fails_over' (285836925) panicked at crates/codegen/distill-shell/src/session/acp_session_impl/sampler_turn_tests.rs:2431:17:
+a dropped connection must not end the turn: Some(Error { code: -32603: Internal error, message: "Internal error", data: Some(String("reqwest error stream: error sending request for url (http://127.0.0.1:57644/v1/responses)")) })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    session::acp_session::sampler_turn::tests::account_routing_transport_failure_retries_same_account_and_429_fails_over
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7905 filtered out; finished in 0.68s
+
+
+FAIL  hand-seeded defect (MAX_ACCOUNT_TRANSPORT_RETRIES = 0) caught by the check above

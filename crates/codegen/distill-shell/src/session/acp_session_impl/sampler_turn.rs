@@ -262,6 +262,9 @@ pub(super) fn local_route_falls_back(
     !is_revoked_sampling(error) && (cheap_agent || is_client_rejection(error))
 }
 
+/// About 2.5 minutes of backoff per account route before a transport failure is final.
+const MAX_ACCOUNT_TRANSPORT_RETRIES: u32 = 8;
+
 pub(super) fn transient_retry_eligible(error: &distill_sampler::SamplingErrorInfo) -> bool {
     use distill_sampler::SamplingErrorKind;
     if error.should_retry == Some(false)
@@ -2871,10 +2874,57 @@ impl SessionActor {
             {
                 return Ok(SamplerTurnOutcome::CompactAndResubmit);
             }
-            match self
-                .submit_turn_request_with_route(request.clone(), Some(&config))
-                .await
-            {
+            let mut transport_retries = 0;
+            let submitted = loop {
+                let result = self
+                    .submit_turn_request_with_route(request.clone(), Some(&config))
+                    .await;
+                let Err(info) = &result else { break result };
+                // Partial output sets `should_retry` to false, so a replay never duplicates it.
+                if transport_retries >= MAX_ACCOUNT_TRANSPORT_RETRIES
+                    || !matches!(
+                        info.kind,
+                        distill_sampler::SamplingErrorKind::Http
+                            | distill_sampler::SamplingErrorKind::IdleTimeout
+                    )
+                    || !transient_retry_eligible(info)
+                    || self.tool_context.task_output_token_budget.is_some()
+                    || self.tool_context.sampler_retry_only_before_output
+                {
+                    break result;
+                }
+                transport_retries += 1;
+                let cause = if info.kind == distill_sampler::SamplingErrorKind::IdleTimeout {
+                    self.signals_handle().record_idle_timeout();
+                    "Response stalled"
+                } else {
+                    "Connection problem"
+                };
+                let delay = distill_sampler::retry_backoff_with_jitter(transport_retries);
+                distill_telemetry::unified_log::warn(
+                    "shell.turn.account_transport_retry_backoff",
+                    Some(self.session_info.id.0.as_ref()),
+                    Some(serde_json::json!({
+                        "kind": info.kind.as_ref(),
+                        "attempt": transport_retries,
+                        "max_retries": MAX_ACCOUNT_TRANSPORT_RETRIES,
+                        "delay_ms": delay.as_millis() as u64,
+                    })),
+                );
+                self.send_xai_notification(XaiSessionUpdate::RetryState(
+                    crate::extensions::notification::RetryState::Retrying {
+                        attempt: transport_retries,
+                        max_retries: MAX_ACCOUNT_TRANSPORT_RETRIES,
+                        reason: format!("{cause}; retrying request"),
+                        error_type: Some(info.kind.as_ref().to_string()),
+                    },
+                ))
+                .await;
+                // Turn cancellation drops this future, which ends the backoff.
+                tokio::time::sleep(delay).await;
+                self.turn_phases.record_sampling_retries(1);
+            };
+            match submitted {
                 Ok(outcome) => return Ok(outcome),
                 Err(info)
                     if info.should_retry != Some(false)

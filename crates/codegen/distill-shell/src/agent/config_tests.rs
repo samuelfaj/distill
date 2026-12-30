@@ -15,6 +15,20 @@ fn main_cli_tools_override_preserves_profile_injection_policy() {
         assert_eq!(definition.inject_default_tools, expected_injection);
     }
 }
+/// MacCode asks for one-line answers with `--tools ""`, and got every tool and every MCP server with them.
+#[test]
+fn an_empty_tools_flag_allows_nothing() {
+    let overrides = CliAgentOverrides {
+        tools: Some(Vec::new()),
+        ..Default::default()
+    };
+    assert!(overrides.allows_no_tools());
+    assert!(!CliAgentOverrides::default().allows_no_tools());
+
+    let mut definition = AgentDefinition::default_distill();
+    overrides.apply_to_definition(&mut definition);
+    assert_eq!(definition.session_tools_allowlist, Some(Vec::new()));
+}
 /// `AutoModeConfig` parses identically from a local `[auto_mode]` TOML table and an equivalent remote settings JSON object.
 /// Serde is format-agnostic.
 /// The lean shape is all scalars/enums, so no custom tolerant deserializer is needed.

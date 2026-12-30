@@ -1853,6 +1853,10 @@ impl CliAgentOverrides {
         if let Some(ref tools) = self.tools {
             def.tools = tools.clone();
         }
+        // An empty `tools` leaves a definition unrestricted, so the empty flag needs the clamp
+        if self.allows_no_tools() {
+            def.session_tools_allowlist = Some(Vec::new());
+        }
         if let Some(ref dt) = self.disallowed_tools {
             def.disallowed_tools = dt.clone();
         }
@@ -1875,6 +1879,10 @@ impl CliAgentOverrides {
             def.permission_mode =
                 resolve_subagent_permission_mode(def.permission_mode.clone(), parent_mode);
         }
+    }
+    /// `--tools ""`: the operator wants an answer from the model alone.
+    pub(crate) fn allows_no_tools(&self) -> bool {
+        self.tools.as_ref().is_some_and(Vec::is_empty)
     }
     pub(crate) fn has_definition_overrides(&self) -> bool {
         self.tools.is_some() || self.disallowed_tools.is_some() || self.permission_mode.is_some()

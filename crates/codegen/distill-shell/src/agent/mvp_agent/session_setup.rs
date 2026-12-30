@@ -167,11 +167,11 @@ struct ReplayRouting<'a> {
     cursor: Option<&'a str>,
 }
 /// The workspace a session runs in, with its MCP servers already merged.
-struct SessionWorkspace {
+pub(super) struct SessionWorkspace {
     cwd: AbsPathBuf,
     remote_settings: Option<crate::util::config::RemoteSettings>,
     initial_client_mcp_servers: Vec<acp::McpServer>,
-    mcp_servers: Vec<acp::McpServer>,
+    pub(super) mcp_servers: Vec<acp::McpServer>,
     mcp_meta_config_map: McpMetaConfigMap,
     trust_scan: crate::agent::folder_trust::TrustScan,
 }
@@ -226,7 +226,7 @@ impl MvpAgent {
     }
     /// Resolve the workspace both pipelines run in.
     /// Folder trust is recorded before the MCP merge so an untrusted workspace's repo-local servers are dropped before anything spawns against them.
-    async fn resolve_workspace(
+    pub(super) async fn resolve_workspace(
         &self,
         cwd: &std::path::Path,
         client_mcp_servers: Vec<acp::McpServer>,
@@ -238,9 +238,14 @@ impl MvpAgent {
         self.report_setup_phase(SessionSetupPhase::FolderTrust);
         let (_allowed, trust_scan) =
             folder_trust::gather_and_record(cwd.as_path(), remote_settings.as_ref(), false);
-        let (initial_client_mcp_servers, mcp_servers) = self
-            .resolve_mcp_servers(client_mcp_servers, cwd.as_path())
-            .await;
+        let no_tools = self.cfg.borrow().cli_agent_overrides.allows_no_tools();
+        let (initial_client_mcp_servers, mcp_servers) = if no_tools {
+            // Nothing in this session could call them
+            (Vec::new(), Vec::new())
+        } else {
+            self.resolve_mcp_servers(client_mcp_servers, cwd.as_path())
+                .await
+        };
         Ok(SessionWorkspace {
             cwd,
             remote_settings,

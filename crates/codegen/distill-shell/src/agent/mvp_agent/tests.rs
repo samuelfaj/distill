@@ -2985,6 +2985,26 @@ async fn ensure_plugin_registry_lazily_populates_snapshot() {
         "repeat call must keep the populated snapshot"
     );
 }
+/// A session that may call nothing would only pay for the servers it starts.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_session_without_tools_starts_no_mcp_server() {
+    let (_home, _env) = search_index_env();
+    let cwd = tempfile::tempdir().unwrap();
+    let server = || {
+        vec![acp::McpServer::Stdio(acp::McpServerStdio::new(
+            "client-server",
+            "true",
+        ))]
+    };
+    let agent = build_agent_with_auth(distill_login::GrokAuth::test_default());
+    let workspace = agent.resolve_workspace(cwd.path(), server(), None).await;
+    assert_eq!(workspace.unwrap().mcp_servers.len(), 1);
+
+    agent.cfg.borrow_mut().cli_agent_overrides.tools = Some(Vec::new());
+    let workspace = agent.resolve_workspace(cwd.path(), server(), None).await;
+    assert!(workspace.unwrap().mcp_servers.is_empty());
+}
 /// Regression: the shared snapshot was built from the boot-time in-memory `[plugins]` config, which
 /// `config.toml` edits never refresh. A plugin toggled after the agent started (marketplace install,
 /// `grok plugin enable|disable`, a client editing the file) kept its boot-time `enabled` for

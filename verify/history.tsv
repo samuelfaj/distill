@@ -152,3 +152,7 @@ ts	id	event	commit	hash	note	result
 2026-12-26T04:09:49Z	account-transport-retry	run	6f037e3f	e4bc0598ea7bb660	exit 0, 45.5 s	holds
 2026-12-26T04:43:46Z	account-transport-retry	run	6f037e3f	e4bc0598ea7bb660	exit 0, 39.7 s	holds
 2026-12-26T04:44:33Z	account-transport-retry	run	0a198cdb	e4bc0598ea7bb660	exit 0, 60.2 s	holds
+2026-12-30T20:26:10Z	exit-reap	run	6c111c56	af00ac692e80acbb	exit 0, 22.8 s	holds
+2026-12-30T20:26:33Z	turn-lease	run	6c111c56	4f7b7c59adc6eccf	exit 0, 38.1 s	holds
+2026-12-30T20:27:11Z	exit-reap	sync	6c111c56	af00ac692e80acbb	Read the diff: headless.rs only parses --tools so that an empty value means no tools. The shutdown that stops process groups is unchanged.	holds
+2026-12-30T20:27:11Z	turn-lease	sync	6c111c56	4f7b7c59adc6eccf	Read the diff: turn.rs only declares a guard that gives memory back after the turn. Taking and releasing the turn lease is unchanged.	holds

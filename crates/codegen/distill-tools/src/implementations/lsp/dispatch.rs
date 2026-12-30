@@ -35,8 +35,13 @@ enum StartupState {
     Failed(String),
 }
 
+/// How long the first edit waits for the servers it starts, once.
+/// It is often the only edit of a turn, and then no later tool result is left to carry what they say about it to the model.
+const FIRST_START_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct StartupCoordinator {
     state: TokioMutex<StartupState>,
+    waited_for_start: std::sync::atomic::AtomicBool,
     notify: tokio::sync::Notify,
     pre_ready_file_changes: TokioMutex<HashMap<PathBuf, (Option<String>, super::DiskChangeKind)>>,
 }
@@ -52,6 +57,7 @@ impl LspBackendAdapter {
             lsp_manager,
             startup: Arc::new(StartupCoordinator {
                 state: TokioMutex::new(StartupState::NotStarted),
+                waited_for_start: std::sync::atomic::AtomicBool::new(false),
                 notify: tokio::sync::Notify::new(),
                 pre_ready_file_changes: TokioMutex::new(HashMap::new()),
             }),
@@ -63,10 +69,18 @@ impl LspBackendAdapter {
         startup: Arc<StartupCoordinator>,
     ) {
         tokio::spawn(async move {
-            let result = bootstrap_lsp(lsp_manager, startup.clone()).await;
+            let result = bootstrap_lsp(lsp_manager.clone()).await;
             let mut state = startup.state.lock().await;
+            // Emptied under the state lock: an edit is either kept here or, once ready, sent by whoever made it
+            let edits = std::mem::take(&mut *startup.pre_ready_file_changes.lock().await);
             *state = match result {
-                Ok(()) => StartupState::Ready,
+                Ok(()) => {
+                    let mut mgr = lsp_manager.lock().await;
+                    for (path, (content, kind)) in &edits {
+                        mgr.notify_file_event(path, content.as_deref(), *kind);
+                    }
+                    StartupState::Ready
+                }
                 Err(error) => StartupState::Failed(error),
             };
             drop(state);
@@ -74,43 +88,21 @@ impl LspBackendAdapter {
         });
     }
 
-    async fn ensure_started_inner(&self) {
-        Self::ensure_started_with_state(self.lsp_manager.clone(), self.startup.clone()).await;
-    }
-
-    async fn ensure_started_with_state(
-        lsp_manager: Arc<tokio::sync::Mutex<LspManager>>,
-        startup: Arc<StartupCoordinator>,
-    ) {
-        let mut state = startup.state.lock().await;
-        if matches!(&*state, StartupState::NotStarted) {
+    /// Starts the servers unless they were started before. `state` is the locked startup state.
+    fn start_if_needed(&self, state: &mut StartupState) {
+        if matches!(state, StartupState::NotStarted) {
             *state = StartupState::Starting;
-            drop(state);
-            LspBackendAdapter::spawn_bootstrap_task(lsp_manager, startup);
+            Self::spawn_bootstrap_task(self.lsp_manager.clone(), self.startup.clone());
         }
     }
 }
 
-async fn bootstrap_lsp(
-    lsp_manager: Arc<tokio::sync::Mutex<LspManager>>,
-    startup: Arc<StartupCoordinator>,
-) -> Result<(), String> {
-    let pending_changes: Vec<(PathBuf, Option<String>, super::DiskChangeKind)> = {
-        let mut pending = startup.pre_ready_file_changes.lock().await;
-        pending
-            .drain()
-            .map(|(path, (content, kind))| (path, content, kind))
-            .collect()
-    };
-
+async fn bootstrap_lsp(lsp_manager: Arc<tokio::sync::Mutex<LspManager>>) -> Result<(), String> {
     let restartable = {
         let mut mgr = lsp_manager.lock().await;
         mgr.ensure_initialized().await;
         if mgr.clients.is_empty() {
             return Err("No LSP servers started successfully.".to_string());
-        }
-        for (path, content, kind) in &pending_changes {
-            mgr.notify_file_event(path, content.as_deref(), *kind);
         }
         mgr.restartable_servers()
     };
@@ -137,24 +129,17 @@ impl Drop for LspBackendAdapter {
 
 #[async_trait::async_trait]
 impl super::LspBackend for LspBackendAdapter {
-    fn ensure_started_background(&self) {
-        let lsp_manager = self.lsp_manager.clone();
-        let startup = self.startup.clone();
-        tokio::spawn(async move {
-            LspBackendAdapter::ensure_started_with_state(lsp_manager, startup).await;
-        });
-    }
-
     async fn ensure_ready(&self) -> Result<(), String> {
-        self.ensure_started_inner().await;
         loop {
             let notified = {
-                let state = self.startup.state.lock().await;
+                let mut state = self.startup.state.lock().await;
+                self.start_if_needed(&mut state);
                 match &*state {
                     StartupState::Ready => return Ok(()),
                     StartupState::Failed(error) => return Err(error.clone()),
-                    StartupState::NotStarted => continue,
-                    StartupState::Starting => self.startup.notify.notified(),
+                    StartupState::NotStarted | StartupState::Starting => {
+                        self.startup.notify.notified()
+                    }
                 }
             };
             notified.await;
@@ -211,8 +196,20 @@ impl super::LspBackend for LspBackendAdapter {
         &self,
         timeout: std::time::Duration,
     ) -> Option<super::manager::DiagnosticsSummary> {
-        if !self.is_ready() {
-            return None;
+        let starting = match &*self.startup.state.lock().await {
+            StartupState::Ready => false,
+            StartupState::Starting => true,
+            StartupState::NotStarted | StartupState::Failed(_) => return None,
+        };
+        if starting {
+            let waited = &self.startup.waited_for_start;
+            if waited.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
+            let ready = tokio::time::timeout(FIRST_START_WAIT, self.ensure_ready()).await;
+            if !matches!(ready, Ok(Ok(()))) {
+                return None;
+            }
         }
         super::manager::drain_lsp_diagnostics(&self.lsp_manager, timeout).await
     }
@@ -228,18 +225,32 @@ impl super::LspBackend for LspBackendAdapter {
         content: Option<&str>,
         kind: super::DiskChangeKind,
     ) {
-        if self.is_ready() {
-            self.lsp_manager
-                .lock()
-                .await
-                .notify_file_event(path, content, kind);
-        } else {
-            self.startup
-                .pre_ready_file_changes
-                .lock()
-                .await
-                .insert(path.to_path_buf(), (content.map(str::to_string), kind));
+        let mut state = self.startup.state.lock().await;
+        match &*state {
+            StartupState::Ready => {
+                drop(state);
+                self.lsp_manager
+                    .lock()
+                    .await
+                    .notify_file_event(path, content, kind);
+                return;
+            }
+            StartupState::Failed(_) => return,
+            // Servers read the disk when they start, so an edit none of them handles is no reason to start them
+            StartupState::NotStarted => {
+                let mgr = self.lsp_manager.lock().await;
+                if super::config::resolve_server(&mgr.servers, path).is_none() {
+                    return;
+                }
+            }
+            StartupState::Starting => {}
         }
+        self.startup
+            .pre_ready_file_changes
+            .lock()
+            .await
+            .insert(path.to_path_buf(), (content.map(str::to_string), kind));
+        self.start_if_needed(&mut state);
     }
 
     async fn read_diagnostics(

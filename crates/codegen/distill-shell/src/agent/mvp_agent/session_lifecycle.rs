@@ -535,7 +535,7 @@ impl MvpAgent {
             }
         }
     }
-    /// Idempotent join-handle supervisor: polls `is_finished()` each tick, since JoinHandle is not awaitable.
+    /// Idempotent join-handle supervisor: sweeps when a session thread reports its exit, so an idle agent stays asleep.
     /// Sweeps under `catch_unwind` so one bad sweep cannot end supervision.
     /// The `LocalRef` to `self` is sound because the agent owns and outlives the `LocalSet`.
     pub(super) fn ensure_session_supervisor(&self) {
@@ -546,6 +546,7 @@ impl MvpAgent {
         self.supervisor_spawn_count
             .set(self.supervisor_spawn_count.get() + 1);
         let agent_ref = LocalRef::new(self);
+        let mut exits = crate::session::SessionThread::exits();
         tokio::task::spawn_local(async move {
             loop {
                 tokio::time::sleep(SESSION_SUPERVISOR_TICK).await;
@@ -555,6 +556,7 @@ impl MvpAgent {
                 if result.is_err() {
                     tracing::error!("session supervisor sweep panicked; continuing supervision");
                 }
+                let _ = tokio::time::timeout(SESSION_SUPERVISOR_FALLBACK, exits.changed()).await;
             }
         });
     }

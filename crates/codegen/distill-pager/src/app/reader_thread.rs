@@ -12,13 +12,26 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app::event_loop::TimedInputEvent;
 
-/// The reader notices a dropped `input_rx` within one [`POLL_TIMEOUT`]; ten of them cover a loaded machine.
-pub(crate) const READER_JOIN_GRACE: Duration = Duration::from_millis(250);
+/// The reader notices a dropped `input_rx` within one [`IDLE_POLL_TIMEOUT`]; the rest covers a loaded machine.
+pub(crate) const READER_JOIN_GRACE: Duration = Duration::from_millis(400);
 
 // Bounds how long a tty handoff (external editor / pager) waits for this thread to park
 // The pause flag is only observed between `poll()` calls, so the timeout is the handoff latency
 // A `poll()` timeout does NOT wake the main loop (only a successful `send` does), so the idle loop still parks (no metronome tick)
 const POLL_TIMEOUT: Duration = Duration::from_millis(20);
+
+/// Used once no input arrived for [`IDLE_AFTER`]: a handoff follows a key press, so an idle reader has none to answer quickly.
+/// Input itself still returns from `poll()` at once.
+const IDLE_POLL_TIMEOUT: Duration = Duration::from_millis(200);
+const IDLE_AFTER: Duration = Duration::from_secs(2);
+
+fn poll_timeout(since_last_input: Duration) -> Duration {
+    if since_last_input < IDLE_AFTER {
+        POLL_TIMEOUT
+    } else {
+        IDLE_POLL_TIMEOUT
+    }
+}
 
 /// Outcome of [`ReaderThread::join_within`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::IntoStaticStr)]
@@ -49,6 +62,7 @@ impl ReaderThread {
     ) -> Self {
         let handle = std::thread::spawn(move || {
             let mut consecutive_event_errors: u32 = 0;
+            let mut last_input = Instant::now();
             loop {
                 // Shutdown observed within one poll cycle in every state (idle or paused); the send() break below covers close-while-sending
                 if tx.is_closed() {
@@ -60,16 +74,18 @@ impl ReaderThread {
                     // Signal the handoff that the reader is no longer in crossterm.
                     parked.store(true, Ordering::Release);
                     std::thread::sleep(POLL_TIMEOUT);
+                    last_input = Instant::now();
                     continue;
                 }
                 // Active path: this thread owns crossterm again this iteration.
                 parked.store(false, Ordering::Release);
-                // poll() then read() (not a bare blocking read) so the pause flag and a dropped receiver are observed within POLL_TIMEOUT
-                let event = match crossterm::event::poll(POLL_TIMEOUT) {
+                // poll() then read() (not a bare blocking read) so the pause flag and a dropped receiver are observed within the timeout
+                let event = match crossterm::event::poll(poll_timeout(last_input.elapsed())) {
                     Ok(true) => crossterm::event::read(),
                     Ok(false) => continue,
                     Err(e) => Err(e),
                 };
+                last_input = Instant::now();
                 match event {
                     Ok(ev) => {
                         consecutive_event_errors = 0;

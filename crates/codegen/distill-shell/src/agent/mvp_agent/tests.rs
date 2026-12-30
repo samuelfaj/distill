@@ -6590,9 +6590,10 @@ fn disconnect_unloads_idle_session_without_finalize() {
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         agent.session_registry.set_thread(
             &sid,
-            crate::session::SessionThread::from_handle(std::thread::spawn(move || {
+            crate::session::SessionThread::spawn(std::thread::Builder::new(), move || {
                 let _ = release_rx.recv();
-            })),
+            })
+            .unwrap(),
         );
         agent.ensure_session_supervisor();
         drive_disconnect(&agent, &sid).await;
@@ -6910,13 +6911,19 @@ fn supervisor_reaps_panicked_resident_actor() {
         let sid = acp::SessionId::new("sess-panic");
         let (handle, _tx, _rx) = make_live_session_handle(&sid, Some("turn-1"));
         agent.insert_resident(&sid, handle);
-        let panic_thread = std::thread::spawn(|| panic!("injected actor panic"));
-        agent.session_registry.set_thread(
-            &sid,
-            crate::session::SessionThread::from_handle(panic_thread),
-        );
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let panic_thread =
+            crate::session::SessionThread::spawn(std::thread::Builder::new(), move || {
+                let _ = release_rx.recv();
+                panic!("injected actor panic")
+            })
+            .unwrap();
+        agent.session_registry.set_thread(&sid, panic_thread);
         agent.set_session_live_state(&sid, SessionLiveState::Working);
         agent.ensure_session_supervisor();
+        // Past the supervisor's first sweep, so only the report of the exit can bring the next one
+        tokio::time::sleep(SESSION_SUPERVISOR_TICK * 2).await;
+        drop(release_tx);
         let deadline = tokio::time::Instant::now() + (SESSION_SUPERVISOR_TICK * 6);
         while tokio::time::Instant::now() < deadline {
             if !agent.session_registry.has_thread(&sid) {

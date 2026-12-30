@@ -2557,11 +2557,35 @@ pub(crate) async fn spawn_session_actor(
         session_done_rx,
     ))
 }
+/// Counts session threads that have ended, so a supervisor sleeps until one does: a `JoinHandle` cannot be awaited.
+static SESSION_THREAD_EXITS: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
 /// Stored separately from `SessionHandle` (which derives `Clone`) because `JoinHandle` is not `Clone`.
 pub struct SessionThread {
     join_handle: std::thread::JoinHandle<()>,
 }
 impl SessionThread {
+    /// Runs `body` on its own thread and reports to [`Self::exits`] when it ends, by return or by panic.
+    pub(crate) fn spawn(
+        builder: std::thread::Builder,
+        body: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<Self> {
+        struct ReportExit;
+        impl Drop for ReportExit {
+            fn drop(&mut self) {
+                SESSION_THREAD_EXITS.send_modify(|exits| *exits += 1);
+            }
+        }
+        let join_handle = builder.spawn(move || {
+            let _report = ReportExit;
+            body();
+        })?;
+        Ok(Self { join_handle })
+    }
+    /// Changes each time a session thread of this process ends. [`Self::is_finished`] can lag behind it by an instant.
+    pub(crate) fn exits() -> tokio::sync::watch::Receiver<u64> {
+        SESSION_THREAD_EXITS.subscribe()
+    }
     pub fn is_finished(&self) -> bool {
         self.join_handle.is_finished()
     }
@@ -2757,10 +2781,11 @@ pub(crate) async fn spawn_session_on_thread(
         Some(ctx) => tracing::info_span!(parent: &ctx.parent, "spawn.history_load"),
         None => tracing::info_span!("spawn.history_load"),
     };
-    let join_handle = std::thread::Builder::new()
-        .name(thread_name)
-        .stack_size(SESSION_THREAD_STACK_SIZE)
-        .spawn(move || {
+    let thread = SessionThread::spawn(
+        std::thread::Builder::new()
+            .name(thread_name)
+            .stack_size(SESSION_THREAD_STACK_SIZE),
+        move || {
             let (initial_last_compaction, initial_prompt_texts) = {
                 let _history_load_span = history_load_span.entered();
                 let session_dir = crate::session::persistence::session_dir(
@@ -2960,9 +2985,10 @@ pub(crate) async fn spawn_session_on_thread(
             };
             local.block_on(&rt, actor_main);
             rt.block_on(distill_telemetry::session_ctx::drain_at_session_exit());
-        });
-    let join_handle = match join_handle {
-        Ok(h) => h,
+        },
+    );
+    let thread = match thread {
+        Ok(thread) => thread,
         Err(e) => {
             tracing::error!(
                 error = %e,
@@ -2982,7 +3008,7 @@ pub(crate) async fn spawn_session_on_thread(
         .map_err(|e| {
             acp::Error::internal_error().data(format!("session initialization failed: {e}"))
         })?;
-    Ok((init, SessionThread { join_handle }))
+    Ok((init, thread))
 }
 /// Production [`crate::session::mcp_restart::RestartActions`] impl, captured by the dispatcher task when `mcp.auto_restart=true`.
 pub(crate) struct SessionRestartActions {

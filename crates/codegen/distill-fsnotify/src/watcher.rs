@@ -78,7 +78,9 @@ impl Watcher {
         self.stage("creating_debouncer");
         let mut debouncer = match new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
             self.debounce,
-            /*tick_rate*/ None,
+            // The debouncer polls its queue at this rate for as long as it lives, changes or not.
+            /*tick_rate*/
+            Some(self.debounce),
             self.event_sink(),
             NoCache,
             notify::Config::default().with_follow_symlinks(false),

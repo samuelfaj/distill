@@ -608,11 +608,14 @@ fn announcements_refresh_interval() -> std::time::Duration {
     }
     std::time::Duration::from_secs(5 * 60)
 }
-/// Interval between join-handle supervisor sweeps.
-/// A panicked/exited actor is reaped within one tick.
-/// Kept small so reaping is prompt without busy-spinning the single `LocalSet` thread.
+/// How long the join-handle supervisor waits after a session thread reports its exit before it sweeps.
+/// The report comes from inside the thread, so its join handle reads as finished only a moment later.
 const SESSION_SUPERVISOR_TICK: std::time::Duration = std::time::Duration::from_millis(
     200,
+);
+/// Sweep even without a report, in case a thread took longer than [`SESSION_SUPERVISOR_TICK`] to finish after it.
+const SESSION_SUPERVISOR_FALLBACK: std::time::Duration = std::time::Duration::from_secs(
+    60,
 );
 /// Upper bound on the `SessionHandle::is_busy` round-trip used by the idle-unload decision.
 /// Only consulted when no turn is running (so the actor is between turns and responsive).

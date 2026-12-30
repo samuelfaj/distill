@@ -72,17 +72,17 @@ fn prewarm_times_out_and_releases_workers() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn thread_count() -> Option<u64> {
     crate::sample_process_resources().threads
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const BEHAVIOR_CHILD_ENV: &str = "XAI_TTY_UTILS_BLOCKING_POOL_CHILD";
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const BEHAVIOR_PASS_MARK: &str = "blocking-pool-behavior:";
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_behavior_child() -> ! {
     let before = thread_count().expect("thread count");
     let mut builder = tokio::runtime::Builder::new_current_thread();
@@ -90,8 +90,12 @@ fn run_behavior_child() -> ! {
     let after_prewarm = thread_count().expect("thread count after pre-warm");
     let grown = after_prewarm.saturating_sub(before);
     assert!(
-        grown >= MAX_BLOCKING_THREADS as u64,
-        "pre-warm did not create the pool: {before} -> {after_prewarm} (delta {grown})"
+        grown >= PREWARMED_BLOCKING_THREADS as u64,
+        "pre-warm left the pool empty: {before} -> {after_prewarm} (delta {grown})"
+    );
+    assert!(
+        grown < MAX_BLOCKING_THREADS as u64,
+        "an idle runtime must not hold the whole pool: {before} -> {after_prewarm} (delta {grown})"
     );
 
     let release = Arc::new(AtomicBool::new(false));
@@ -104,6 +108,10 @@ fn run_behavior_child() -> ! {
     .expect("occupy");
 
     let busy = thread_count().expect("thread count while busy");
+    assert!(
+        busy.saturating_sub(before) >= MAX_BLOCKING_THREADS as u64,
+        "load must grow the pool to its cap: {before} -> {busy}"
+    );
     let extra = MAX_BLOCKING_THREADS;
     let (tx, rx) = std::sync::mpsc::channel();
     for _ in 0..extra {
@@ -140,7 +148,7 @@ fn run_behavior_child() -> ! {
     std::process::exit(0);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn child_entry_blocking_pool_behavior() {
     if std::env::var_os(BEHAVIOR_CHILD_ENV).is_some() {
@@ -148,9 +156,9 @@ fn child_entry_blocking_pool_behavior() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn prewarm_creates_cap_and_extra_spawn_blocking_queues() {
+fn prewarm_stays_small_and_load_grows_the_pool_to_its_cap() {
     if std::env::var_os(BEHAVIOR_CHILD_ENV).is_some() {
         return;
     }

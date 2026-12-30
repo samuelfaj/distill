@@ -8,8 +8,9 @@
 //! Blocking pool: `spawn_blocking` panics on `pthread_create` EAGAIN only
 //! when the pool is empty. Once one thread exists, further EAGAIN queues.
 //! Cap the pool so it cannot stampede to 512. Keep idle threads forever so
-//! the pool never returns to 0. Pre-warm process-lifetime runtimes so the
-//! first mid-turn `spawn_blocking` does not take the empty-pool panic arm.
+//! the pool never returns to 0. Pre-warm process-lifetime runtimes with a
+//! couple of threads so the first mid-turn `spawn_blocking` does not take the
+//! empty-pool panic arm; the pool grows to the cap only when work asks for it.
 //!
 //! This is the single home for the policy. Every production multi-thread
 //! runtime (the `grok` binary, `workspace_server`) derives its worker count
@@ -30,6 +31,10 @@ pub const MAX_WORKER_THREADS: NonZeroUsize = NonZeroUsize::new(8).unwrap();
 
 /// Maximum Tokio blocking threads per runtime. Tokio's default is 512.
 pub const MAX_BLOCKING_THREADS: usize = 16;
+
+/// Blocking threads started up front. One is enough to keep `spawn_blocking` off
+/// the empty-pool panic arm; the second keeps a long blocking call from stalling it.
+pub const PREWARMED_BLOCKING_THREADS: usize = 2;
 
 /// Tokio 1.52's condvar uses `Instant::now().checked_add(timeout)`; overflow is `None` (wait forever).
 pub const BLOCKING_THREAD_KEEP_ALIVE: Duration = Duration::MAX;
@@ -53,8 +58,8 @@ pub fn apply_blocking_pool(builder: &mut tokio::runtime::Builder) -> &mut tokio:
         .thread_keep_alive(BLOCKING_THREAD_KEEP_ALIVE)
 }
 
-/// Apply the blocking-pool policy, build, and pre-warm the full pool. Process-lifetime runtimes only. Per-session
-/// runtimes should [`apply_blocking_pool`] — a 16-wide pre-warm races `pthread_create` across a subagent wave.
+/// Apply the blocking-pool policy, build, and pre-warm the pool. Process-lifetime runtimes only. Per-session
+/// runtimes should [`apply_blocking_pool`] — a pre-warm races `pthread_create` across a subagent wave.
 /// `Builder::build` failed, or pre-warm timed out waiting for workers.
 pub fn build_with_blocking_pool(
     builder: &mut tokio::runtime::Builder,
@@ -64,9 +69,9 @@ pub fn build_with_blocking_pool(
     Ok(rt)
 }
 
-/// Create [`MAX_BLOCKING_THREADS`] overlapping blocking workers.
+/// Create [`PREWARMED_BLOCKING_THREADS`] overlapping blocking workers.
 pub fn prewarm_blocking_pool(handle: &tokio::runtime::Handle) -> io::Result<()> {
-    prewarm_blocking_pool_n(handle, MAX_BLOCKING_THREADS, PREWARM_THREAD_WAIT)
+    prewarm_blocking_pool_n(handle, PREWARMED_BLOCKING_THREADS, PREWARM_THREAD_WAIT)
 }
 
 /// Create `n` overlapping blocking workers, waiting at most `wait` in total. Timed out before `n` workers started.

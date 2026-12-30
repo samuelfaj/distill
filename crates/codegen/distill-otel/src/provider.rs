@@ -11,6 +11,7 @@ use tracing_subscriber::registry::LookupSpan;
 use distill_auth::AuthCredentialProvider;
 
 use crate::config::{OtelClientInfo, OtelLayerConfig};
+use crate::on_demand::OnDemandProcessor;
 
 static TRACER_PROVIDER: OnceLock<SdkTracerProvider> = OnceLock::new();
 
@@ -90,7 +91,9 @@ struct RefreshableSpanExporter {
     static_headers: Arc<std::collections::HashMap<String, String>>,
     credentials: Arc<dyn AuthCredentialProvider>,
     last_token: parking_lot::Mutex<String>,
-    http_client: crate::otlp::BlockingOtlpClient,
+    /// Built by the first export, on the exporter's own thread: loading the trust store takes a while.
+    http_client: OnceLock<Option<crate::otlp::BlockingOtlpClient>>,
+    timeout: std::time::Duration,
     resource: parking_lot::Mutex<opentelemetry_sdk::Resource>,
     token_header_value: Arc<str>,
     extra_headers: Arc<Vec<(String, String)>>,
@@ -143,6 +146,28 @@ async fn export_batch(
     exporter.export(batch).await
 }
 
+/// Spans leave the process only while session metrics are on and there is a credential to send them with.
+fn export_gate_open(
+    session_metrics_gate: &SessionMetricsGate,
+    credentials: &dyn AuthCredentialProvider,
+) -> bool {
+    session_metrics_gate() && credentials.has_usable_credential()
+}
+
+impl RefreshableSpanExporter {
+    fn http_client(&self) -> Option<crate::otlp::BlockingOtlpClient> {
+        self.http_client
+            .get_or_init(|| {
+                crate::otlp::build_blocking_client(self.timeout, &[])
+                    .inspect_err(|err| {
+                        tracing::warn!(error = %err, "otel: OTLP HTTP client build failed; span export disabled");
+                    })
+                    .ok()
+            })
+            .clone()
+    }
+}
+
 struct ExportInputs {
     one_shot: Result<opentelemetry_otlp::SpanExporter, opentelemetry_otlp::ExporterBuildError>,
     resource: opentelemetry_sdk::Resource,
@@ -160,8 +185,10 @@ impl opentelemetry_sdk::trace::SpanExporter for RefreshableSpanExporter {
         batch: Vec<opentelemetry_sdk::trace::SpanData>,
     ) -> impl std::future::Future<Output = opentelemetry_sdk::error::OTelSdkResult> + Send {
         let redact = Arc::clone(&self.redact);
-        let prepared = ((self.session_metrics_gate)() && self.credentials.has_usable_credential())
-            .then(|| {
+        let prepared = export_gate_open(&self.session_metrics_gate, &*self.credentials)
+            .then(|| self.http_client())
+            .flatten()
+            .map(|http_client| {
                 let snapshot = self.credentials.snapshot();
                 let token = snapshot.token.clone().unwrap_or_else(|| {
                     tracing::debug!(
@@ -181,7 +208,7 @@ impl opentelemetry_sdk::trace::SpanExporter for RefreshableSpanExporter {
                         &token,
                         token_auth.as_deref(),
                         &self.extra_headers,
-                        self.http_client.clone(),
+                        http_client.clone(),
                         &snapshot,
                     ),
 
@@ -193,7 +220,7 @@ impl opentelemetry_sdk::trace::SpanExporter for RefreshableSpanExporter {
                     endpoint: Arc::clone(&self.endpoint),
                     static_headers: Arc::clone(&self.static_headers),
                     token_header_value: Arc::clone(&self.token_header_value),
-                    http_client: self.http_client.clone(),
+                    http_client,
                     extra_headers: Arc::clone(&self.extra_headers),
                 }
             });
@@ -310,38 +337,46 @@ fn build_server_provider(
             .timeout
             .unwrap_or(crate::config::DEFAULT_EXPORT_TIMEOUT);
 
-        let http_client = match crate::otlp::build_blocking_client(timeout, &[]) {
-            Ok(client) => client,
-            Err(err) => {
-                tracing::warn!(error = %err, "otel: OTLP HTTP client build failed; span export disabled");
-                return provider.build();
+        let endpoint: Arc<str> = Arc::from(traces_url);
+        let static_headers = Arc::new(static_headers);
+        let credentials = config.credentials;
+        let token_header_value: Arc<str> = Arc::from(config.token_header_value.as_str());
+        let extra_headers = Arc::new(config.exporter.extra_headers);
+        let export_interval = config.exporter.export_interval;
+
+        let gate_open = {
+            let session_metrics_gate = Arc::clone(&session_metrics_gate);
+            let credentials = Arc::clone(&credentials);
+            move || export_gate_open(&session_metrics_gate, &*credentials)
+        };
+        let batch_processor = OnDemandProcessor::new(gate_open, move || {
+            let refreshable_exporter = RefreshableSpanExporter {
+                endpoint: Arc::clone(&endpoint),
+                static_headers: Arc::clone(&static_headers),
+                credentials: Arc::clone(&credentials),
+                last_token: parking_lot::Mutex::new(initial_token.clone()),
+                http_client: OnceLock::new(),
+                timeout,
+
+                resource: parking_lot::Mutex::new(
+                    opentelemetry_sdk::Resource::builder_empty().build(),
+                ),
+                token_header_value: Arc::clone(&token_header_value),
+                extra_headers: Arc::clone(&extra_headers),
+                session_metrics_gate: Arc::clone(&session_metrics_gate),
+                redact: Arc::clone(&redact),
+            };
+
+            let mut batch_builder = opentelemetry_sdk::trace::BatchConfigBuilder::default()
+                .with_max_export_batch_size(crate::config::MAX_EXPORT_BATCH_SIZE)
+                .with_max_queue_size(crate::config::MAX_QUEUE_SIZE);
+            if let Some(interval) = export_interval {
+                batch_builder = batch_builder.with_scheduled_delay(interval);
             }
-        };
-
-        let refreshable_exporter = RefreshableSpanExporter {
-            endpoint: Arc::from(traces_url),
-            static_headers: Arc::new(static_headers),
-            credentials: config.credentials,
-            last_token: parking_lot::Mutex::new(initial_token),
-            http_client,
-
-            resource: parking_lot::Mutex::new(opentelemetry_sdk::Resource::builder_empty().build()),
-            token_header_value: Arc::from(config.token_header_value.as_str()),
-            extra_headers: Arc::new(config.exporter.extra_headers),
-            session_metrics_gate,
-            redact,
-        };
-
-        let mut batch_builder = opentelemetry_sdk::trace::BatchConfigBuilder::default()
-            .with_max_export_batch_size(crate::config::MAX_EXPORT_BATCH_SIZE)
-            .with_max_queue_size(crate::config::MAX_QUEUE_SIZE);
-        if let Some(interval) = config.exporter.export_interval {
-            batch_builder = batch_builder.with_scheduled_delay(interval);
-        }
-        let batch_processor =
             opentelemetry_sdk::trace::BatchSpanProcessor::builder(refreshable_exporter)
                 .with_batch_config(batch_builder.build())
-                .build();
+                .build()
+        });
 
         provider = provider.with_span_processor(batch_processor);
     }

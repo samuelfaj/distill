@@ -2091,6 +2091,9 @@ mod mcp_connecting_reminder_tests;
 #[path = "acp_session_tests/mcp_failed_reminder_tests.rs"]
 mod mcp_failed_reminder_tests;
 #[cfg(test)]
+#[path = "acp_session_tests/mcp_on_demand_tests.rs"]
+mod mcp_on_demand_tests;
+#[cfg(test)]
 #[path = "acp_session_tests/media_gen_auth_retry_tests.rs"]
 mod media_gen_auth_retry_tests;
 #[cfg(test)]

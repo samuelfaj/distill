@@ -95,6 +95,7 @@ pub const KNOWN_MCP_SERVER_FIELDS: &[&str] = &[
     "env",
     "expose_image_base64",
     "headers",
+    "idle_timeout_sec",
     "oauth",
     "oauth_client_id",
     "oauth_client_secret_env_var",
@@ -229,6 +230,10 @@ pub struct McpServerConfig {
     /// It roughly doubles the tokens per image. `_meta.mcpConfig.<server>.exposeImageBase64` overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expose_image_base64: Option<bool>,
+    /// How long a stdio server may go unused before it is stopped until the next call (default 30 minutes).
+    /// `0` starts it with the session and keeps it running. `_meta.mcpConfig.<server>.idleTimeoutMs` overrides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_sec: Option<u64>,
 }
 
 impl McpServerConfig {
@@ -624,6 +629,7 @@ mod tests {
             tool_timeout_sec: Some(20),
             tool_timeouts: Some(HashMap::from([("t".into(), 1)])),
             expose_image_base64: Some(true),
+            idle_timeout_sec: Some(60),
         };
         let http = McpServerConfig {
             transport: McpServerTransportConfig::StreamableHttp {
@@ -642,6 +648,7 @@ mod tests {
             tool_timeout_sec: None,
             tool_timeouts: None,
             expose_image_base64: None,
+            idle_timeout_sec: None,
         };
         for config in [stdio, http] {
             let value = serde_json::to_value(&config).unwrap();
@@ -752,6 +759,7 @@ mod tests {
             tool_timeout_sec: None,
             tool_timeouts: None,
             expose_image_base64: None,
+            idle_timeout_sec: None,
         };
         let prefs = McpServerPreferences {
             values: HashMap::from([("site".to_string(), "us5".to_string())]),
@@ -810,6 +818,7 @@ mod tests {
             tool_timeout_sec: None,
             tool_timeouts: None,
             expose_image_base64: None,
+            idle_timeout_sec: None,
         };
         assert!(matches!(
             config.resolve_setup(None),

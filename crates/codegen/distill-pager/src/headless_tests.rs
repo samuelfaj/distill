@@ -962,3 +962,15 @@ fn headless_exit_display_is_the_message() {
     };
     assert_eq!(exit.to_string(), "max turns reached");
 }
+
+/// `--disallowed-tools ""` denies nothing, and `--tools ""` allows nothing.
+#[test]
+fn an_empty_tools_flag_is_not_an_absent_one() {
+    assert_eq!(super::cli::parse_tools_flag(None), None);
+    assert_eq!(super::cli::parse_tools_flag(Some("")), Some(Vec::new()));
+    assert_eq!(
+        super::cli::parse_tools_flag(Some("read_file, grep")),
+        Some(vec!["read_file".to_owned(), "grep".to_owned()])
+    );
+    assert_eq!(super::cli::parse_comma_list(Some("")), None);
+}

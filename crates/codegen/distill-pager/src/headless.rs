@@ -54,7 +54,10 @@ use prompt_ack::{abort_unacknowledged_prompt, headless_ack_signal};
 mod cli;
 pub use cli::{HeadlessPrompt, OutputFormat, parse_json_schema, parse_permission_rules_lenient};
 pub(crate) use cli::{ResolvedAgent, resolve_agent_arg};
-use cli::{apply_agent_flag, parse_cli_agents, parse_comma_list, parse_permission_rules_strict};
+use cli::{
+    apply_agent_flag, parse_cli_agents, parse_comma_list, parse_permission_rules_strict,
+    parse_tools_flag,
+};
 
 #[derive(Debug, Clone)]
 pub struct HeadlessOptions {
@@ -1037,7 +1040,7 @@ pub async fn run_single_turn(
     }
 
     agent_config.cli_agent_overrides = distill_shell::agent::config::CliAgentOverrides {
-        tools: parse_comma_list(options.cli_tools.as_deref()),
+        tools: parse_tools_flag(options.cli_tools.as_deref()),
         disallowed_tools: parse_comma_list(options.cli_disallowed_tools.as_deref()),
         permission_rules: parse_permission_rules_strict(&options.allow_rules, &options.deny_rules)?,
         max_turns: options.max_turns,

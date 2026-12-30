@@ -143,6 +143,11 @@ pub(crate) fn parse_comma_list(s: Option<&str>) -> Option<Vec<String>> {
     })
 }
 
+/// Parse `--tools`. Unlike the other lists, an empty one means something: the agent gets no tools.
+pub(crate) fn parse_tools_flag(s: Option<&str>) -> Option<Vec<String>> {
+    s.map(|s| parse_comma_list(Some(s)).unwrap_or_default())
+}
+
 pub fn parse_permission_rules_strict(
     allow: &[String],
     deny: &[String],

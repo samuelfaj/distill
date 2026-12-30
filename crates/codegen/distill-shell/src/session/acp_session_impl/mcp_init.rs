@@ -50,6 +50,8 @@ struct ServerInfo {
 struct HandshakeSuccess {
     server: String,
     registrations: Vec<crate::session::mcp_servers::McpToolRegistration>,
+    /// The registrations came from the server's catalog and no process runs yet.
+    deferred: bool,
     elapsed: std::time::Duration,
     timeout_sec: u64,
 }
@@ -288,9 +290,7 @@ impl InitPass {
         server: &str,
     ) -> Option<Arc<crate::session::mcp_servers::McpClient>> {
         let client = self.clients.get(server).cloned()?;
-        let _ = client
-            .arm_liveness_watcher(distill_mcp::liveness::DEFAULT_POLL_INTERVAL)
-            .await;
+        let _ = client.arm_liveness_watcher().await;
         Some(client)
     }
 
@@ -340,6 +340,7 @@ impl InitPass {
         let HandshakeSuccess {
             server,
             registrations,
+            deferred,
             elapsed,
             timeout_sec,
         } = success;
@@ -348,6 +349,7 @@ impl InitPass {
             elapsed_ms = elapsed.as_millis() as u64,
             timeout_sec,
             tool_count = registrations.len(),
+            deferred,
             "MCP handshake succeeded",
         );
         let client = self.arm_liveness_watcher(&server).await;
@@ -383,6 +385,15 @@ impl InitPass {
         })
         .await?;
         self.notify_tools_changed();
+        if deferred {
+            self.events
+                .emit(distill_session_events::Event::McpServerDeferred {
+                    server_name: server,
+                    tool_count,
+                });
+            self.tally.add_connected(tool_count);
+            return Ok(());
+        }
 
         let transport = self.transport(&server);
         let transport_kind = match transport {
@@ -605,23 +616,35 @@ async fn run_handshake(
     let server = client.server_name().to_string();
     let start = std::time::Instant::now();
     let timeout_sec = client.startup_timeout_sec();
-    events.emit(distill_session_events::Event::McpServerStarting {
-        server_name: server.clone(),
-        transport,
-        target,
-        timeout_sec,
-    });
-    if let Some(tx) = event_tx {
-        client.set_event_tx(Some(tx));
+    let deferred = client.is_deferred().await;
+    if !deferred {
+        events.emit(distill_session_events::Event::McpServerStarting {
+            server_name: server.clone(),
+            transport,
+            target,
+            timeout_sec,
+        });
+    }
+    if let Some(tx) = &event_tx {
+        client.set_event_tx(Some(tx.clone()));
     }
     super::mcp::attach_elicitation_tx(&*mcp_state.lock().await, &client);
     match client.get_tool_registrations(mcp_state).await {
-        Ok(registrations) => Ok(HandshakeSuccess {
-            server,
-            registrations,
-            elapsed: start.elapsed(),
-            timeout_sec,
-        }),
+        Ok(registrations) => {
+            // No handshake ran that would report it
+            if deferred && let Some(tx) = event_tx {
+                let _ = tx.send(distill_mcp::servers::McpClientEvent::Ready {
+                    server: server.clone(),
+                });
+            }
+            Ok(HandshakeSuccess {
+                server,
+                registrations,
+                deferred,
+                elapsed: start.elapsed(),
+                timeout_sec,
+            })
+        }
         Err(error) => {
             // Login can only rebuild HTTP clients; other transports keep init_failed.
             let needs_auth = client.has_auth()

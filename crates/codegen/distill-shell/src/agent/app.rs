@@ -127,6 +127,7 @@ fn spawn_agent_local(
     use crate::agent::operation_status::{Operations, StdioAgent};
     let (gw_tx, mut gw_rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(gw_tx);
+    let (outgoing, written_lines) = distill_acp_lib::LineCountingWriter::new(outgoing);
     let operations = Operations::new(gateway.clone());
     let observer = operations.clone();
     let agent = StdioAgent::new(
@@ -163,6 +164,7 @@ fn spawn_agent_local(
                 .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
                 let mut agent = MvpAgent::with_models(gateway, &config, auth_manager, models);
                 agent.models_manager.spawn_background_refresh();
+                agent.set_written_lines(written_lines);
                 if let Some(mc) = memory_config {
                     agent.set_memory_config(mc);
                 }

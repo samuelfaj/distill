@@ -1,4 +1,4 @@
-//! Hook installation and a threshold monitor for jemalloc heap profiling.
+//! Hook installation for the allocator, a threshold monitor for jemalloc heap profiling, and the idle release of freed pages.
 //!
 //! The composition root installs the jemalloc ops; without a hook (tests, Windows, non-jemalloc builds) every function here is inert.
 //! The monitor polls `stats.resident` and uploads dumps via `gcs::upload_file`.
@@ -18,6 +18,7 @@ pub const LG_PROF_SAMPLE: u32 = 19;
 
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 /// Function pointers the composition root installs for jemalloc-backed ops.
 pub struct HeapProfileHooks {
@@ -25,6 +26,7 @@ pub struct HeapProfileHooks {
     pub set_prof_active: fn(bool) -> bool,
     pub dump_to_path: fn(&Path) -> Result<(), String>,
     pub prof_available: fn() -> bool,
+    pub release_retained: fn(),
 }
 
 /// Jemalloc heap counters (bytes).
@@ -66,6 +68,37 @@ pub fn prof_available() -> bool {
     HOOKS.get().map(|h| (h.prof_available)()).unwrap_or(false)
 }
 
+/// Long enough for what a turn or a session load drops last (its tasks, buffers and connections) to be freed.
+const RELEASE_DELAY: Duration = Duration::from_secs(3);
+
+/// Schedules [`release_if_idle`] when dropped, on every way out of the work it guards.
+pub(crate) struct ReleaseWhenIdle;
+
+impl Drop for ReleaseWhenIdle {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async {
+            tokio::time::sleep(RELEASE_DELAY).await;
+            release_if_idle();
+        });
+    }
+}
+
+/// Returns freed pages to the OS. The allocator does that by itself only while it keeps allocating, so whatever the last
+/// burst freed would stay with an idle process. Skipped while a turn runs: that turn schedules its own release.
+fn release_if_idle() -> bool {
+    if distill_telemetry::activity::gauge_value(distill_telemetry::activity::TURNS_ACTIVE_KEY) > 0 {
+        return false;
+    }
+    let Some(hooks) = HOOKS.get() else {
+        return false;
+    };
+    (hooks.release_retained)();
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +113,7 @@ mod tests {
     static FAKE_DUMP_FAIL: AtomicBool = AtomicBool::new(false);
     static FAKE_STATS_NONE: AtomicBool = AtomicBool::new(false);
     static FAKE_DUMP_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+    static FAKE_RELEASES: AtomicU64 = AtomicU64::new(0);
 
     fn fake_stats() -> Option<JemallocStats> {
         if FAKE_STATS_NONE.load(Ordering::SeqCst) {
@@ -117,6 +151,9 @@ mod tests {
             set_prof_active: fake_set_prof_active,
             dump_to_path: fake_dump_to_path,
             prof_available: fake_prof_available,
+            release_retained: || {
+                FAKE_RELEASES.fetch_add(1, Ordering::SeqCst);
+            },
         }
     }
 
@@ -160,6 +197,7 @@ mod tests {
             set_prof_active: |_| false,
             dump_to_path: |_| Err("second install".into()),
             prof_available: || false,
+            release_retained: || {},
         });
 
         if already_installed {
@@ -199,5 +237,25 @@ mod tests {
         assert!(!prof_available());
         assert!(!set_prof_active(true));
         assert!(!FAKE_PROF_ACTIVE.load(Ordering::SeqCst));
+
+        // A purge walks every arena, so it must stay out of the way of a running turn. The gauge is process-wide and
+        // other tests run turns too, hence the retries once this one ends.
+        static TURN: distill_telemetry::activity::ActivityGauge =
+            distill_telemetry::activity::ActivityGauge::work(
+                distill_telemetry::activity::TURNS_ACTIVE_KEY,
+            );
+        let turn = TURN.enter();
+        let before = FAKE_RELEASES.load(Ordering::SeqCst);
+        assert!(!release_if_idle());
+        assert_eq!(FAKE_RELEASES.load(Ordering::SeqCst), before);
+        drop(turn);
+        assert!(
+            (0..1_000).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                release_if_idle()
+            }),
+            "an idle process must give freed pages back"
+        );
+        assert!(FAKE_RELEASES.load(Ordering::SeqCst) > before);
     }
 }

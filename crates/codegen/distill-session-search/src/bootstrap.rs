@@ -15,7 +15,9 @@ use crate::db::{
     HealAwareLogCounter, log_bootstrap_timeout, log_session_index_failure, search_db_path,
     sqlite_to_io_error, with_search_index, with_search_index_blocking,
 };
-use crate::doc::{UpsertOutcome, build_session_doc, should_skip_session, upsert_unless_unchanged};
+use crate::doc::{
+    UpsertOutcome, build_session_doc, should_skip_session, source_stamp, upsert_unless_unchanged,
+};
 use crate::fts::{META_KEY_BOOTSTRAP_CLAIM, META_KEY_LAST_BOOTSTRAP, SessionSearchIndex};
 use crate::recovery;
 use crate::source::{ContentExtractor, IndexableSession, SessionSource};
@@ -438,6 +440,26 @@ impl SharedIndex {
     }
 }
 
+/// Drops the sessions whose row was already built from the transcript and title on disk now.
+/// Extracting them again costs a full read of every transcript on the machine and changes nothing.
+async fn without_current_rows(
+    shared: &Arc<SharedIndex>,
+    db_path: PathBuf,
+    mut sessions: Vec<IndexableSession>,
+) -> io::Result<Vec<IndexableSession>> {
+    let shared = Arc::clone(shared);
+    tokio::task::spawn_blocking(move || {
+        let stamps = shared.with(&db_path, SessionSearchIndex::source_stamps)?;
+        sessions.retain(|session| {
+            let recorded = stamps.get(&session.session_id);
+            recorded.is_none() || source_stamp(session).as_ref() != recorded
+        });
+        Ok(sessions)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 async fn reindex_all(
     root_dir: &Path,
     source: &dyn SessionSource,
@@ -456,10 +478,15 @@ async fn reindex_all(
     let start = Instant::now();
     // The SessionSource reference cannot be shared across tasks, so each row carries its own transcript path taken during enumeration
     let sessions: Vec<IndexableSession> = source.list_sessions().await?;
-    progress
-        .total
-        .store(sessions.len() as u64, Ordering::Relaxed);
+    let total = sessions.len() as u64;
+    progress.total.store(total, Ordering::Relaxed);
     let expected_ids: HashSet<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
+
+    let shared = SharedIndex::new();
+    let sessions = without_current_rows(&shared, search_db_path(root_dir), sessions).await?;
+    let current = total - sessions.len() as u64;
+    progress.unchanged.store(current, Ordering::Relaxed);
+    progress.indexed.store(current, Ordering::Relaxed);
 
     let mut skipped_large = 0u64;
     for session in &sessions {
@@ -471,14 +498,14 @@ async fn reindex_all(
     }
 
     tracing::info!(
-        total_sessions = sessions.len(),
+        total_sessions = total,
+        current = current,
         skipped_large = skipped_large,
         "session search bootstrap starting"
     );
 
     let semaphore = Arc::new(Semaphore::new(BOOTSTRAP_MAX_CONCURRENT.max(1)));
     let root = root_dir.to_path_buf();
-    let shared = SharedIndex::new();
 
     let mut join_set = tokio::task::JoinSet::new();
 
@@ -536,6 +563,7 @@ async fn reindex_all(
             }
 
             match tokio::time::timeout(per_session_timeout, async move {
+                let stamp = source_stamp(&session);
                 let (content, bytes_read) = if let Some(path) = updates_path {
                     match tokio::task::spawn_blocking(move || extract(&path)).await {
                         Ok(Ok(result)) => result,
@@ -551,7 +579,7 @@ async fn reindex_all(
 
                 match tokio::task::spawn_blocking(move || {
                     shared.with(&db_path, |index| {
-                        upsert_unless_unchanged(index, &doc, bytes_read)
+                        upsert_unless_unchanged(index, &doc, stamp.as_deref(), bytes_read)
                     })
                 })
                 .await

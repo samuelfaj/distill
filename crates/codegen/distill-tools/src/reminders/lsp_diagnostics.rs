@@ -27,8 +27,6 @@ impl Reminder for LspDiagnosticsReminder {
             }
         };
 
-        lsp.ensure_started_background();
-
         // Structured mutations we ourselves made. bash/git have no file list;
         // watching the workspace for those is the OS-watcher leak this path
         // exists to avoid.

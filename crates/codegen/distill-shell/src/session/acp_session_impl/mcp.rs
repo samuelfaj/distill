@@ -495,9 +495,7 @@ impl SessionActor {
                                 continue;
                             }
                         };
-                    let _ = arc
-                        .arm_liveness_watcher(distill_mcp::liveness::DEFAULT_POLL_INTERVAL)
-                        .await;
+                    let _ = arc.arm_liveness_watcher().await;
                     let mut mcp_state = self.mcp_state.lock().await;
                     if !mcp_state.finish_unreachable_attempt(&server_name, token) {
                         tracing::info!(
@@ -900,6 +898,37 @@ impl SessionActor {
         }
         Ok(())
     }
+    /// Register what `server` offers now, after it turned out to differ from the catalog its tools came from.
+    pub(crate) async fn reload_server_tools(&self, server: &str) {
+        let Some(client) = self.mcp_state.lock().await.get_client(server).cloned() else {
+            return;
+        };
+        let registrations = match client.get_tool_registrations(self.mcp_state.clone()).await {
+            Ok(registrations) => registrations,
+            Err(error) => {
+                tracing::warn!(server, %error, "MCP tools not reloaded");
+                return;
+            }
+        };
+        let mut ui_tools: std::collections::HashMap<
+            String,
+            Vec<crate::extensions::mcp::McpToolEntry>,
+        > = std::collections::HashMap::new();
+        let registered = self
+            .mcp_state
+            .write_if_installed(server, &client, |mcp_state| {
+                self.unregister_server_tools(server);
+                for reg in registrations {
+                    self.register_mcp_tool(server, reg, mcp_state, &mut ui_tools);
+                }
+            })
+            .await;
+        if registered.is_err() {
+            return;
+        }
+        self.refresh_mcp_snapshot_and_schedule_reminder().await;
+        self.emit_mcp_tools_changed_notifications(ui_tools);
+    }
     pub(super) fn apply_mcp_config_diff(
         &self,
         diff: &crate::session::mcp_servers::McpConfigDiff,
@@ -1000,7 +1029,8 @@ impl SessionActor {
             &event_writer,
             OauthInteractivity::from_non_interactive(self.attach_non_interactive.get()),
             self.tool_context.process_scope.as_ref(),
-        );
+        )
+        .with_on_demand_servers();
         let new_client = crate::session::mcp_servers::start_mcp_server(
             server_config.clone(),
             Some(cwd),
@@ -1025,9 +1055,8 @@ impl SessionActor {
             new_client.set_event_tx(Some(tx.clone()));
         }
         let arc_client = std::sync::Arc::new(new_client);
-        let _ = arc_client
-            .arm_liveness_watcher(distill_mcp::liveness::DEFAULT_POLL_INTERVAL)
-            .await;
+        // Already running: this starts the watcher and asks the server what it offers
+        let _ = arc_client.service().await;
         let installed = self
             .mcp_state
             .write_if_slot_is(server, replacing.as_ref(), &generation, |mcp_state| {
@@ -1365,7 +1394,8 @@ impl SessionActor {
             &spawn_writer,
             OauthInteractivity::from_non_interactive(self.attach_non_interactive.get()),
             self.tool_context.process_scope.as_ref(),
-        );
+        )
+        .with_on_demand_servers();
         let Ok(mcp_results) = generation
             .or_cancel(build_pending_clients(
                 &self.mcp_state,

@@ -1071,11 +1071,24 @@ async fn e2e_finalize_no_longer_blocks_on_slow_lsp_startup() {
     )));
     let adapter = LspBackendAdapter::new(lsp_manager.clone());
 
+    // Language servers are heavy, and most conversations never touch a file they handle
+    adapter
+        .notify_file_changed(&workspace.path().join("notes.md"), "text")
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !lsp_manager.lock().await.is_initialized(),
+        "an edit no server handles must not start one"
+    );
+
     let start = tokio::time::Instant::now();
-    adapter.ensure_started_background();
+    let edited = workspace.path().join("app.ts");
+    adapter
+        .notify_file_changed(&edited, "const value = 1;\n")
+        .await;
     assert!(
         start.elapsed() < std::time::Duration::from_millis(500),
-        "background start trigger should return immediately"
+        "the edit that starts the servers should return immediately"
     );
     assert!(
         !adapter.is_ready(),
@@ -1088,15 +1101,53 @@ async fn e2e_finalize_no_longer_blocks_on_slow_lsp_startup() {
         "adapter should still be starting shortly after trigger"
     );
 
-    adapter
-        .ensure_ready()
+    // Often the only edit of a turn, so no later tool call would bring what the server says about it
+    let summary = adapter
+        .drain_diagnostics(super::DIAGNOSTICS_DRAIN_TIMEOUT)
         .await
-        .expect("startup should eventually succeed");
+        .expect("the diagnostics of the edit that started the server");
+    assert!(summary.text.contains("slow but right"), "{}", summary.text);
     assert!(
         adapter.is_ready(),
         "adapter should be ready after awaited startup"
     );
     lsp_manager.lock().await.shutdown().await;
+}
+
+/// A server that never gets ready costs the session one wait, not one at every tool call.
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_first_edit_waits_for_a_starting_server() {
+    let (_dir, script_path) = write_slow_init_server(60_000);
+    let workspace = tempfile::tempdir().unwrap();
+    let servers = BTreeMap::from([(
+        "stuck".to_string(),
+        LspServerConfig {
+            command: "python3".to_string(),
+            args: vec!["-u".to_string(), script_path.to_string_lossy().into_owned()],
+            extensions: HashMap::from([(".ts".to_string(), "typescript".to_string())]),
+            startup_timeout: Some(60_000),
+            ..Default::default()
+        },
+    )]);
+    let adapter = LspBackendAdapter::new(Arc::new(tokio::sync::Mutex::new(LspManager::new(
+        servers,
+        workspace.path().to_path_buf(),
+        true,
+        crate::notification::ToolNotificationHandle::noop(),
+    ))));
+    let drain = async || {
+        let start = tokio::time::Instant::now();
+        let summary = adapter
+            .drain_diagnostics(super::DIAGNOSTICS_DRAIN_TIMEOUT)
+            .await;
+        assert!(summary.is_none());
+        start.elapsed()
+    };
+
+    let edited = workspace.path().join("app.ts");
+    adapter.notify_file_changed(&edited, "let a;\n").await;
+    assert!(drain().await >= std::time::Duration::from_secs(2));
+    assert!(drain().await < std::time::Duration::from_millis(200));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1125,7 +1176,9 @@ async fn e2e_first_dispatch_waits_for_background_startup() {
         crate::notification::ToolNotificationHandle::noop(),
     )));
     let adapter = LspBackendAdapter::new(lsp_manager.clone());
-    adapter.ensure_started_background();
+    adapter
+        .notify_file_changed(&test_file, "const value = 1;\n")
+        .await;
 
     let start = tokio::time::Instant::now();
     let result = adapter

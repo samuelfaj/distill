@@ -2985,6 +2985,26 @@ async fn ensure_plugin_registry_lazily_populates_snapshot() {
         "repeat call must keep the populated snapshot"
     );
 }
+/// A session that may call nothing would only pay for the servers it starts.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_session_without_tools_starts_no_mcp_server() {
+    let (_home, _env) = search_index_env();
+    let cwd = tempfile::tempdir().unwrap();
+    let server = || {
+        vec![acp::McpServer::Stdio(acp::McpServerStdio::new(
+            "client-server",
+            "true",
+        ))]
+    };
+    let agent = build_agent_with_auth(distill_login::GrokAuth::test_default());
+    let workspace = agent.resolve_workspace(cwd.path(), server(), None).await;
+    assert_eq!(workspace.unwrap().mcp_servers.len(), 1);
+
+    agent.cfg.borrow_mut().cli_agent_overrides.tools = Some(Vec::new());
+    let workspace = agent.resolve_workspace(cwd.path(), server(), None).await;
+    assert!(workspace.unwrap().mcp_servers.is_empty());
+}
 /// Regression: the shared snapshot was built from the boot-time in-memory `[plugins]` config, which
 /// `config.toml` edits never refresh. A plugin toggled after the agent started (marketplace install,
 /// `grok plugin enable|disable`, a client editing the file) kept its boot-time `enabled` for
@@ -4401,7 +4421,8 @@ async fn read_before_the_remote_settings_land_does_not_decide() {
         agent.search_index(),
     );
 }
-/// A host with no identity to fetch with never receives remote settings, so waiting for them would cost it an index for the whole run.
+/// A host with no identity to fetch with never receives remote settings.
+/// Waiting for them would cost it an index for the whole run, and would keep every expired worktree on disk for good.
 #[tokio::test]
 #[serial_test::serial]
 async fn exhausted_fetch_decides_on_the_local_layers() {
@@ -4428,13 +4449,18 @@ async fn exhausted_fetch_decides_on_the_local_layers() {
     )
     .expect("valid test config");
     assert!(
-        !agent.remote_settings_settled(),
-        "precondition: remote fetch is on and no settings have arrived"
+        crate::util::config::resolve_remote_fetch_enabled(),
+        "precondition: only the missing identity keeps the settings from coming"
     );
     agent.maybe_fetch_post_auth_settings().await;
     assert!(
         matches!(agent.search_index(), IndexDecision::On(_)),
         "a signed out host decides on its local layers rather than keeping no index"
+    );
+    assert_eq!(
+        agent.auto_gc_spawn_count.get(),
+        1,
+        "a signed out host has no remote veto to wait for"
     );
 }
 /// Once decided, a later switch cannot take the index away: serving one that stopped absorbing writes is worse than keeping it until the next launch.
@@ -6590,9 +6616,10 @@ fn disconnect_unloads_idle_session_without_finalize() {
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         agent.session_registry.set_thread(
             &sid,
-            crate::session::SessionThread::from_handle(std::thread::spawn(move || {
+            crate::session::SessionThread::spawn(std::thread::Builder::new(), move || {
                 let _ = release_rx.recv();
-            })),
+            })
+            .unwrap(),
         );
         agent.ensure_session_supervisor();
         drive_disconnect(&agent, &sid).await;
@@ -6910,13 +6937,19 @@ fn supervisor_reaps_panicked_resident_actor() {
         let sid = acp::SessionId::new("sess-panic");
         let (handle, _tx, _rx) = make_live_session_handle(&sid, Some("turn-1"));
         agent.insert_resident(&sid, handle);
-        let panic_thread = std::thread::spawn(|| panic!("injected actor panic"));
-        agent.session_registry.set_thread(
-            &sid,
-            crate::session::SessionThread::from_handle(panic_thread),
-        );
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let panic_thread =
+            crate::session::SessionThread::spawn(std::thread::Builder::new(), move || {
+                let _ = release_rx.recv();
+                panic!("injected actor panic")
+            })
+            .unwrap();
+        agent.session_registry.set_thread(&sid, panic_thread);
         agent.set_session_live_state(&sid, SessionLiveState::Working);
         agent.ensure_session_supervisor();
+        // Past the supervisor's first sweep, so only the report of the exit can bring the next one
+        tokio::time::sleep(SESSION_SUPERVISOR_TICK * 2).await;
+        drop(release_tx);
         let deadline = tokio::time::Instant::now() + (SESSION_SUPERVISOR_TICK * 6);
         while tokio::time::Instant::now() < deadline {
             if !agent.session_registry.has_thread(&sid) {

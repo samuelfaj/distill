@@ -1,8 +1,10 @@
 // Modified for Distill by Samuel Fajreldines, 2026.
 //! Forwards recorded session updates back to a loading client, fitting completion records written before the size limit existed.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use agent_client_protocol as acp;
 use tracing::Instrument as _;
@@ -17,18 +19,79 @@ pub(super) const REPLAY_COMPLETION_WINDOW: usize = 64;
 
 type ReplayCompletionRx = tokio::sync::oneshot::Receiver<distill_acp_lib::AcpResult<()>>;
 
+/// A client that takes this long over one window of lines is not reading; waiting longer would hang its `session/load`.
+const WRITE_STALL: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Sliding window of replay completion receivers.
 /// Awaits the oldest when full so at most [`REPLAY_COMPLETION_WINDOW`] notifications sit un-acked.
 pub(super) struct ReplayCompletionDrain {
     pending: VecDeque<ReplayCompletionRx>,
     forwarded: usize,
+    window: Option<SharedWindow>,
+}
+
+/// Over a byte stream a notification completes when it is queued, so there the window is kept against the lines written.
+/// The count does not tell whose line was written, so the replays running on one connection share one window.
+pub(super) struct WrittenLines {
+    lines: tokio::sync::watch::Receiver<u64>,
+    replays: Cell<usize>,
+    /// Lines written when the first of the running replays began.
+    base: Cell<u64>,
+    /// Lines the running replays have queued since.
+    queued: Cell<u64>,
+}
+
+impl WrittenLines {
+    pub(super) fn new(lines: tokio::sync::watch::Receiver<u64>) -> Self {
+        Self {
+            lines,
+            replays: Cell::new(0),
+            base: Cell::new(0),
+            queued: Cell::new(0),
+        }
+    }
+}
+
+/// One replay's share of the window.
+struct SharedWindow(Rc<WrittenLines>);
+
+impl SharedWindow {
+    fn join(written: Rc<WrittenLines>) -> Self {
+        if written.replays.get() == 0 {
+            written.base.set(*written.lines.borrow());
+            written.queued.set(0);
+        }
+        written.replays.set(written.replays.get() + 1);
+        Self(written)
+    }
+
+    /// Counts one more queued line and waits until the client has read enough for it. `false` when it stopped reading.
+    async fn queue_line(&self) -> bool {
+        let written = &self.0;
+        written.queued.set(written.queued.get() + 1);
+        let window = REPLAY_COMPLETION_WINDOW as u64;
+        let target = written.base.get() + written.queued.get().saturating_sub(window);
+        let mut lines = written.lines.clone();
+        let caught_up = lines.wait_for(|lines| *lines >= target);
+        matches!(
+            tokio::time::timeout(WRITE_STALL, caught_up).await,
+            Ok(Ok(_))
+        )
+    }
+}
+
+impl Drop for SharedWindow {
+    fn drop(&mut self) {
+        self.0.replays.set(self.0.replays.get() - 1);
+    }
 }
 
 impl ReplayCompletionDrain {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(written: Option<Rc<WrittenLines>>) -> Self {
         Self {
             pending: VecDeque::with_capacity(REPLAY_COMPLETION_WINDOW),
             forwarded: 0,
+            window: written.map(SharedWindow::join),
         }
     }
 
@@ -40,6 +103,12 @@ impl ReplayCompletionDrain {
         }
         self.pending.push_back(rx);
         self.forwarded += 1;
+        if let Some(window) = &self.window
+            && !window.queue_line().await
+        {
+            tracing::warn!("replay: the client stopped reading; sending the rest without waiting");
+            self.window = None;
+        }
     }
 
     pub(super) fn forwarded(&self) -> usize {
@@ -162,10 +231,11 @@ impl MvpAgent {
         };
         let acp::SessionNotification {
             session_id,
-            update,
+            mut update,
             meta,
             ..
         } = notification;
+        crate::session::storage::tool_result::restore_content(&mut update);
         let update = collapser.push(update)?;
         let mut notification = acp::SessionNotification::new(session_id, update);
         notification.meta = meta;
@@ -228,25 +298,10 @@ impl MvpAgent {
             .unwrap_or(0);
 
         // Inline blocking I/O: spawn_blocking has multi-second latency on LocalSet.
-        let file_contents = {
-            let _timer = replay_step_timer!(
-                "startup.session_replay.read_file",
-                "session.replay.read_file"
-            );
-            let _span = replay_step_span!(
-                "startup.session_replay.read_file",
-                "session.replay.read_file",
-                bytes = file_size
-            )
-            .entered();
-            match std::fs::read_to_string(updates_path) {
-                Ok(s) if !s.is_empty() => s,
-                _ => return Ok((0, 0, Vec::new())),
-            }
+        let Ok(transcript) = std::fs::File::open(updates_path) else {
+            return Ok((0, 0, Vec::new()));
         };
-        let end_offset = file_contents.len() as u64;
-
-        let mut prepared = {
+        let plan = {
             let _timer = replay_step_timer!(
                 "startup.session_replay.read_and_filter",
                 "session.replay.read_and_filter"
@@ -254,16 +309,26 @@ impl MvpAgent {
             let _span = replay_step_span!(
                 "startup.session_replay.read_and_filter",
                 "session.replay.read_and_filter",
-                bytes = end_offset
+                bytes = file_size
             )
             .entered();
-            crate::session::storage::prepare_replay_lines(&file_contents, cursor)
+            let reader = std::io::BufReader::new(&transcript);
+            crate::session::storage::plan_replay(reader, cursor)
         };
-        let unfinished_subagents = std::mem::take(&mut prepared.unfinished_subagents);
+        let plan = match plan {
+            Ok(plan) if plan.end_offset > 0 => plan,
+            Ok(_) => return Ok((0, 0, Vec::new())),
+            Err(error) => {
+                tracing::warn!(session_id = %session_id.0, %error, "replay: transcript is unreadable");
+                return Ok((0, 0, Vec::new()));
+            }
+        };
+        let end_offset = plan.end_offset;
+        let unfinished_subagents = plan.unfinished_subagents;
 
         if cursor.is_some() {
-            let sending = prepared.lines.len();
-            if prepared.mark_replay {
+            let sending = plan.lines.len();
+            if plan.mark_replay {
                 tracing::warn!(
                     session_id = %session_id.0,
                     "replay: cursor not found, falling back to full replay"
@@ -271,23 +336,22 @@ impl MvpAgent {
             } else {
                 tracing::info!(
                     session_id = %session_id.0,
-                    skipped = prepared.total_live - sending,
+                    skipped = plan.total_live - sending,
                     remaining = sending,
                     "replay: cursor found, skipping events"
                 );
             }
         }
 
-        let last_tokens = prepared.last_tokens;
-        let mark_replay = prepared.mark_replay;
+        let last_tokens = plan.last_tokens;
+        let mark_replay = plan.mark_replay;
 
-        if let Some(max_seq) = prepared.max_event_seq {
+        if let Some(max_seq) = plan.max_event_seq {
             crate::util::event_id::ensure_event_counter_at_least(max_seq + 1);
         }
 
-        let lines_to_send = prepared.lines;
-        let updates_count = lines_to_send.len() as u64;
-        let mut drain = ReplayCompletionDrain::new();
+        let updates_count = plan.lines.len() as u64;
+        let mut drain = ReplayCompletionDrain::new(self.written_lines.clone());
 
         {
             let _timer = replay_step_timer!(
@@ -301,7 +365,9 @@ impl MvpAgent {
             );
             async {
                 let mut collapser = ReplayToolCollapser::new();
-                for line in &lines_to_send {
+                let mut reader = crate::session::storage::SpanReader::new(&transcript)?;
+                for span in plan.lines {
+                    let line = reader.read(span)?;
                     if skip_local_background_tasks && line_is_background_tasks_update(line) {
                         continue;
                     }
@@ -315,9 +381,13 @@ impl MvpAgent {
                         drain.push(rx).await;
                     }
                 }
+                Ok::<(), std::io::Error>(())
             }
             .instrument(forward_span)
-            .await;
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(session_id = %session_id.0, %error, "replay: transcript changed while it was read");
+            });
         }
 
         if updates_count > 0 && drain.forwarded() == 0 {
@@ -434,12 +504,14 @@ fn line_is_background_tasks_update(line: &str) -> bool {
 
 #[cfg(test)]
 mod drain_tests {
-    use super::{REPLAY_COMPLETION_WINDOW, ReplayCompletionDrain};
+    use std::rc::Rc;
+
+    use super::{REPLAY_COMPLETION_WINDOW, ReplayCompletionDrain, WrittenLines};
 
     #[tokio::test]
     async fn completion_window_drains_all_ready_receivers() {
         assert_eq!(REPLAY_COMPLETION_WINDOW, 64);
-        let mut drain = ReplayCompletionDrain::new();
+        let mut drain = ReplayCompletionDrain::new(None);
         for _ in 0..5 {
             let (tx, rx) = tokio::sync::oneshot::channel();
             tx.send(Ok(())).unwrap();
@@ -451,7 +523,7 @@ mod drain_tests {
 
     #[tokio::test]
     async fn completion_window_awaits_oldest_before_exceeding_cap() {
-        let mut drain = ReplayCompletionDrain::new();
+        let mut drain = ReplayCompletionDrain::new(None);
         let mut early_txs = Vec::new();
         for _ in 0..REPLAY_COMPLETION_WINDOW {
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -480,9 +552,68 @@ mod drain_tests {
         drain.drain_all().await;
     }
 
+    async fn push_queued(drain: &mut ReplayCompletionDrain, count: usize) {
+        for _ in 0..count {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tx.send(Ok(())).unwrap();
+            drain.push(rx).await;
+        }
+    }
+
+    /// Queued is not read: without this a whole transcript, 1.2 GB for a 210 MB one, waited in the queue for the client.
+    #[tokio::test(start_paused = true)]
+    async fn a_replay_stays_one_window_ahead_of_what_the_client_read() {
+        // Lines the connection wrote before the replay do not count
+        let (written, lines) = tokio::sync::watch::channel(10);
+        let mut drain = ReplayCompletionDrain::new(Some(Rc::new(WrittenLines::new(lines))));
+        push_queued(&mut drain, REPLAY_COMPLETION_WINDOW).await;
+        {
+            let mut next = std::pin::pin!(push_queued(&mut drain, 2));
+            assert!(futures::poll!(next.as_mut()).is_pending());
+            written.send_replace(11);
+            assert!(futures::poll!(next.as_mut()).is_pending());
+            written.send_replace(12);
+            assert!(futures::poll!(next.as_mut()).is_ready());
+        }
+
+        // A client that reads nothing, or is gone, must not hang the load
+        push_queued(&mut drain, 3).await;
+        assert!(drain.window.is_none());
+    }
+
+    /// Counted separately, every written line would let each of them queue one more, and the queue would grow with the transcripts.
+    #[tokio::test]
+    async fn replays_on_one_connection_share_the_window() {
+        let (written, lines) = tokio::sync::watch::channel(0);
+        let connection = Rc::new(WrittenLines::new(lines));
+        let mut first = ReplayCompletionDrain::new(Some(Rc::clone(&connection)));
+        let mut second = ReplayCompletionDrain::new(Some(Rc::clone(&connection)));
+        push_queued(&mut first, REPLAY_COMPLETION_WINDOW / 2).await;
+        push_queued(&mut second, REPLAY_COMPLETION_WINDOW / 2).await;
+        {
+            let mut one = std::pin::pin!(push_queued(&mut first, 1));
+            let mut other = std::pin::pin!(push_queued(&mut second, 1));
+            assert!(futures::poll!(one.as_mut()).is_pending());
+            assert!(futures::poll!(other.as_mut()).is_pending());
+            written.send_replace(1);
+            assert!(futures::poll!(one.as_mut()).is_ready());
+            assert!(futures::poll!(other.as_mut()).is_pending());
+            written.send_replace(2);
+            assert!(futures::poll!(other.as_mut()).is_ready());
+        }
+
+        // The next replay starts from what is written by then
+        drop((first, second));
+        written.send_replace(1_000);
+        let mut later = ReplayCompletionDrain::new(Some(connection));
+        push_queued(&mut later, REPLAY_COMPLETION_WINDOW).await;
+        let mut next = std::pin::pin!(push_queued(&mut later, 1));
+        assert!(futures::poll!(next.as_mut()).is_pending());
+    }
+
     #[tokio::test]
     async fn drain_all_awaits_fifo_remainder() {
-        let mut drain = ReplayCompletionDrain::new();
+        let mut drain = ReplayCompletionDrain::new(None);
         let (tx0, rx0) = tokio::sync::oneshot::channel();
         let (tx1, rx1) = tokio::sync::oneshot::channel();
         let (tx2, rx2) = tokio::sync::oneshot::channel();

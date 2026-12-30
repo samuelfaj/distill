@@ -3760,6 +3760,7 @@ dependencies = [
  "agent-client-protocol",
  "async-trait",
  "axum",
+ "blake3",
  "distill-computer-hub-sdk",
  "distill-config",
  "distill-extra-ca",

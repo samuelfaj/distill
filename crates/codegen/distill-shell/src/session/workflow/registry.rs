@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
 use distill_workflow::{WorkflowMeta, extract_meta};
 
@@ -253,7 +254,7 @@ fn scan_directory(dir: &Path, source_label: &'static str) -> Vec<RegistryEntry> 
         .into_iter()
         .filter_map(|path| {
             let script = read_trusted_source(&path).ok()?;
-            let meta = parse_workflow(&script, Some(&path)).ok()?;
+            let meta = parse_workflow_once(&script, &path)?;
             // A GCS update of a compiled-in name stays privileged (fork context, telemetry name, not user-savable)
             let compiled_in = source_label == "bundled"
                 && is_compiled_in_builtin(&meta.name)
@@ -387,6 +388,25 @@ pub(crate) fn resolve_inline(script: String) -> Result<ResolvedWorkflow, Resolve
         script,
         source: WorkflowSource::Inline,
     })
+}
+
+/// [`parse_workflow`] for a scan, which visits every script again on each prompt setup and slash command.
+/// Parsing compiles the script, so a script this process has already seen under `path` is not compiled again.
+fn parse_workflow_once(script: &str, path: &Path) -> Option<WorkflowMeta> {
+    type Parsed = std::collections::HashMap<PathBuf, (blake3::Hash, Option<WorkflowMeta>)>;
+    static PARSED: LazyLock<parking_lot::Mutex<Parsed>> = LazyLock::new(Default::default);
+
+    let hash = blake3::hash(script.as_bytes());
+    if let Some((parsed, meta)) = PARSED.lock().get(path)
+        && *parsed == hash
+    {
+        return meta.clone();
+    }
+    let meta = parse_workflow(script, Some(path)).ok();
+    PARSED
+        .lock()
+        .insert(path.to_path_buf(), (hash, meta.clone()));
+    meta
 }
 
 fn parse_workflow(script: &str, path: Option<&Path>) -> Result<WorkflowMeta, ResolveError> {
@@ -693,6 +713,29 @@ mod tests {
             resolve_inline("x".repeat(MAX_WORKFLOW_SOURCE_BYTES as usize + 1)),
             Err(ResolveError::SourceTooLarge { .. })
         ));
+    }
+
+    /// Scans remember what they parsed, and a workflow the user just edited must not be listed as it was before.
+    #[test]
+    fn an_edited_script_is_parsed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alpha.rhai");
+        let descriptions = || -> Vec<_> {
+            scan_directory(dir.path(), "user")
+                .into_iter()
+                .map(|entry| entry.meta.description)
+                .collect()
+        };
+
+        std::fs::write(&path, script("alpha")).unwrap();
+        assert_eq!(descriptions(), ["d"]);
+        assert_eq!(descriptions(), ["d"]);
+
+        std::fs::write(&path, script("alpha").replace("\"d\"", "\"e\"")).unwrap();
+        assert_eq!(descriptions(), ["e"]);
+
+        std::fs::write(&path, "let meta = ").unwrap();
+        assert!(descriptions().is_empty());
     }
 
     #[test]

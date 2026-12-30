@@ -742,7 +742,7 @@ pub struct PagerArgs {
     /// Inline subagent definitions as JSON.
     #[arg(long = "agents", value_name = "JSON")]
     pub agents_json: Option<String>,
-    /// Built-in tools to allow (comma-separated).
+    /// Built-in tools to allow (comma-separated). An empty list allows none and starts no MCP server.
     #[arg(long = "tools", value_name = "TOOLS")]
     pub cli_tools: Option<String>,
     /// Built-in tools to remove (comma-separated).

@@ -635,6 +635,8 @@ impl SessionActor {
         self: &Arc<Self>,
         request: TurnInputRequest,
     ) -> PromptTurnResult {
+        // Declared first so it drops after the turn left the gauge it checks.
+        let _release = crate::heap_profile::ReleaseWhenIdle;
         let _active = TURNS_ACTIVE.enter();
         let _work = crate::session::handle::WorkGuard::new(self.active_work.clone());
         let TurnInputRequest {

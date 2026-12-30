@@ -22,6 +22,7 @@ mod replay_tests;
 pub mod search;
 mod search_content;
 pub(crate) mod summary_write;
+pub(crate) mod tool_result;
 
 /// The session search index moved to its own crate; re-exported here so `session::storage::search_fts::…` keeps resolving for its consumers.
 pub use distill_session_search::fts as search_fts;
@@ -738,17 +739,30 @@ impl SessionUpdateEnvelope {
             .unwrap_or(0);
 
         match update {
-            SessionUpdate::Acp(notification) => Ok(Self {
-                timestamp,
-                method: ACP_SESSION_UPDATE_METHOD.to_string(),
-                params: serde_json::to_value(notification)?,
-            }),
+            SessionUpdate::Acp(notification) => {
+                let mut params = serde_json::to_value(notification)?;
+                if tool_result::content_is_derived(&notification.update)
+                    && let Some(update) = params.get_mut("update").and_then(|u| u.as_object_mut())
+                {
+                    update.remove("content");
+                }
+                Ok(Self {
+                    timestamp,
+                    method: ACP_SESSION_UPDATE_METHOD.to_string(),
+                    params,
+                })
+            }
             SessionUpdate::Xai(notification) => Ok(Self {
                 timestamp,
                 method: XAI_SESSION_UPDATE_METHOD.to_string(),
                 params: notification.to_durable_value()?,
             }),
         }
+    }
+
+    fn stored_acp(mut notification: acp::SessionNotification) -> SessionUpdate {
+        tool_result::restore_content(&mut notification.update);
+        SessionUpdate::Acp(Box::new(notification))
     }
 
     pub(crate) fn into_update(self) -> Result<SessionUpdate, serde_json::Error> {
@@ -758,7 +772,7 @@ impl SessionUpdateEnvelope {
         } else {
             // ACP notification (method == "session/update" or unknown)
             let notification: acp::SessionNotification = serde_json::from_value(self.params)?;
-            Ok(SessionUpdate::Acp(Box::new(notification)))
+            Ok(Self::stored_acp(notification))
         }
     }
 
@@ -770,7 +784,7 @@ impl SessionUpdateEnvelope {
         } else {
             // Backwards compatibility: old format without envelope wrapper
             let notification: acp::SessionNotification = serde_json::from_value(value)?;
-            Ok(SessionUpdate::Acp(Box::new(notification)))
+            Ok(Self::stored_acp(notification))
         }
     }
 
@@ -791,13 +805,13 @@ impl SessionUpdateEnvelope {
                 Ok(SessionUpdate::Xai(Box::new(notification)))
             } else {
                 let notification: acp::SessionNotification = serde_json::from_str(raw_params)?;
-                Ok(SessionUpdate::Acp(Box::new(notification)))
+                Ok(Self::stored_acp(notification))
             };
         }
 
         // Backwards compatibility: legacy format without envelope
         let notification: acp::SessionNotification = serde_json::from_str(line)?;
-        Ok(SessionUpdate::Acp(Box::new(notification)))
+        Ok(Self::stored_acp(notification))
     }
 }
 
@@ -1515,7 +1529,10 @@ pub use replay::{
     load_updates_for_replay, prepare_replay_lines, replay_would_emit, stream_replay_updates_at,
     stream_replay_updates_at_hinted,
 };
-pub(crate) use replay::{ReplayToolCollapser, UnfinishedSubagent, filter_delta_replay_lines};
+pub(crate) use replay::{
+    ReplayToolCollapser, SpanReader, UnfinishedSubagent, filter_delta_replay_lines,
+    peek_live_lines, plan_replay,
+};
 
 /// Extracts `method` and raw `params` from an updates.jsonl envelope without parsing the notification payload.
 #[derive(serde::Deserialize)]
@@ -1599,6 +1616,10 @@ fn filter_rewind_by<T>(items: Vec<T>, classify: impl Fn(&T) -> RewindStep) -> Ve
 
 /// Classify a raw JSONL line by peeking at its tag and `_meta` without fully deserializing the payload.
 fn rewind_step_for_line(line: &str) -> RewindStep {
+    // Only these two tags matter, and most lines carry neither
+    if !line.contains(&*REWIND_MARKER) && !line.contains(&*USER_MESSAGE_CHUNK) {
+        return RewindStep::Other;
+    }
     let (raw_params, is_xai) = if let Ok(env) = serde_json::from_str::<RawLinePeek<'_>>(line) {
         let raw = env.params.map(|p| p.get()).unwrap_or(line);
         (raw, env.method == Some(XAI_SESSION_UPDATE_METHOD))

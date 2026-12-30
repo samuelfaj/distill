@@ -4,6 +4,7 @@ mod channel;
 mod common;
 mod gateway;
 mod line_reader;
+mod line_writer;
 mod message;
 mod normalize;
 mod stdin_reader;
@@ -26,6 +27,7 @@ pub use self::{
 };
 
 pub use self::line_reader::LineBufferedRead;
+pub use self::line_writer::LineCountingWriter;
 pub use self::stdin_reader::spawn_stdin_line_reader;
 
 #[doc(hidden)]

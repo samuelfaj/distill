@@ -37,6 +37,7 @@ use std::path::Path;
 use agent_client_protocol as acp;
 
 use super::ExtResult;
+use crate::session::storage::tool_result::line_with_content;
 use crate::session::wire_tags::{REWIND_MARKER, USER_MESSAGE_CHUNK_PREFIX};
 
 #[derive(serde::Deserialize)]
@@ -235,7 +236,7 @@ fn response_from_page<T: AsRef<str>>(
         if i > 0 {
             buf.push(',');
         }
-        buf.push_str(line.as_ref());
+        buf.push_str(&line_with_content(line.as_ref()));
     }
     buf.push_str(r#"],"totalCount":"#);
     buf.push_str(&total_count.to_string());
@@ -298,9 +299,13 @@ fn send_streamed_chunks<T: AsRef<str>>(
     for (chunk_idx, chunk) in lines.chunks(chunk_size).enumerate() {
         let done = chunk_idx + 1 == total_chunks;
 
+        let chunk: Vec<_> = chunk
+            .iter()
+            .map(|l| line_with_content(l.as_ref()))
+            .collect();
         let updates: Vec<&serde_json::value::RawValue> = chunk
             .iter()
-            .filter_map(|l| serde_json::from_str::<&serde_json::value::RawValue>(l.as_ref()).ok())
+            .filter_map(|l| serde_json::from_str::<&serde_json::value::RawValue>(l).ok())
             .collect();
 
         let mut params = serde_json::json!({

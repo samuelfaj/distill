@@ -186,6 +186,16 @@ pub(crate) trait RestartActions {
     /// Drop `server`'s tools from the bridge after stdio restart exhaustion, so the model stops calling a `not found` server.
     /// Default no-op for mocks.
     fn unregister_server_tools(&self, _server: &str) {}
+
+    /// Whether a server that died is started again (`mcp.auto_restart`).
+    /// Default `true` for mocks.
+    fn restarts_servers(&self) -> bool {
+        true
+    }
+
+    /// Register `server`'s tools again after [`distill_mcp::servers::McpClientEvent::CatalogChanged`].
+    /// Default no-op for mocks.
+    async fn reload_server_tools(&self, _server: &str) {}
 }
 
 /// Decide whether to schedule an [`auto_restart_stdio`] task for the given event.

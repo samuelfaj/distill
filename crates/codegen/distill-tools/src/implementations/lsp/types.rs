@@ -50,8 +50,6 @@ impl DiskChangeKind {
 /// Implemented by `LspBackendAdapter` which wraps `LspManager`.
 #[async_trait::async_trait]
 pub trait LspBackend: Send + Sync + 'static {
-    fn ensure_started_background(&self);
-
     async fn ensure_ready(&self) -> Result<(), String>;
 
     fn is_ready(&self) -> bool;
@@ -63,6 +61,7 @@ pub trait LspBackend: Send + Sync + 'static {
     async fn notify_file_changed(&self, path: &std::path::Path, content: &str);
 
     /// Structured disk mutation, including creates and deletes.
+    /// The first one in a file some configured server handles is what starts the servers, in the background.
     async fn notify_file_event(
         &self,
         path: &std::path::Path,

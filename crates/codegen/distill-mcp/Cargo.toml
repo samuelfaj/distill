@@ -31,6 +31,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 # Deps for credentials.rs + oauth.rs.
 async-trait = { workspace = true }
 axum = { workspace = true }
+blake3 = { workspace = true }
 oauth2 = { workspace = true }
 parking_lot = { workspace = true }
 serde = { workspace = true }

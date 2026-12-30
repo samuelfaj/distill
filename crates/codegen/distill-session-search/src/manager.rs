@@ -22,7 +22,7 @@ use crate::db::{
     HealAwareLogCounter, log_session_index_failure, search_db_path, search_index_exists,
     with_search_index, with_search_index_blocking,
 };
-use crate::doc::{UpsertOutcome, build_session_doc, upsert_unless_unchanged};
+use crate::doc::{UpsertOutcome, build_session_doc, source_stamp, upsert_unless_unchanged};
 use crate::fts::{META_KEY_BOOTSTRAP_CLAIM, META_KEY_LAST_BOOTSTRAP, SessionSearchRow};
 #[cfg(test)]
 use crate::fts::{META_KEY_SCHEMA_VERSION, SessionSearchIndex};
@@ -188,6 +188,15 @@ impl SearchIndexManager {
         let _ = self.tx.send(SearchManagerCmd::BootstrapOnce { root });
     }
 
+    /// Bring the index up to date with every session on disk, giving up on the wait after [`BOOTSTRAP_WAIT_TIMEOUT`].
+    pub async fn refresh(&self, root: PathBuf) {
+        self.bootstrap_once(root);
+        let deadline = Instant::now() + BOOTSTRAP_WAIT_TIMEOUT;
+        while self.progress.is_bootstrapping() && Instant::now() < deadline {
+            tokio::time::sleep(BOOTSTRAP_POLL_INTERVAL).await;
+        }
+    }
+
     pub fn status(&self) -> SearchIndexStatus {
         SearchIndexStatus {
             bootstrapping: self.progress.is_bootstrapping(),
@@ -228,7 +237,7 @@ impl SearchIndexManager {
     }
 }
 
-/// Execute a search query, waiting up to [`BOOTSTRAP_WAIT_TIMEOUT`] for a first-call bootstrap so the query runs against a populated index.
+/// Execute a search query. An index some process has completed answers at once while this call refreshes it in the background; without one, the query waits for [`SearchIndexManager::refresh`].
 #[tracing::instrument(name = "session_search.query", skip_all)]
 pub async fn execute_search(
     manager: Option<&SearchIndexManager>,
@@ -243,15 +252,12 @@ pub async fn execute_search(
         return Ok(SessionSearchResponse::empty());
     };
 
-    manager.bootstrap_once(root_dir.to_path_buf());
-
     let epoch = recovery::CacheEpoch::now();
-    let deadline = tokio::time::Instant::now() + BOOTSTRAP_WAIT_TIMEOUT;
-    while manager.progress.is_bootstrapping() {
-        if tokio::time::Instant::now() >= deadline {
-            break;
-        }
-        tokio::time::sleep(BOOTSTRAP_POLL_INTERVAL).await;
+    // Every session is indexed as it is written, so a completed index lacks at most what a process that died or kept no index left behind
+    if has_completed_bootstrap_marker(root_dir).await == Some(true) {
+        manager.bootstrap_once(root_dir.to_path_buf());
+    } else {
+        manager.refresh(root_dir.to_path_buf()).await;
     }
     let db_path = search_db_path(root_dir);
     let cwd = req.cwd.clone();
@@ -447,6 +453,7 @@ async fn upsert_session(
     session: &IndexableSession,
     extract: ContentExtractor,
 ) -> io::Result<UpsertOutcome> {
+    let stamp = source_stamp(session);
     let (content, bytes_read) = if let Some(updates_path) = session.updates_path.clone() {
         tokio::task::spawn_blocking(move || extract(&updates_path))
             .await
@@ -459,7 +466,7 @@ async fn upsert_session(
 
     tokio::task::spawn_blocking(move || {
         with_search_index(&db_path, |index| {
-            upsert_unless_unchanged(index, &doc, bytes_read)
+            upsert_unless_unchanged(index, &doc, stamp.as_deref(), bytes_read)
         })
     })
     .await
@@ -633,6 +640,58 @@ mod tests {
             .await
             .unwrap();
         assert!(resp.results.is_empty());
+    }
+
+    /// The first search of a process also starts the refresh, which takes seconds on a machine with many sessions.
+    #[tokio::test]
+    async fn a_completed_index_answers_while_it_is_refreshed() {
+        struct StuckSource;
+
+        #[async_trait::async_trait]
+        impl SessionSource for StuckSource {
+            async fn list_sessions(&self) -> io::Result<Vec<IndexableSession>> {
+                std::future::pending().await
+            }
+
+            async fn load_session(
+                &self,
+                _session_id: &str,
+                _cwd: &str,
+            ) -> io::Result<Option<IndexableSession>> {
+                Ok(None)
+            }
+        }
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = test_session("s1", "/ws", "zzqqtitle");
+        with_search_index(&search_db_path(tmp.path()), |index| {
+            index.upsert_doc(&build_session_doc(&session, String::new()))?;
+            index.set_meta(META_KEY_LAST_BOOTSTRAP, "1")
+        })
+        .unwrap();
+        let manager = SearchIndexManager::start(
+            |_root| -> Box<dyn SessionSource> { Box::new(StuckSource) },
+            no_content,
+        );
+        let req = SessionSearchRequest {
+            query: "zzqqtitle".to_string(),
+            cwd: None,
+            limit: 10,
+            offset: 0,
+            include_content: false,
+        };
+
+        let answer = execute_search(Some(&manager), tmp.path(), &req);
+        let resp = tokio::time::timeout(BOOTSTRAP_WAIT_TIMEOUT / 2, answer)
+            .await
+            .expect("the answer must not wait for the refresh")
+            .unwrap();
+
+        assert_eq!(resp.results.len(), 1);
+        assert!(
+            resp.bootstrapping,
+            "the caller must learn that a fresher answer is coming"
+        );
     }
 
     /// End-to-end recheck healing: `RecheckBootstrap` on a marker-less index re-runs the full bootstrap, which rewrites the marker on completion.

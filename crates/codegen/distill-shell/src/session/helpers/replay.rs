@@ -4,7 +4,7 @@
 //! When rewinding to a prompt before a compaction boundary, the original messages are gone from the in-memory conversation and `chat_history.jsonl`.
 //! This module reconstructs the conversation by streaming `updates.jsonl` and handling `CompactionCheckpoint` / `RewindMarker` entries.
 
-use std::io;
+use std::io::{self, BufRead as _};
 use std::path::Path;
 
 use crate::extensions::notification::{
@@ -33,21 +33,20 @@ pub fn find_latest_compaction_checkpoint(
 ) -> io::Result<Option<CompactionCheckpointInfo>> {
     use crate::session::storage::RawLinePeek;
 
-    let raw_contents = match std::fs::read_to_string(updates_path) {
-        Ok(s) if !s.is_empty() => s,
-        Ok(_) => return Ok(None),
+    let transcript = match std::fs::File::open(updates_path) {
+        Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
 
-    if !raw_contents.contains("compaction_checkpoint") {
-        return Ok(None);
-    }
-
     let mut latest: Option<CompactionCheckpointInfo> = None;
 
-    for line in raw_contents.lines() {
-        if line.trim().is_empty() || !line.contains("compaction_checkpoint") {
+    for line in io::BufReader::new(transcript).split(b'\n') {
+        let line = line?;
+        let Ok(line) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        if !line.contains("compaction_checkpoint") {
             continue;
         }
 

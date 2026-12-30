@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::{ReaderJoin, ReaderThread};
+use super::{IDLE_POLL_TIMEOUT, READER_JOIN_GRACE, ReaderJoin, ReaderThread, poll_timeout};
 
 #[test]
 fn joins_a_finished_thread() {
@@ -41,5 +41,17 @@ fn detached_is_absent() {
     assert_eq!(
         ReaderJoin::Absent,
         ReaderThread::detached().join_within(Duration::from_millis(50))
+    );
+}
+
+/// An open terminal nobody types in must not wake the machine fifty times a second, yet a handoff (always right after a
+/// key press) and teardown must not wait on the longer interval.
+#[test]
+fn the_reader_polls_slowly_only_while_nobody_types() {
+    assert_eq!(Duration::from_millis(20), poll_timeout(Duration::ZERO));
+    assert_eq!(IDLE_POLL_TIMEOUT, poll_timeout(Duration::from_secs(60)));
+    assert!(
+        IDLE_POLL_TIMEOUT < READER_JOIN_GRACE,
+        "teardown would detach a reader that is only idle"
     );
 }

@@ -548,28 +548,20 @@ pub(super) async fn run_session(
         let dispatcher_gateway = session.notifications.gateway.clone();
         let dispatcher_mcp_state = Arc::clone(&session.mcp_state);
         let shutdown_state = crate::session::mcp_dispatcher::new_shutdown_state();
-        let restart_actions: Option<std::rc::Rc<dyn crate::session::mcp_restart::RestartActions>> =
-            if liveness_watchers_enabled {
-                let auto_restart_enabled = {
-                    let user_cfg = crate::config::load_effective_config().ok();
-                    let requirements = crate::agent::config::read_requirements_toml();
-                    crate::util::config::resolve_mcp_auto_restart(
-                        requirements.as_ref(),
-                        user_cfg.as_ref(),
-                        None,
-                    )
-                };
-                if auto_restart_enabled {
-                    Some(std::rc::Rc::new(SessionRestartActions::new(
-                        session.clone(),
-                        Arc::clone(&shutdown_state),
-                    )))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+        let restarts_servers = liveness_watchers_enabled && {
+            let user_cfg = crate::config::load_effective_config().ok();
+            let requirements = crate::agent::config::read_requirements_toml();
+            crate::util::config::resolve_mcp_auto_restart(
+                requirements.as_ref(),
+                user_cfg.as_ref(),
+                None,
+            )
+        };
+        let restart_actions = std::rc::Rc::new(SessionRestartActions::new(
+            session.clone(),
+            Arc::clone(&shutdown_state),
+            restarts_servers,
+        ));
         tokio::task::spawn_local(async move {
             crate::session::mcp_dispatcher::run_dispatcher(
                 dispatcher_session_id,
@@ -577,7 +569,7 @@ pub(super) async fn run_session(
                 dispatcher_gateway,
                 dispatcher_mcp_state,
                 shutdown_state,
-                restart_actions,
+                Some(restart_actions),
                 dispatcher_cwd,
             )
             .await;

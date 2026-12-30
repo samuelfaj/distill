@@ -50,7 +50,9 @@ jobs:
             asset_ext: '.exe'
     runs-on: ${{ matrix.runner }}
     env:
-      CARGO_PROFILE_RELEASE_DEBUG: 0
+      # No debug sidecars are published, so neither build nor ship the debug information.
+      CARGO_PROFILE_RELEASE_DIST_DEBUG: 0
+      CARGO_PROFILE_RELEASE_DIST_STRIP: debuginfo
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: '-C force-unwind-tables=yes'
     steps:
       - uses: actions/checkout@v4
@@ -100,15 +102,20 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$GITHUB_REF_NAME" = "v$version"
           fi
-          GROK_VERSION="$version" cargo build --locked --release -p distill-pager-bin --bin distill
-          "target/release/${{ matrix.binary }}" --version | grep -F "$version"
+          GROK_VERSION="$version" cargo build --locked --profile release-dist -p distill-pager-bin --bin distill
+          "target/release-dist/${{ matrix.binary }}" --version | grep -F "$version"
           mkdir -p artifacts
-          cp "target/release/${{ matrix.binary }}" "artifacts/distill-${{ matrix.platform }}${{ matrix.asset_ext }}"
+          cp "target/release-dist/${{ matrix.binary }}" "artifacts/distill-${{ matrix.platform }}${{ matrix.asset_ext }}"
       - name: Verify ACP deferred initialization
         if: runner.os != 'Windows'
         env:
-          DISTILL_TEST_BINARY: target/release/distill
+          DISTILL_TEST_BINARY: target/release-dist/distill
         run: python3 tests/test_acp_readiness_lifetime.py
+      - name: Verify what an idle conversation costs
+        if: matrix.platform == 'macos-aarch64'
+        env:
+          DISTILL_TEST_BINARY: target/release-dist/distill
+        run: python3 tests/test_idle_footprint.py
       - uses: actions/upload-artifact@v4
         with:
           name: distill-${{ matrix.platform }}

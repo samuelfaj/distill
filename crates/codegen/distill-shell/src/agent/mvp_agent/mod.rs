@@ -608,11 +608,14 @@ fn announcements_refresh_interval() -> std::time::Duration {
     }
     std::time::Duration::from_secs(5 * 60)
 }
-/// Interval between join-handle supervisor sweeps.
-/// A panicked/exited actor is reaped within one tick.
-/// Kept small so reaping is prompt without busy-spinning the single `LocalSet` thread.
+/// How long the join-handle supervisor waits after a session thread reports its exit before it sweeps.
+/// The report comes from inside the thread, so its join handle reads as finished only a moment later.
 const SESSION_SUPERVISOR_TICK: std::time::Duration = std::time::Duration::from_millis(
     200,
+);
+/// Sweep even without a report, in case a thread took longer than [`SESSION_SUPERVISOR_TICK`] to finish after it.
+const SESSION_SUPERVISOR_FALLBACK: std::time::Duration = std::time::Duration::from_secs(
+    60,
 );
 /// Upper bound on the `SessionHandle::is_busy` round-trip used by the idle-unload decision.
 /// Only consulted when no turn is running (so the actor is between turns and responsive).
@@ -747,8 +750,11 @@ pub struct MvpAgent {
     pub(crate) background_copy_context: BackgroundCopyContext,
     /// LEADER-SAFE(shared): agent-level code-nav index manager, keyed by cwd, no per-client state.
     codebase_indexes: Arc<parking_lot::Mutex<CodebaseIndexManager>>,
+    /// How many lines the client's byte stream has taken, for a producer that must not run ahead of it.
+    /// `None` when the client is in this process, where a notification completes once it is handled.
+    written_lines: Option<std::rc::Rc<replay::WrittenLines>>,
     /// LEADER-SAFE(init-once): one index for the process.
-    /// Empty until [`MvpAgent::start_search_index_once`] decides, so reading cannot decide.
+    /// Empty until [`MvpAgent::decide_search_index`] decides, so reading cannot decide.
     search_index: crate::session::storage::search::SharedSearchIndex,
     /// Worktree creation type (resolved: local config, then remote, then default Linked).
     pub(crate) worktree_type: crate::util::config::WorktreeType,
@@ -1302,61 +1308,54 @@ impl MvpAgent {
         updates_file_path: &Option<PathBuf>,
     ) -> Vec<OrphanedTask> {
         use crate::session::wire_tags::{TASK_BACKGROUNDED, TASK_COMPLETED};
+        /// `Err` holds the id of a task that completed.
+        fn task_event(line: &str) -> Option<Result<OrphanedTask, String>> {
+            if !line.contains(&*TASK_BACKGROUNDED) && !line.contains(&*TASK_COMPLETED) {
+                return None;
+            }
+            let v = serde_json::from_str::<serde_json::Value>(line).ok()?;
+            let update = v.get("params")?.get("update")?;
+            let text = |key: &str| {
+                update.get(key).and_then(|v| v.as_str()).map(str::to_owned)
+            };
+            match update.get("sessionUpdate")?.as_str()? {
+                tag if tag == *TASK_BACKGROUNDED => {
+                    Some(
+                        Ok(OrphanedTask {
+                            task_id: text("task_id")?,
+                            command: text("command").unwrap_or_default(),
+                            cwd: text("cwd").unwrap_or_default(),
+                        }),
+                    )
+                }
+                tag if tag == *TASK_COMPLETED => {
+                    let id = update.get("task_snapshot")?.get("task_id")?.as_str()?;
+                    Some(Err(id.to_owned()))
+                }
+                _ => None,
+            }
+        }
         let Some(updates_path) = updates_file_path else {
             return Vec::new();
         };
-        let contents = match std::fs::read_to_string(updates_path) {
-            Ok(c) => c,
-            Err(_) => return Vec::new(),
+        let Ok(transcript) = std::fs::File::open(updates_path) else {
+            return Vec::new();
         };
-        let all_lines: Vec<&str> = contents
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .collect();
-        let live_lines = crate::session::storage::filter_rewind_lines(all_lines);
+        let Ok((live, _)) = crate::session::storage::peek_live_lines(
+            std::io::BufReader::new(transcript),
+            |line, _| task_event(line),
+        ) else {
+            return Vec::new();
+        };
         let mut pending = std::collections::HashMap::<String, OrphanedTask>::new();
-        for line in live_lines {
-            if !line.contains(&*TASK_BACKGROUNDED) && !line.contains(&*TASK_COMPLETED) {
-                continue;
-            }
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            let Some(update) = v.get("params").and_then(|p| p.get("update")) else {
-                continue;
-            };
-            match update.get("sessionUpdate").and_then(|s| s.as_str()) {
-                Some(tag) if tag == *TASK_BACKGROUNDED => {
-                    if let Some(id) = update.get("task_id").and_then(|v| v.as_str()) {
-                        pending
-                            .insert(
-                                id.to_string(),
-                                OrphanedTask {
-                                    task_id: id.to_string(),
-                                    command: update
-                                        .get("command")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or_default()
-                                        .to_string(),
-                                    cwd: update
-                                        .get("cwd")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or_default()
-                                        .to_string(),
-                                },
-                            );
-                    }
+        for event in live.into_iter().flatten() {
+            match event {
+                Ok(task) => {
+                    pending.insert(task.task_id.clone(), task);
                 }
-                Some(tag) if tag == *TASK_COMPLETED => {
-                    if let Some(id) = update
-                        .get("task_snapshot")
-                        .and_then(|s| s.get("task_id"))
-                        .and_then(|v| v.as_str())
-                    {
-                        pending.remove(id);
-                    }
+                Err(id) => {
+                    pending.remove(&id);
                 }
-                _ => {}
             }
         }
         pending.into_values().collect()
@@ -1794,35 +1793,26 @@ impl MvpAgent {
         self.install_remote_settings(settings);
         self.run_deferred_remote_work();
     }
-    /// Remote settings are on the config, or they are never coming.
+    /// Remote settings are on the config, or they are never coming: fetching is off, or nobody is signed in to the account they belong to.
     pub(super) fn remote_settings_settled(&self) -> bool {
         let arrived = self.cfg.borrow().remote_settings.is_some();
         arrived || !crate::util::config::resolve_remote_fetch_enabled()
+            || self.auth_manager.current_or_expired().is_none()
     }
     /// The two switches `initialize` defers, which share no precondition: auto-GC guards itself, the index decides on whatever has arrived.
     pub(super) fn run_deferred_remote_work(&self) {
         self.spawn_auto_worktree_gc();
-        self.start_search_index_once();
+        self.decide_search_index();
     }
-    /// Settles whether this process keeps an index.
-    /// Touches no disk until something bootstraps it.
-    fn decide_search_index(&self) {
+    /// Settles whether this process keeps an index. The first decision is kept: a later switch would serve an index missing everything written meanwhile.
+    /// Touches no disk: the first search is what brings the index up to date.
+    pub(super) fn decide_search_index(&self) {
         self.search_index
             .decide(|| {
                 crate::session::storage::search::start_if_enabled(&self.cfg.borrow())
                     .started()
                     .map(Arc::new)
             });
-    }
-    /// Decides, then bootstraps.
-    /// The first decision is kept: a later switch would serve an index missing everything written meanwhile.
-    pub(super) fn start_search_index_once(&self) {
-        self.decide_search_index();
-        if let crate::session::storage::search::IndexDecision::On(index) = self
-            .search_index()
-        {
-            index.bootstrap_once(crate::util::distill_home::distill_home());
-        }
     }
     pub(crate) fn search_index(
         &self,

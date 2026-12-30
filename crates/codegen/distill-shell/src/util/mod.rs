@@ -3,6 +3,7 @@ pub mod config;
 // Extracted to the `distill-login` crate; re-exported so `crate::util::grok_auth_credentials::*` call sites keep compiling unchanged.
 pub use distill_login::grok_auth_credentials;
 pub mod hooks;
+pub(crate) mod housekeeping;
 pub mod limits;
 pub(crate) mod text_sanitize;
 pub(crate) mod user_identity;

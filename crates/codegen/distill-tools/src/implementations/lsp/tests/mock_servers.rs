@@ -259,6 +259,18 @@ while True:
         }})
     elif method == "initialized":
         pass
+    elif method == "textDocument/didOpen":
+        document = msg["params"]["textDocument"]
+        start = {{"line": 0, "character": 0}}
+        send_message({{
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {{
+                "uri": document["uri"],
+                "version": document["version"],
+                "diagnostics": [{{"range": {{"start": start, "end": start}}, "severity": 1, "message": "slow but right"}}]
+            }}
+        }})
     elif method == "textDocument/definition":
         uri = msg["params"]["textDocument"]["uri"]
         send_message({{

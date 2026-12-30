@@ -36,6 +36,7 @@ fn resolve_overrides(
             .or(Some(global_startup)),
         tool_timeout_sec: config.as_ref().and_then(|c| c.tool_timeout_sec),
         tool_timeouts: config.as_ref().and_then(|c| c.tool_timeouts.clone()),
+        idle_timeout_sec: config.as_ref().and_then(|c| c.idle_timeout_sec),
         expose_image_base64: config.as_ref().and_then(|c| c.expose_image_base64),
     })
 }

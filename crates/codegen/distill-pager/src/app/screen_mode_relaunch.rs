@@ -230,10 +230,10 @@ pub(crate) fn exec_screen_mode_relaunch(session_id: &str, want_minimal: bool) ->
         unsafe {
             windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1);
         }
-        // The input reader thread exits within one poll cycle (POLL_TIMEOUT = 100ms in `event_loop::run`) of the loop dropping its receiver
+        // The input reader thread exits within one poll cycle of the loop dropping its receiver
         // Here the parent survives, so give the reader a full cycle to park before the child attaches to the same console input buffer
         // A still-polling parent reader competes with the child for console records and swallows its first keystrokes
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::thread::sleep(crate::app::reader_thread::READER_JOIN_GRACE);
         #[allow(clippy::disallowed_methods)] // the parent waits and exits with its status
         let mut child = cmd.spawn()?;
         let status = child.wait()?;

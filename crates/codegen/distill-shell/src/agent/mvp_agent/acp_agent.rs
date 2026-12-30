@@ -107,9 +107,7 @@ impl acp::Agent for MvpAgent {
         &self,
         arguments: acp::InitializeRequest,
     ) -> Result<acp::InitializeResponse, acp::Error> {
-        // Session creation/restoration must see the account's catalog before
-        // deciding that a saved ChatGPT model is unavailable.
-        self.models_manager.refresh_chatgpt_models().await;
+        self.models_manager.load_subscription_models().await;
         if let Some(meta) = arguments.meta.as_ref() {
             distill_otel::link_current_span_to_meta(
                 &serde_json::Value::Object(meta.clone()),
@@ -141,7 +139,7 @@ impl acp::Agent for MvpAgent {
             Self::reclaim_worktrees(distill_home, auto_gc_policy);
         });
         if remote_settled {
-            self.start_search_index_once();
+            self.decide_search_index();
         }
         const PERMISSION_CLEANUP_TTL_DAYS: u64 = 30;
         static CLEANUP_PERMISSIONS_ONCE: std::sync::Once = std::sync::Once::new();

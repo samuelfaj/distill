@@ -1315,7 +1315,7 @@ pub(crate) async fn read_mcp_resource(
     };
 
     let mcp_service = client
-        .ensure_initialized()
+        .service()
         .await
         .map_err(|e| format!("MCP init failed: {}", e))?;
 
@@ -1409,7 +1409,11 @@ impl distill_tools::types::resources::McpResourceProvider for McpStateResourcePr
 
         let mut resources = Vec::new();
         for (server_name, client) in clients {
-            let mcp_service = match client.ensure_initialized().await {
+            // Asking every server must not start the ones that have nothing to list
+            if server.is_none() && !client.may_have_resources() {
+                continue;
+            }
+            let mcp_service = match client.service().await {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::warn!(
@@ -1465,7 +1469,7 @@ impl distill_tools::types::resources::McpResourceProvider for McpStateResourcePr
         };
 
         let mcp_service = client
-            .ensure_initialized()
+            .service()
             .await
             .map_err(|e| format!("MCP init failed: {e}"))?;
 

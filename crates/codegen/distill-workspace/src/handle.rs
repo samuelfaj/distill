@@ -576,18 +576,14 @@ impl WorkspaceHandle {
             if servers.is_empty() {
                 None
             } else {
-                use distill_tools::implementations::lsp::{
-                    LspBackend, LspBackendAdapter, LspManager,
-                };
+                use distill_tools::implementations::lsp::{LspBackendAdapter, LspManager};
                 let mgr = Arc::new(tokio::sync::Mutex::new(LspManager::new(
                     servers,
                     config.root_cwd.clone(),
                     true,
                     distill_tools::notification::ToolNotificationHandle::noop(),
                 )));
-                let adapter = Arc::new(LspBackendAdapter::new(mgr));
-                adapter.ensure_started_background();
-                Some(adapter)
+                Some(Arc::new(LspBackendAdapter::new(mgr)))
             }
         };
         let session_event_writers: Arc<

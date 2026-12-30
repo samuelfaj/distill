@@ -62,7 +62,7 @@ fn with_content(line: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::session::storage::{SessionUpdate, SessionUpdateEnvelope};
-    use distill_tools::types::output::{FileContent, ReadFileOutput};
+    use distill_tools::types::output::{FileContent, ReadFileOutput, WebFetchOutput};
 
     const FILE_TEXT: &str = "fn only_once() {}";
 
@@ -109,6 +109,18 @@ mod tests {
         assert_eq!(read_back(&line), sent);
         assert_eq!(read_back(&line_with_content(&line)), sent);
         assert!(line_with_content(&line).contains(r#""content":[{"#));
+    }
+
+    /// Distill 2.0.97 draws a fetched page from `content` alone and would show an empty one.
+    #[test]
+    fn text_that_an_older_version_needs_is_kept() {
+        let output = ToolOutput::WebFetch(WebFetchOutput::DomainNotAllowed("example.com".into()));
+        let sent =
+            crate::session::acp_conversion::acp_tool_update(&output, "call-1", None, None).unwrap();
+        let line = stored_line(sent.clone());
+
+        assert!(line.contains(r#""content":[{"#));
+        assert_eq!(read_back(&line), sent);
     }
 
     /// In a worktree the two copies name different directories, so neither can stand in for the other.

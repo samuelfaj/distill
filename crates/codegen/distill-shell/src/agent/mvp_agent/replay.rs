@@ -231,10 +231,11 @@ impl MvpAgent {
         };
         let acp::SessionNotification {
             session_id,
-            update,
+            mut update,
             meta,
             ..
         } = notification;
+        crate::session::storage::tool_result::restore_content(&mut update);
         let update = collapser.push(update)?;
         let mut notification = acp::SessionNotification::new(session_id, update);
         notification.meta = meta;

@@ -4401,7 +4401,8 @@ async fn read_before_the_remote_settings_land_does_not_decide() {
         agent.search_index(),
     );
 }
-/// A host with no identity to fetch with never receives remote settings, so waiting for them would cost it an index for the whole run.
+/// A host with no identity to fetch with never receives remote settings.
+/// Waiting for them would cost it an index for the whole run, and would keep every expired worktree on disk for good.
 #[tokio::test]
 #[serial_test::serial]
 async fn exhausted_fetch_decides_on_the_local_layers() {
@@ -4428,13 +4429,18 @@ async fn exhausted_fetch_decides_on_the_local_layers() {
     )
     .expect("valid test config");
     assert!(
-        !agent.remote_settings_settled(),
-        "precondition: remote fetch is on and no settings have arrived"
+        crate::util::config::resolve_remote_fetch_enabled(),
+        "precondition: only the missing identity keeps the settings from coming"
     );
     agent.maybe_fetch_post_auth_settings().await;
     assert!(
         matches!(agent.search_index(), IndexDecision::On(_)),
         "a signed out host decides on its local layers rather than keeping no index"
+    );
+    assert_eq!(
+        agent.auto_gc_spawn_count.get(),
+        1,
+        "a signed out host has no remote veto to wait for"
     );
 }
 /// Once decided, a later switch cannot take the index away: serving one that stopped absorbing writes is worse than keeping it until the next launch.

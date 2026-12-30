@@ -48,7 +48,8 @@ const FALLBACK_MODELS: &[(&str, &str, &[ReasoningEffort])] = &[
 
 struct Catalog {
     identity: ClaudeAuthIdentity,
-    fetched_at: Instant,
+    /// `None` for a list restored from an earlier process: it stands only until the provider has been asked.
+    fetched_at: Option<Instant>,
     models: IndexMap<String, ModelEntry>,
 }
 
@@ -91,6 +92,37 @@ fn cached_models_for(
         .unwrap_or_default()
 }
 
+/// Same as [`crate::codex_models::restore_saved`], for the Claude accounts.
+pub(crate) fn restore_saved() -> bool {
+    if !cached_models().is_empty() {
+        return true;
+    }
+    let store = AccountStore::default();
+    let Ok(accounts) = catalog_accounts(&store) else {
+        return false;
+    };
+    let signed_in = accounts.iter().find_map(|(id, path)| {
+        let credentials = claude_auth::load_credentials_at(path).ok().flatten()?;
+        Some((id, credentials.identity()))
+    });
+    let Some((id, identity)) = signed_in else {
+        return true;
+    };
+    let Some(models) = store
+        .saved_model_list(id, &identity)
+        .and_then(|body| convert_list(body).ok())
+        .filter(|models| !models.is_empty())
+    else {
+        return false;
+    };
+    *CATALOG.write() = Some(Catalog {
+        identity,
+        fetched_at: None,
+        models,
+    });
+    true
+}
+
 /// Refreshes the cache from a usable signed-in account. If every catalog fetch
 /// fails, a still-connected account keeps its last list, else the built-in one.
 pub(crate) async fn refresh() -> anyhow::Result<()> {
@@ -120,7 +152,10 @@ async fn refresh_from(base_url: &str) -> anyhow::Result<()> {
         };
         let identity = credentials.identity();
         if CATALOG.read().as_ref().is_some_and(|catalog| {
-            catalog.identity == identity && catalog.fetched_at.elapsed() < CATALOG_TTL
+            catalog.identity == identity
+                && catalog
+                    .fetched_at
+                    .is_some_and(|at| at.elapsed() < CATALOG_TTL)
         }) {
             return Ok(());
         }
@@ -150,7 +185,7 @@ async fn refresh_from(base_url: &str) -> anyhow::Result<()> {
             }
             *CATALOG.write() = Some(Catalog {
                 identity,
-                fetched_at: Instant::now(),
+                fetched_at: Some(Instant::now()),
                 models: if models.is_empty() {
                     fallback_models()
                 } else {
@@ -172,7 +207,10 @@ async fn refresh_from(base_url: &str) -> anyhow::Result<()> {
         let mut catalog = CATALOG.write();
         let (identity, models) = catalog
             .take()
-            .filter(|catalog| logins.iter().any(|(_, login)| *login == catalog.identity))
+            .filter(|catalog| {
+                catalog.fetched_at.is_some()
+                    && logins.iter().any(|(_, login)| *login == catalog.identity)
+            })
             .map(|catalog| (catalog.identity, catalog.models))
             .or_else(|| {
                 logins.iter().find_map(|(id, login)| {
@@ -185,11 +223,14 @@ async fn refresh_from(base_url: &str) -> anyhow::Result<()> {
             .unwrap_or_else(|| (first.clone(), fallback_models()));
         *catalog = Some(Catalog {
             identity,
-            fetched_at: Instant::now(),
+            fetched_at: Some(Instant::now()),
             models,
         });
     }
     if let Some(error) = last_error {
+        CATALOG
+            .write()
+            .take_if(|catalog| catalog.fetched_at.is_none());
         return Err(error);
     }
     *CATALOG.write() = None;
@@ -672,7 +713,7 @@ mod tests {
         };
         *CATALOG.write() = Some(Catalog {
             identity: account("account-a").identity(),
-            fetched_at: Instant::now(),
+            fetched_at: Some(Instant::now()),
             models: fallback_models(),
         });
 

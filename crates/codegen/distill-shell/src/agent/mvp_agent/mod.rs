@@ -751,7 +751,7 @@ pub struct MvpAgent {
     /// LEADER-SAFE(shared): agent-level code-nav index manager, keyed by cwd, no per-client state.
     codebase_indexes: Arc<parking_lot::Mutex<CodebaseIndexManager>>,
     /// LEADER-SAFE(init-once): one index for the process.
-    /// Empty until [`MvpAgent::start_search_index_once`] decides, so reading cannot decide.
+    /// Empty until [`MvpAgent::decide_search_index`] decides, so reading cannot decide.
     search_index: crate::session::storage::search::SharedSearchIndex,
     /// Worktree creation type (resolved: local config, then remote, then default Linked).
     pub(crate) worktree_type: crate::util::config::WorktreeType,
@@ -1797,35 +1797,26 @@ impl MvpAgent {
         self.install_remote_settings(settings);
         self.run_deferred_remote_work();
     }
-    /// Remote settings are on the config, or they are never coming.
+    /// Remote settings are on the config, or they are never coming: fetching is off, or nobody is signed in to the account they belong to.
     pub(super) fn remote_settings_settled(&self) -> bool {
         let arrived = self.cfg.borrow().remote_settings.is_some();
         arrived || !crate::util::config::resolve_remote_fetch_enabled()
+            || self.auth_manager.current_or_expired().is_none()
     }
     /// The two switches `initialize` defers, which share no precondition: auto-GC guards itself, the index decides on whatever has arrived.
     pub(super) fn run_deferred_remote_work(&self) {
         self.spawn_auto_worktree_gc();
-        self.start_search_index_once();
+        self.decide_search_index();
     }
-    /// Settles whether this process keeps an index.
-    /// Touches no disk until something bootstraps it.
-    fn decide_search_index(&self) {
+    /// Settles whether this process keeps an index. The first decision is kept: a later switch would serve an index missing everything written meanwhile.
+    /// Touches no disk: the first search is what brings the index up to date.
+    pub(super) fn decide_search_index(&self) {
         self.search_index
             .decide(|| {
                 crate::session::storage::search::start_if_enabled(&self.cfg.borrow())
                     .started()
                     .map(Arc::new)
             });
-    }
-    /// Decides, then bootstraps.
-    /// The first decision is kept: a later switch would serve an index missing everything written meanwhile.
-    pub(super) fn start_search_index_once(&self) {
-        self.decide_search_index();
-        if let crate::session::storage::search::IndexDecision::On(index) = self
-            .search_index()
-        {
-            index.bootstrap_once(crate::util::distill_home::distill_home());
-        }
     }
     pub(crate) fn search_index(
         &self,

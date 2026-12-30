@@ -116,6 +116,66 @@ fn read_marker(db_path: &Path) -> Option<String> {
     with_search_index(db_path, |index| index.get_meta(META_KEY_LAST_BOOTSTRAP)).unwrap()
 }
 
+/// Every process refreshes the index, and reading every transcript on the machine each time costs gigabytes of reads.
+#[tokio::test]
+async fn a_refresh_reads_only_transcripts_that_changed() {
+    static READS: AtomicU64 = AtomicU64::new(0);
+    fn counting(path: &Path) -> io::Result<(String, u64)> {
+        READS.fetch_add(1, Ordering::Relaxed);
+        // Like the real one, a session without a transcript is an empty one
+        Ok((std::fs::read_to_string(path).unwrap_or_default(), 0))
+    }
+    async fn reads_of_a_refresh(root: &Path, source: &FakeSource) -> u64 {
+        READS.store(0, Ordering::Relaxed);
+        bootstrap_with_lease_inner(
+            root,
+            source,
+            counting,
+            &Arc::new(BootstrapProgress::default()),
+            &TEST_TIMING,
+            BootstrapRole::Launch,
+        )
+        .await
+        .unwrap();
+        READS.load(Ordering::Relaxed)
+    }
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path();
+    let mut source = FakeSource::with_session_ids(&["kept", "grown", "renamed", "silent"]);
+    for session in &mut source.sessions {
+        let path = root.join(format!("{}.jsonl", session.session_id));
+        if session.session_id != "silent" {
+            std::fs::write(&path, "opening").unwrap();
+        }
+        session.updates_path = Some(path);
+    }
+    // "silent" has no transcript yet: it is read once, finds nothing, and is not asked again
+    assert_eq!(reads_of_a_refresh(root, &source).await, 4);
+    assert_eq!(reads_of_a_refresh(root, &source).await, 0);
+
+    std::fs::write(root.join("grown.jsonl"), "opening closing").unwrap();
+    source.sessions[2].title = "another".to_string();
+    assert_eq!(reads_of_a_refresh(root, &source).await, 2);
+
+    let found = |query: &'static str| {
+        with_search_index(&search_db_path(root), |index| {
+            index.query(query, None, 10, 0, false)
+        })
+        .unwrap()
+        .results
+        .into_iter()
+        .map(|row| row.session_id)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(found("closing"), ["grown"]);
+    assert_eq!(found("another"), ["renamed"]);
+
+    // A row lost to another binary must come back even though its transcript did not change
+    with_search_index(&search_db_path(root), |index| index.delete_doc("kept")).unwrap();
+    assert_eq!(reads_of_a_refresh(root, &source).await, 1);
+}
+
 #[tokio::test]
 async fn test_claimant_reindexes_even_when_marker_exists() {
     let tmp = tempfile::TempDir::new().unwrap();

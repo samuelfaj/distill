@@ -95,7 +95,13 @@ pub async fn run(args: SessionsArgs, agent_config: &AgentConfig) -> Result<()> {
 
             let remote_limit = (limit * 3).max(100) as i64;
             let (local_resp, remote_results) = tokio::join!(
-                execute_search(IndexDecision::settled(&search), &root, &req),
+                async {
+                    // This command answers once, so it waits for the refresh that a picker catches up with on its next query
+                    if let Some(index) = search.index() {
+                        index.refresh(root.clone()).await;
+                    }
+                    execute_search(IndexDecision::settled(&search), &root, &req).await
+                },
                 async {
                     tokio::time::timeout(
                         REMOTE_TIMEOUT,

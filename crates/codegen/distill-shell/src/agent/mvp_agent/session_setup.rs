@@ -187,9 +187,6 @@ fn spawn_session_sweep(session_info: &SessionInfo) {
     use crate::session::persistence;
     let live_session_dir = persistence::session_dir(session_info);
     persistence::mark_session_live(&live_session_dir);
-    if persistence::session_sweep_done() {
-        return;
-    }
     tokio::task::spawn_blocking(move || {
         persistence::cleanup_stale_sessions(&live_session_dir);
     });
@@ -514,6 +511,8 @@ impl MvpAgent {
             });
         let session_info = session_info_for(&session_id, &cwd);
         spawn_session_sweep(&session_info);
+        // The account's current catalog decides whether a requested model is available.
+        self.models_manager.subscription_models_settled().await;
         // Named accounts can supply the initial catalog even with no legacy login.
         if let Ok(routing) = crate::accounts::AccountStore::default().load_routing()
             && routing.enabled
@@ -1113,6 +1112,8 @@ impl MvpAgent {
             drop(flush_timer);
         }
         let initial_reasoning_effort = parse_reasoning_effort_meta(request_meta.as_ref());
+        // The account's current catalog decides whether the saved model is still available.
+        self.models_manager.subscription_models_settled().await;
         let origin_client = self.origin_client_info_from_meta(request_meta.as_ref());
         let main_meta = SessionMainMeta::from_meta(request_meta.as_ref())
             .with_cli_model(self.cfg.borrow().default_model_override.as_deref());

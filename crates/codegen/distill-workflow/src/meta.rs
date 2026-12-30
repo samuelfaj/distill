@@ -59,14 +59,14 @@ pub fn extract_meta(script: &str) -> Result<WorkflowMeta, MetaError> {
     engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
     engine.disable_symbol("eval");
 
-    engine
+    let ast = engine
         .compile(script)
         .map_err(|e| MetaError::Parse(crate::with_rhai_hint(e.to_string())))?;
 
     let mut scope = rhai::Scope::new();
     scope.push_dynamic("args", rhai::Dynamic::UNIT);
 
-    let _ = engine.eval_with_scope::<rhai::Dynamic>(&mut scope, script);
+    let _ = engine.eval_ast_with_scope::<rhai::Dynamic>(&mut scope, &ast);
 
     let meta_dyn = scope
         .get_value::<rhai::Map>("meta")

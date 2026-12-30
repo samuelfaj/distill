@@ -850,6 +850,7 @@ fn a_model_list_that_cannot_be_loaded_keeps_the_last_one_of_the_same_login() {
                 };
                 // A list of another login must not leak into this account.
                 store.save_model_list("one", &list("two")).unwrap();
+                assert!(!crate::codex_models::restore_saved());
                 assert!(crate::codex_models::refresh().await.is_err());
                 assert!(crate::codex_models::cached_models().is_empty());
 
@@ -917,6 +918,8 @@ fn a_remembered_model_list_is_only_for_a_provider_that_cannot_be_asked() {
                 };
                 save("one", "of-one");
                 save("two", "of-two");
+                assert!(crate::codex_models::restore_saved());
+                assert!(crate::codex_models::cached_models().contains_key("chatgpt/of-one"));
                 assert!(crate::codex_models::refresh().await.is_err());
                 assert!(
                     crate::codex_models::cached_models().is_empty(),
@@ -941,6 +944,70 @@ fn a_remembered_model_list_is_only_for_a_provider_that_cannot_be_asked() {
                 let _offline = EnvGuard::set("GROK_CODEX_AUTH_BASE_URL", "http://127.0.0.1:9");
                 assert!(crate::codex_models::refresh().await.is_err());
                 assert!(crate::codex_models::cached_models().contains_key("chatgpt/of-one"));
+            });
+        },
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn a_saved_model_list_answers_before_the_provider_does() {
+    // WHY: every conversation is a new process, and each one kept its client waiting for two providers before
+    // it answered `initialize`. A session still needs the provider's answer to tell a retired model.
+    isolated(
+        "agent::account_routing::tests::a_saved_model_list_answers_before_the_provider_does",
+        || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}", listener.local_addr().unwrap());
+                let answer = std::sync::Arc::new(tokio::sync::Notify::new());
+                let list = |slug: &str| {
+                    serde_json::json!({"models": [{"slug": slug, "visibility": "list"}]})
+                };
+                let (gate, fresh) = (answer.clone(), list("fresh"));
+                let server = tokio::spawn(
+                    axum::serve(
+                        listener,
+                        axum::Router::new().route(
+                            "/models",
+                            axum::routing::get(move || async move {
+                                gate.notified().await;
+                                axum::Json(fresh)
+                            }),
+                        ),
+                    )
+                    .into_future(),
+                );
+                let fixture = NamedAccounts::new(&url);
+                let path = fixture.store.credential_path("one").unwrap();
+                let identity = crate::codex_auth::load_credentials_at(&path)
+                    .unwrap()
+                    .unwrap()
+                    .identity();
+                let saved = crate::accounts::SavedModelList {
+                    identity,
+                    body: list("saved"),
+                };
+                fixture.store.save_model_list("one", &saved).unwrap();
+
+                let manager = crate::agent::remote_config::ModelsManager::default();
+                manager.load_subscription_models().await;
+                assert!(manager.models().contains_key("chatgpt/saved"));
+
+                let mut settled = std::pin::pin!(manager.subscription_models_settled());
+                assert!(
+                    futures::poll!(settled.as_mut()).is_pending(),
+                    "a session must not decide on the old list"
+                );
+                answer.notify_one();
+                settled.await;
+                assert!(manager.models().contains_key("chatgpt/fresh"));
+                assert!(!manager.models().contains_key("chatgpt/saved"));
+                server.abort();
             });
         },
     );

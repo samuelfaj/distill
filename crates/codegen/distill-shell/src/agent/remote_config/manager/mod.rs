@@ -72,6 +72,8 @@ struct Inner {
     catalog_progress: tokio::sync::watch::Sender<CatalogProgress>,
     /// Set once the user explicitly picks a model (`/model`); guards the first-catalog reselect from clobbering that choice.
     user_selected_model: AtomicBool,
+    /// Background refreshes of the ChatGPT and Claude lists. Always closed, so waiting on it ends when none is running.
+    subscription_refreshes: tokio_util::task::TaskTracker,
 }
 
 /// Clears an in-flight flag on drop so a panicking task can't wedge future refreshes.
@@ -203,6 +205,8 @@ impl ModelsManagerBuilder {
         // per micro-action, and an explicit `/effort <level>` turns it off for
         // the session (the last level then stays the fallback).
         let current_effort_auto = self.cfg.jev.effort_auto.unwrap_or(true);
+        let subscription_refreshes = tokio_util::task::TaskTracker::new();
+        subscription_refreshes.close();
         ModelsManager {
             inner: Arc::new(Inner {
                 catalog: RwLock::new(CatalogState {
@@ -226,6 +230,7 @@ impl ModelsManagerBuilder {
                 model_switch_watch: tokio::sync::watch::channel(0u64).0,
                 catalog_progress: tokio::sync::watch::channel(CatalogProgress::Pending).0,
                 user_selected_model: AtomicBool::new(false),
+                subscription_refreshes,
             }),
         }
     }
@@ -957,6 +962,29 @@ impl ModelsManager {
         if let Err(error) = claude {
             tracing::warn!(%error, "Claude model catalog refresh failed");
         }
+        self.apply_subscription_models();
+    }
+
+    /// Gives `initialize` the signed-in ChatGPT and Claude accounts' models.
+    /// The lists an earlier process saved answer at once and the providers are asked in the background; a list that was never saved is waited for.
+    pub(crate) async fn load_subscription_models(&self) {
+        let saved = crate::codex_models::restore_saved() && crate::claude_models::restore_saved();
+        if !saved {
+            return self.refresh_chatgpt_models().await;
+        }
+        self.apply_subscription_models();
+        let mgr = self.clone();
+        self.inner
+            .subscription_refreshes
+            .spawn(async move { mgr.refresh_chatgpt_models().await });
+    }
+
+    /// Wait until the providers have answered the refresh [`Self::load_subscription_models`] left running.
+    pub(crate) async fn subscription_models_settled(&self) {
+        self.inner.subscription_refreshes.wait().await;
+    }
+
+    fn apply_subscription_models(&self) {
         let config = self.inner.cfg.read().clone();
         if self.inner.user_selected_model.load(Ordering::Relaxed) {
             self.apply_config(config);

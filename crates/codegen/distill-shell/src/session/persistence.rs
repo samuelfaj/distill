@@ -35,6 +35,7 @@ use crate::session::storage::{JsonlStorageAdapter, StorageAdapter};
 use crate::session::visibility::ClassifiedSessionKind;
 use crate::tools::todo::TodoState;
 use crate::util::distill_home::distill_home;
+use crate::util::housekeeping;
 use agent_client_protocol as acp;
 use distill_acp_lib::AcpAgentGatewaySender as GatewaySender;
 use distill_sampling_types::ReasoningEffort;
@@ -3479,11 +3480,13 @@ pub async fn delete_closed_side_session(info: &Info) {
     }
 }
 
-/// Delete any `side` sessions left on disk by a crash. Runs once at startup.
+/// Delete any `side` sessions left on disk by a crash. Called at startup, runs once a day.
 pub async fn sweep_orphan_side_sessions() {
-    let adapter = crate::session::storage::JsonlStorageAdapter::with_root(
-        crate::util::distill_home::distill_home(),
-    );
+    let home = crate::util::distill_home::distill_home();
+    if !housekeeping::claim(&home, "orphan-side-sessions", housekeeping::DAY) {
+        return;
+    }
+    let adapter = crate::session::storage::JsonlStorageAdapter::with_root(home);
     match adapter
         .sweep_sessions_of_kind(crate::session::visibility::SIDE_SESSION_KIND)
         .await
@@ -3516,53 +3519,52 @@ pub async fn list_recent_summaries(limit: usize) -> io::Result<Vec<Summary>> {
 
 // Session folder TTL cleanup
 
-static CLEANUP_SESSIONS_ONCE: std::sync::Once = std::sync::Once::new();
-
 const DEFAULT_CLEANUP_TTL_DAYS: u32 = 30;
 
 /// The only files swept inside a live session: everything else there is a write-once artifact
 /// `updates.jsonl` still references, so its own age says nothing about whether it is needed.
 const SWEPT_BLOB_DIRS: [&str; 4] = ["images", "videos", "downloads", "terminal"];
 
-/// Once per process: removes sessions idle longer than `ttl_days` whole and prunes stale
+/// Once a day: removes sessions idle longer than `ttl_days` whole and prunes stale
 /// `SWEPT_BLOB_DIRS` files from the rest. `live_session_dir` is being created or attached by the
 /// caller, so it is never removed whole, but its blob dirs are pruned like any other session's.
 /// Callers `mark_session_live` first so other processes do not judge the dir idle mid-attach.
+/// Memory traces go at the same age.
 #[tracing::instrument(skip_all)]
 pub(crate) fn cleanup_stale_sessions(live_session_dir: &Path) {
-    CLEANUP_SESSIONS_ONCE.call_once(|| {
-        let ttl_days = resolve_cleanup_ttl_days();
-        let sessions_root = distill_home().join("sessions");
+    let home = distill_home();
+    if !housekeeping::claim(&home, "stale-sessions", housekeeping::DAY) {
+        return;
+    }
+    let ttl_days = resolve_cleanup_ttl_days();
+    let sessions_root = home.join("sessions");
 
-        tracing::info!(
-            target: "distill_shell::session::persistence",
-            sessions_root = %sessions_root.display(),
-            ttl_days,
-            live = %live_session_dir.display(),
-            "SESSION_CLEANUP_START: scanning for stale sessions"
-        );
+    tracing::info!(
+        target: "distill_shell::session::persistence",
+        sessions_root = %sessions_root.display(),
+        ttl_days,
+        live = %live_session_dir.display(),
+        "SESSION_CLEANUP_START: scanning for stale sessions"
+    );
 
-        let stats = cleanup_stale_sessions_inner(
-            &sessions_root,
-            ttl_days,
-            live_session_dir,
-            CleanupLevel::SessionsRoot,
-        );
+    let mut stats = cleanup_stale_sessions_inner(
+        &sessions_root,
+        ttl_days,
+        live_session_dir,
+        CleanupLevel::SessionsRoot,
+        |metadata| metadata.created().ok(),
+    );
+    prune_dir(&home.join("memtrace"), ttl_days, &mut stats);
 
-        tracing::info!(
-            target: "distill_shell::session::persistence",
-            sessions_root = %sessions_root.display(),
-            files_deleted = stats.files_deleted,
-            dirs_removed = stats.dirs_removed,
-            sessions_removed = stats.sessions_removed,
-            errors = stats.errors,
-            "SESSION_CLEANUP_DONE"
-        );
-    });
-}
-
-pub(crate) fn session_sweep_done() -> bool {
-    CLEANUP_SESSIONS_ONCE.is_completed()
+    tracing::info!(
+        target: "distill_shell::session::persistence",
+        sessions_root = %sessions_root.display(),
+        files_deleted = stats.files_deleted,
+        dirs_removed = stats.dirs_removed,
+        sessions_removed = stats.sessions_removed,
+        errors = stats.errors,
+        "SESSION_CLEANUP_DONE"
+    );
 }
 
 /// Bumps `summary.json`'s mtime so `session_last_activity` sees the attach that is about to
@@ -3633,11 +3635,13 @@ enum CleanupLevel {
 
 /// Stray files at these two levels (`session_search.sqlite`, `prompt_history.jsonl`) keep the
 /// per-file mtime rule; dot entries are the `.cwd` markers.
+/// `created` is `None` where the filesystem records no creation time.
 fn cleanup_stale_sessions_inner(
     root: &Path,
     ttl_days: u32,
     live_session_dir: &Path,
     level: CleanupLevel,
+    created: fn(&std::fs::Metadata) -> Option<std::time::SystemTime>,
 ) -> CleanupStats {
     let mut stats = CleanupStats::default();
 
@@ -3682,6 +3686,7 @@ fn cleanup_stale_sessions_inner(
                         ttl_days,
                         live_session_dir,
                         CleanupLevel::Cwd,
+                        created,
                     );
                     let removed_session = child.sessions_removed > 0;
                     stats.absorb(child);
@@ -3696,6 +3701,10 @@ fn cleanup_stale_sessions_inner(
                     }
                 }
                 CleanupLevel::Cwd => {
+                    // A dir this young holds nothing stale yet, so its files are not even listed
+                    if created(&metadata).is_some_and(|created| !is_stale(created, ttl_days)) {
+                        continue;
+                    }
                     if path == live_session_dir {
                         // Interactive grok usually has one session and it is this one, so
                         // skipping the prune here would mean its media never ages out
@@ -3761,25 +3770,33 @@ fn cleanup_session_dir(session_dir: &Path, ttl_days: u32) -> CleanupStats {
 /// Never rmdir: `SessionFileWriter::save` may sit between its `create_dir_all` and `persist`.
 fn prune_blob_dirs(session_dir: &Path, ttl_days: u32, stats: &mut CleanupStats) {
     for dir_name in SWEPT_BLOB_DIRS {
-        let Ok(entries) = std::fs::read_dir(session_dir.join(dir_name)) else {
+        prune_dir(&session_dir.join(dir_name), ttl_days, stats);
+    }
+}
+
+/// Deletes the regular files of `dir` older than `ttl_days`. What a symlinked `dir` holds is not ours, as with a symlinked session.
+fn prune_dir(dir: &Path, ttl_days: u32, stats: &mut CleanupStats) {
+    if dir.is_symlink() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry_result in entries {
+        let Ok(entry) = entry_result else {
+            stats.errors += 1;
             continue;
         };
-        for entry_result in entries {
-            let Ok(entry) = entry_result else {
-                stats.errors += 1;
-                continue;
-            };
-            let path = entry.path();
-            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-                stats.errors += 1;
-                continue;
-            };
-            if metadata.file_type().is_file()
-                && let Ok(mtime) = metadata.modified()
-                && is_stale(mtime, ttl_days)
-            {
-                remove_stale_file(&path, stats);
-            }
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            stats.errors += 1;
+            continue;
+        };
+        if metadata.file_type().is_file()
+            && let Ok(mtime) = metadata.modified()
+            && is_stale(mtime, ttl_days)
+        {
+            remove_stale_file(&path, stats);
         }
     }
 }

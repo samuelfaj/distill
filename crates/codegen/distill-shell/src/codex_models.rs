@@ -20,7 +20,8 @@ use crate::codex_auth::{self, CodexAuthIdentity};
 struct Catalog {
     identity: CodexAuthIdentity,
     base_url: String,
-    fetched_at: Instant,
+    /// `None` for a list restored from an earlier process: it stands only until the provider has been asked.
+    fetched_at: Option<Instant>,
     models: IndexMap<String, ModelEntry>,
 }
 
@@ -57,6 +58,40 @@ pub(crate) fn cached_models() -> IndexMap<String, ModelEntry> {
         .unwrap_or_default()
 }
 
+/// Offers the list the first signed-in account returned to an earlier process, without asking the provider.
+/// `false` when an account is signed in and no such list exists, so only [`refresh`] can tell its models.
+pub(crate) fn restore_saved() -> bool {
+    if !cached_models().is_empty() {
+        return true;
+    }
+    let store = AccountStore::default();
+    let Ok(accounts) = catalog_accounts(&store) else {
+        return false;
+    };
+    let signed_in = accounts.iter().find_map(|(id, path)| {
+        let credentials = codex_auth::load_credentials_at(path).ok().flatten()?;
+        Some((id, credentials.identity()))
+    });
+    let Some((id, identity)) = signed_in else {
+        return true;
+    };
+    let base_url = codex_auth::inference_base_url();
+    let Some(models) = store
+        .saved_model_list(id, &identity)
+        .and_then(|body| convert_list(body, &base_url).ok())
+        .filter(|models| !models.is_empty())
+    else {
+        return false;
+    };
+    *CATALOG.write() = Some(Catalog {
+        identity,
+        base_url,
+        fetched_at: None,
+        models,
+    });
+    true
+}
+
 /// Account-scoped, short-lived memory cache. Never writes into the Grok catalog. When the provider cannot be
 /// asked, a still-connected account keeps the last list it returned; one the provider refused does not.
 pub(crate) async fn refresh() -> anyhow::Result<()> {
@@ -84,7 +119,9 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
         if CATALOG.read().as_ref().is_some_and(|catalog| {
             catalog.identity == identity
                 && catalog.base_url == base_url
-                && catalog.fetched_at.elapsed() < Duration::from_secs(300)
+                && catalog
+                    .fetched_at
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(300))
         }) {
             return Ok(());
         }
@@ -116,7 +153,7 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
             *CATALOG.write() = Some(Catalog {
                 identity,
                 base_url,
-                fetched_at: Instant::now(),
+                fetched_at: Some(Instant::now()),
                 models,
             });
             return Ok(());
@@ -132,7 +169,7 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
     let in_memory = CATALOG
         .read()
         .as_ref()
-        .filter(|catalog| catalog.base_url == base_url)
+        .filter(|catalog| catalog.base_url == base_url && catalog.fetched_at.is_some())
         .map(|catalog| catalog.identity.clone());
     if !unanswered
         .clone()
@@ -145,11 +182,14 @@ pub(crate) async fn refresh() -> anyhow::Result<()> {
         *CATALOG.write() = Some(Catalog {
             identity,
             base_url,
-            fetched_at: Instant::now(),
+            fetched_at: Some(Instant::now()),
             models,
         });
     }
     if let Some(error) = last_error {
+        CATALOG
+            .write()
+            .take_if(|catalog| catalog.fetched_at.is_none());
         return Err(error);
     }
     *CATALOG.write() = None;

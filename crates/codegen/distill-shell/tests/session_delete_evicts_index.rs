@@ -60,6 +60,7 @@ fn title_for(id: &str) -> String {
 }
 
 async fn finds(index: &SearchIndexManager, root: &std::path::Path, id: &str) -> bool {
+    index.refresh(root.to_path_buf()).await;
     let req = SessionSearchRequest {
         query: title_for(id),
         cwd: None,

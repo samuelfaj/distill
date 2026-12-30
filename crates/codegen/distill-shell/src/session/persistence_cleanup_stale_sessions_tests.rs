@@ -4,7 +4,9 @@ use std::time::{Duration, SystemTime};
 use filetime::FileTime;
 use tempfile::TempDir;
 
-use super::{CleanupLevel, CleanupStats, cleanup_stale_sessions_inner, mark_session_live};
+use super::{
+    CleanupLevel, CleanupStats, cleanup_stale_sessions_inner, mark_session_live, prune_dir,
+};
 
 const TTL_DAYS: u32 = 30;
 
@@ -27,8 +29,9 @@ fn write_session(root: &Path, cwd: &str, id: &str, age: FileTime) -> PathBuf {
     dir
 }
 
+/// The dirs were created moments ago by the test, so the sweep must not get to see that.
 fn sweep(root: &Path, live: &Path) -> CleanupStats {
-    cleanup_stale_sessions_inner(root, TTL_DAYS, live, CleanupLevel::SessionsRoot)
+    cleanup_stale_sessions_inner(root, TTL_DAYS, live, CleanupLevel::SessionsRoot, |_| None)
 }
 
 fn no_live() -> PathBuf {
@@ -249,6 +252,54 @@ fn emptied_cwd_dir_is_removed_only_after_a_session_removal() {
     assert!(tmp.path().join("kept/fresh/summary.json").is_file());
     assert!(!hashed.join("idle").exists());
     assert!(hashed.join(".cwd").is_file());
+}
+
+/// Most of what the sweep walks is younger than the limit, and opening each of those dirs is what made it expensive.
+#[test]
+fn a_session_dir_younger_than_the_limit_is_not_opened() {
+    let tmp = TempDir::new().unwrap();
+    // The files are old on purpose: a sweep that opened the dir would remove it
+    let session = write_session(tmp.path(), "cwd", "s1", days_ago(40));
+    let sweep_created = |created| {
+        cleanup_stale_sessions_inner(
+            tmp.path(),
+            TTL_DAYS,
+            &no_live(),
+            CleanupLevel::SessionsRoot,
+            created,
+        )
+    };
+
+    assert_eq!(
+        CleanupStats::default(),
+        sweep_created(|_| Some(SystemTime::now()))
+    );
+    assert!(session.is_dir());
+
+    let stats = sweep_created(|_| Some(SystemTime::now() - Duration::from_secs(31 * 86_400)));
+    assert_eq!(1, stats.sessions_removed);
+    assert!(!session.exists());
+}
+
+/// Every process leaves a memory trace, and nothing ever deleted one.
+#[cfg(unix)]
+#[test]
+fn old_files_of_a_folder_go_unless_the_folder_is_a_symlink() {
+    let home = TempDir::new().unwrap();
+    let traces = home.path().join("memtrace");
+    write(&traces.join("1-1.jsonl"), days_ago(40));
+    write(&traces.join("2-2.jsonl"), days_ago(1));
+    let link = home.path().join("link");
+    std::os::unix::fs::symlink(&traces, &link).unwrap();
+
+    let mut stats = CleanupStats::default();
+    prune_dir(&link, TTL_DAYS, &mut stats);
+    assert_eq!(CleanupStats::default(), stats);
+
+    prune_dir(&traces, TTL_DAYS, &mut stats);
+    assert_eq!((1, 0), (stats.files_deleted, stats.errors));
+    assert!(!traces.join("1-1.jsonl").exists());
+    assert!(traces.join("2-2.jsonl").is_file());
 }
 
 #[cfg(unix)]

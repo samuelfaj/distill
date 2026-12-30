@@ -171,6 +171,7 @@ impl SessionSearchIndex {
                 DROP TRIGGER IF EXISTS session_docs_au;
                 DROP TABLE IF EXISTS session_docs_fts;
                 DROP TABLE IF EXISTS session_docs;
+                DROP TABLE IF EXISTS session_doc_sources;
                 ",
             )?;
             tx.execute(
@@ -200,6 +201,12 @@ impl SessionSearchIndex {
                 title TEXT NOT NULL,
                 content TEXT NOT NULL,
                 content_hash TEXT NOT NULL
+            );
+
+            -- What each row was extracted from. A side table, so binaries that do not know it keep sharing the index.
+            CREATE TABLE IF NOT EXISTS session_doc_sources (
+                session_id TEXT PRIMARY KEY,
+                stamp TEXT NOT NULL
             );
 
             -- FTS only indexes title + content (searchable columns).
@@ -291,7 +298,36 @@ impl SessionSearchIndex {
             "DELETE FROM session_docs WHERE session_id = ?1",
             params![session_id],
         )?;
+        self.db.execute(
+            "DELETE FROM session_doc_sources WHERE session_id = ?1",
+            params![session_id],
+        )?;
         Ok(())
+    }
+
+    /// Record what the row of `session_id` was extracted from (see [`crate::doc::source_stamp`]).
+    pub(crate) fn set_source_stamp(
+        &self,
+        session_id: &str,
+        stamp: &str,
+    ) -> Result<(), rusqlite::Error> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO session_doc_sources(session_id, stamp) VALUES (?1, ?2)",
+            params![session_id, stamp],
+        )?;
+        Ok(())
+    }
+
+    /// The recorded stamp of every indexed session. A stamp whose row is gone is left out, so it cannot vouch for a missing row.
+    pub(crate) fn source_stamps(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>, rusqlite::Error> {
+        let mut stmt = self.db.prepare(
+            "SELECT session_id, stamp FROM session_doc_sources AS source
+             WHERE EXISTS (SELECT 1 FROM session_docs WHERE session_id = source.session_id)",
+        )?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
     }
 
     /// Return the stored content_hash for a session, if any.

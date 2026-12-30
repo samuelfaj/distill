@@ -14,8 +14,9 @@ use agent_client_protocol as acp;
 
 use super::relocation::RelocationView;
 use super::{
-    RawLinePeek, RawParamsPeek, RawUpdatePeek, SessionUpdate, SessionUpdateEnvelope,
-    filter_rewind_lines, replay_updates_path_in_dir, strip_context_wrappers,
+    RawLinePeek, RawParamsPeek, RawUpdatePeek, RewindStep, SessionUpdate, SessionUpdateEnvelope,
+    filter_rewind_by, filter_rewind_lines, replay_updates_path_in_dir, rewind_step_for_line,
+    strip_context_wrappers,
 };
 use crate::extensions::notification::SessionNotification;
 use crate::extensions::notification::SessionUpdate as XaiUpdate;
@@ -371,45 +372,62 @@ fn rewind_filtered_live(raw: &str) -> Vec<&str> {
     filter_rewind_lines(raw.lines().filter(|l| !l.trim().is_empty()).collect())
 }
 
-/// Unpaired spawns across the rewind-filtered timeline.
+/// What a persisted line says about a subagent's lifetime.
+enum SubagentStep {
+    Spawned(UnfinishedSubagent),
+    Finished { subagent_id: String },
+}
+
 /// The substring pre-filter keeps non-subagent lines off the JSON path.
-pub(crate) fn collect_unfinished_subagents(filtered: &[&str]) -> Vec<UnfinishedSubagent> {
+fn subagent_step(line: &str) -> Option<SubagentStep> {
+    if !line.contains("subagent_spawned") && !line.contains("subagent_finished") {
+        return None;
+    }
+    let raw = serde_json::from_str::<RawLinePeek<'_>>(line)
+        .ok()
+        .and_then(|e| e.params.map(|p| p.get()))
+        .unwrap_or(line);
+    match serde_json::from_str::<SessionNotification>(raw)
+        .ok()?
+        .update
+    {
+        XaiUpdate::SubagentSpawned {
+            subagent_id,
+            attempt_id,
+            child_session_id,
+            ..
+        } => Some(SubagentStep::Spawned(UnfinishedSubagent {
+            subagent_id,
+            attempt_id,
+            child_session_id,
+        })),
+        XaiUpdate::SubagentFinished { subagent_id, .. } => {
+            Some(SubagentStep::Finished { subagent_id })
+        }
+        _ => None,
+    }
+}
+
+/// Unpaired spawns across the rewind-filtered timeline.
+fn unfinished_subagents(steps: impl Iterator<Item = SubagentStep>) -> Vec<UnfinishedSubagent> {
     let mut pending: std::collections::BTreeMap<String, UnfinishedSubagent> =
         std::collections::BTreeMap::new();
-    for line in filtered {
-        if !line.contains("subagent_spawned") && !line.contains("subagent_finished") {
-            continue;
-        }
-        let raw = serde_json::from_str::<RawLinePeek<'_>>(line)
-            .ok()
-            .and_then(|e| e.params.map(|p| p.get()))
-            .unwrap_or(line);
-        let Ok(notification) = serde_json::from_str::<SessionNotification>(raw) else {
-            continue;
-        };
-        match notification.update {
-            XaiUpdate::SubagentSpawned {
-                subagent_id,
-                attempt_id,
-                child_session_id,
-                ..
-            } => {
-                pending.insert(
-                    subagent_id.clone(),
-                    UnfinishedSubagent {
-                        subagent_id,
-                        attempt_id,
-                        child_session_id,
-                    },
-                );
+    for step in steps {
+        match step {
+            SubagentStep::Spawned(subagent) => {
+                pending.insert(subagent.subagent_id.clone(), subagent);
             }
-            XaiUpdate::SubagentFinished { subagent_id, .. } => {
+            SubagentStep::Finished { subagent_id } => {
                 pending.remove(&subagent_id);
             }
-            _ => {}
         }
     }
     pending.into_values().collect()
+}
+
+#[cfg(test)]
+pub(crate) fn collect_unfinished_subagents(filtered: &[&str]) -> Vec<UnfinishedSubagent> {
+    unfinished_subagents(filtered.iter().filter_map(|line| subagent_step(line)))
 }
 
 /// The raw `_meta` object of a persisted line, if any, without allocating a `serde_json::Value`.
@@ -449,79 +467,160 @@ pub(crate) fn line_is_dropped_on_replay(line: &str) -> bool {
     line_is_available_commands_update(line) || line_is_in_progress_tool_call_update(line)
 }
 
-/// Extract `_meta.totalTokens` from a persisted update line without allocating a `serde_json::Value`.
-fn line_total_tokens(line: &str) -> Option<u64> {
-    if !line.contains(TOTAL_TOKENS_KEY) {
-        return None;
-    }
+/// Extract `totalTokens` from a line's `_meta` without allocating a `serde_json::Value`.
+fn meta_total_tokens(meta: &serde_json::value::RawValue) -> Option<u64> {
     #[derive(serde::Deserialize)]
     struct TokensPeek {
         #[serde(rename = "totalTokens")]
         total_tokens: Option<u64>,
     }
-    serde_json::from_str::<TokensPeek>(line_meta(line)?.get())
+    serde_json::from_str::<TokensPeek>(meta.get())
         .ok()
         .and_then(|t| t.total_tokens)
 }
 
-/// This line's `_meta.eventId`, if any. Cheap peek (no `Value`).
-fn line_event_id(line: &str) -> Option<std::borrow::Cow<'_, str>> {
-    if !line.contains(EVENT_ID_KEY) {
-        return None;
-    }
+/// A line's `_meta.eventId`, if any. Cheap peek (no `Value`).
+fn meta_event_id(meta: &serde_json::value::RawValue) -> Option<std::borrow::Cow<'_, str>> {
     #[derive(serde::Deserialize)]
     struct EventIdPeek<'a> {
         #[serde(rename = "eventId", borrow)]
         event_id: Option<std::borrow::Cow<'a, str>>,
     }
-    serde_json::from_str::<EventIdPeek<'_>>(line_meta(line)?.get())
+    serde_json::from_str::<EventIdPeek<'_>>(meta.get())
         .ok()
         .and_then(|e| e.event_id)
 }
 
-fn line_has_event_id(line: &str, cursor_id: &str) -> bool {
-    line_event_id(line).as_deref() == Some(cursor_id)
+/// Where one line is in a transcript.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LineSpan {
+    start: u64,
+    len: usize,
+}
+
+/// Read a transcript one line at a time and keep what `peek` makes of each live line, plus the bytes read.
+/// Blank lines and rewound branches are left out. The text itself is never held: a long session's transcript is hundreds of megabytes.
+pub(crate) fn peek_live_lines<T>(
+    mut reader: impl io::BufRead,
+    mut peek: impl FnMut(&str, LineSpan) -> T,
+) -> io::Result<(Vec<T>, u64)> {
+    let mut lines: Vec<(RewindStep, T)> = Vec::new();
+    let mut offset = 0u64;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let read = reader.read_until(b'\n', &mut buf)?;
+        if read == 0 {
+            break;
+        }
+        let start = offset;
+        offset += read as u64;
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            tracing::debug!(start, "skipping undecodable transcript line");
+            continue;
+        };
+        let line = line.trim_end_matches(['\n', '\r']);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let span = LineSpan {
+            start,
+            len: line.len(),
+        };
+        lines.push((rewind_step_for_line(line), peek(line, span)));
+    }
+    let live = filter_rewind_by(lines, |(step, _)| *step);
+    Ok((live.into_iter().map(|(_, kept)| kept).collect(), offset))
+}
+
+/// Reads planned lines back from their transcript, in ascending order.
+pub(crate) struct SpanReader<R> {
+    reader: io::BufReader<R>,
+    position: u64,
+    line: Vec<u8>,
+}
+
+impl<R: io::Read + io::Seek> SpanReader<R> {
+    pub(crate) fn new(mut transcript: R) -> io::Result<Self> {
+        transcript.rewind()?;
+        Ok(Self {
+            reader: io::BufReader::new(transcript),
+            position: 0,
+            line: Vec::new(),
+        })
+    }
+
+    pub(crate) fn read(&mut self, span: LineSpan) -> io::Result<&str> {
+        let skip = i64::try_from(span.start - self.position).map_err(io::Error::other)?;
+        self.reader.seek_relative(skip)?;
+        self.line.resize(span.len, 0);
+        io::Read::read_exact(&mut self.reader, &mut self.line)?;
+        self.position = span.start + span.len as u64;
+        std::str::from_utf8(&self.line).map_err(io::Error::other)
+    }
+}
+
+/// [`PreparedReplay`] without the text: the lines are where the transcript has them.
+pub(crate) struct ReplayPlan {
+    pub(crate) lines: Vec<LineSpan>,
+    pub(crate) mark_replay: bool,
+    pub(crate) last_tokens: u64,
+    pub(crate) max_event_seq: Option<u64>,
+    pub(crate) total_live: usize,
+    pub(crate) unfinished_subagents: Vec<UnfinishedSubagent>,
+    /// Bytes of the transcript this plan covers.
+    pub(crate) end_offset: u64,
+}
+
+/// What planning keeps of one live line.
+struct PlannedLine {
+    span: LineSpan,
+    is_dropped: bool,
+    has_event_id: bool,
+    is_cursor: bool,
+    event_seq: Option<u64>,
+    total_tokens: Option<u64>,
+    subagent: Option<Box<SubagentStep>>,
+}
+
+impl PlannedLine {
+    fn new(line: &str, span: LineSpan, cursor: Option<&str>) -> Self {
+        let has_meta = line.contains(EVENT_ID_KEY) || line.contains(TOTAL_TOKENS_KEY);
+        let meta = has_meta.then(|| line_meta(line)).flatten();
+        let event_id = meta.and_then(meta_event_id);
+        Self {
+            span,
+            is_dropped: line_is_dropped_on_replay(line),
+            has_event_id: event_id.is_some(),
+            is_cursor: event_id.is_some() && event_id.as_deref() == cursor,
+            event_seq: event_id
+                .as_deref()
+                .and_then(|id| id.rsplit('-').next())
+                .and_then(|seq| seq.parse().ok()),
+            total_tokens: meta.and_then(meta_total_tokens),
+            subagent: subagent_step(line).map(Box::new),
+        }
+    }
 }
 
 /// Rewind-filter, resolve the reconnect cursor, drop redundant command catalogs and InProgress tool_call_updates, and scan `totalTokens`.
 /// The cursor is resolved before dropping ACUs / InProgress lines: an idle client often reconnects with one of those `eventId`s as its cursor.
 /// Resolving against the inclusive set keeps reconnect incremental instead of a full replay.
-#[doc(hidden)]
-pub fn prepare_replay_lines<'a>(contents: &'a str, cursor: Option<&str>) -> PreparedReplay<'a> {
-    let filtered = filter_rewind_lines(contents.lines().filter(|l| !l.trim().is_empty()).collect());
-
-    let mut max_event_seq: Option<u64> = None;
-    for line in &filtered {
-        if line.contains("eventId")
-            && let Ok(env) = serde_json::from_str::<RawLinePeek<'_>>(line)
-            && let Some(raw) = env.params.map(|p| p.get())
-            && let Ok(pp) = serde_json::from_str::<RawParamsPeek<'_>>(raw)
-            && let Some(meta_raw) = pp.meta
-            && let Ok(meta) = serde_json::from_str::<serde_json::Value>(meta_raw.get())
-            && let Some(seq) = meta
-                .get("eventId")
-                .and_then(|v| v.as_str())
-                .and_then(|s| s.rsplit('-').next())
-                .and_then(|c| c.parse::<u64>().ok())
-        {
-            max_event_seq = Some(max_event_seq.map_or(seq, |m| m.max(seq)));
-        }
-    }
-
-    let last_tokens = filtered
-        .iter()
-        .rev()
-        .find_map(|l| line_total_tokens(l))
-        .unwrap_or(0);
+pub(crate) fn plan_replay(
+    transcript: impl io::BufRead,
+    cursor: Option<&str>,
+) -> io::Result<ReplayPlan> {
+    let (mut live, end_offset) = peek_live_lines(transcript, |line, span| {
+        PlannedLine::new(line, span, cursor)
+    })?;
 
     let cursor_pos = cursor
-        .and_then(|id| filtered.iter().rposition(|l| line_has_event_id(l, id)))
+        .and_then(|_| live.iter().rposition(|line| line.is_cursor))
         .filter(|&pos| {
-            let bounded = filtered
-                .get(pos + 1..)
-                .unwrap_or(&[])
+            let bounded = live
                 .iter()
-                .all(|l| line_is_dropped_on_replay(l) || line_event_id(l).is_some());
+                .skip(pos + 1)
+                .all(|line| line.is_dropped || line.has_event_id);
             if !bounded {
                 tracing::warn!(
                     "replay: post-cursor tail contains eventId-less lines; full replay instead"
@@ -529,28 +628,47 @@ pub fn prepare_replay_lines<'a>(contents: &'a str, cursor: Option<&str>) -> Prep
             }
             bounded
         });
-    let mark_replay = cursor_pos.is_none();
     let start = cursor_pos.map_or(0, |pos| pos + 1);
 
-    let mut lines: Vec<&str> = Vec::with_capacity(filtered.len().saturating_sub(start));
-    let mut total_live = 0usize;
-    for (i, &line) in filtered.iter().enumerate() {
-        if line_is_dropped_on_replay(line) {
-            continue;
-        }
-        total_live += 1;
-        if i >= start {
-            lines.push(line);
-        }
-    }
+    Ok(ReplayPlan {
+        mark_replay: cursor_pos.is_none(),
+        last_tokens: live
+            .iter()
+            .rev()
+            .find_map(|line| line.total_tokens)
+            .unwrap_or(0),
+        max_event_seq: live.iter().filter_map(|line| line.event_seq).max(),
+        total_live: live.iter().filter(|line| !line.is_dropped).count(),
+        unfinished_subagents: unfinished_subagents(
+            live.iter_mut()
+                .filter_map(|line| line.subagent.take())
+                .map(|step| *step),
+        ),
+        lines: live
+            .iter()
+            .skip(start)
+            .filter(|line| !line.is_dropped)
+            .map(|line| line.span)
+            .collect(),
+        end_offset,
+    })
+}
 
+/// [`plan_replay`] over a transcript that is already in memory.
+#[doc(hidden)]
+pub fn prepare_replay_lines<'a>(contents: &'a str, cursor: Option<&str>) -> PreparedReplay<'a> {
+    let plan = plan_replay(contents.as_bytes(), cursor).expect("a slice reads without errors");
+    let line = |span: &LineSpan| {
+        let start = span.start as usize;
+        contents.get(start..start + span.len)
+    };
     PreparedReplay {
-        lines,
-        mark_replay,
-        last_tokens,
-        max_event_seq,
-        total_live,
-        unfinished_subagents: collect_unfinished_subagents(&filtered),
+        lines: plan.lines.iter().filter_map(line).collect(),
+        mark_replay: plan.mark_replay,
+        last_tokens: plan.last_tokens,
+        max_event_seq: plan.max_event_seq,
+        total_live: plan.total_live,
+        unfinished_subagents: plan.unfinished_subagents,
     }
 }
 

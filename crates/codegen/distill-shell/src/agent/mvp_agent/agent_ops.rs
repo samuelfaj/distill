@@ -564,6 +564,11 @@ impl MvpAgent {
     pub fn set_memory_config(&mut self, config: crate::config::MemoryConfig) {
         *self.memory_config.get_mut() = Some(config);
     }
+    /// Let a replay follow what the client has read (called when the agent
+    /// speaks over a byte stream; an in-process client needs no such count).
+    pub(crate) fn set_written_lines(&mut self, lines: tokio::sync::watch::Receiver<u64>) {
+        self.written_lines = Some(std::rc::Rc::new(super::replay::WrittenLines::new(lines)));
+    }
     /// Clone the memory configuration pinned by the next session or subagent spawn.
     pub(super) fn memory_config_snapshot(&self) -> Option<crate::config::MemoryConfig> {
         self.memory_config.borrow().clone()
@@ -2531,6 +2536,7 @@ impl MvpAgent {
             codebase_indexes: Arc::new(
                 parking_lot::Mutex::new(CodebaseIndexManager::new()),
             ),
+            written_lines: None,
             search_index: crate::session::storage::search::SharedSearchIndex::default(),
             worktree_type,
             restore_code,

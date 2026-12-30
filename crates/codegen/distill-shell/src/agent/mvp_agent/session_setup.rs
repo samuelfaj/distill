@@ -390,6 +390,7 @@ impl MvpAgent {
         &self,
         arguments: acp::NewSessionRequest,
     ) -> Result<acp::NewSessionResponse, acp::Error> {
+        let _release = crate::heap_profile::ReleaseWhenIdle;
         let session_started_at = std::time::Instant::now();
         reject_chat_kind_without_feature(arguments.meta.as_ref())?;
         let worker_override = crate::session::handle::new_session_worker_state();
@@ -1031,6 +1032,7 @@ impl MvpAgent {
         arguments: acp::LoadSessionRequest,
         op: AttachOperation,
     ) -> Result<acp::LoadSessionResponse, acp::Error> {
+        let _release = crate::heap_profile::ReleaseWhenIdle;
         let attach_started_at = std::time::Instant::now();
         let load_guard = self.begin_session_load(&arguments.session_id);
         reject_chat_kind_without_feature(arguments.meta.as_ref())?;

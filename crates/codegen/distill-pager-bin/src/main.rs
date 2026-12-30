@@ -10,13 +10,27 @@
 #[cfg(all(feature = "jemalloc", unix))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-#[cfg(all(feature = "jemalloc", feature = "release-dist", unix))]
+#[cfg(all(feature = "jemalloc", unix))]
 mod jemalloc_malloc_conf {
     /// jemalloc looks up `extern const char *malloc_conf`, a thin pointer, not a Rust `&[u8]` fat pointer.
     #[repr(transparent)]
     struct MallocConfPtr(*const u8);
     unsafe impl Sync for MallocConfPtr {}
-    static CONF: [u8; 63] = *b"prof:true,prof_active:false,lg_prof_sample:19,prof_final:false\0";
+    /// Tuned for a process that idles for days between bursts. The default of four arenas per core spreads a small heap
+    /// over dozens of half-empty ones, and freed pages stay resident for ten seconds of further allocation.
+    /// Four arenas keep up with ten threads that do nothing but parse and serialize JSON.
+    macro_rules! tuning {
+        () => {
+            "narenas:4,dirty_decay_ms:1000,muzzy_decay_ms:0,lg_tcache_max:12"
+        };
+    }
+    #[cfg(not(feature = "release-dist"))]
+    const CONF: &str = concat!(tuning!(), "\0");
+    #[cfg(feature = "release-dist")]
+    const CONF: &str = concat!(
+        tuning!(),
+        ",prof:true,prof_active:false,lg_prof_sample:19,prof_final:false\0"
+    );
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     #[used]
     #[unsafe(export_name = "malloc_conf")]
@@ -1952,6 +1966,7 @@ fn install_heap_profile_hooks() {
         set_prof_active: jemalloc_set_prof_active,
         dump_to_path: jemalloc_dump_to_path,
         prof_available: jemalloc_prof_available,
+        release_retained: purge_jemalloc_retained_pages,
     });
 }
 fn version_text(channel_label: &str) -> String {
@@ -3193,6 +3208,16 @@ mod tests {
     #[serial_test::serial(jemalloc_heap_profile)]
     fn jemalloc_stats_readable_after_epoch() {
         assert_stats_sane(jemalloc_heap_stats().expect("stats readable"));
+    }
+    /// The options reach jemalloc through a symbol the linker must keep; losing it silently brings back the default of
+    /// four arenas per core, about 100 MB more per idle process.
+    #[cfg(all(feature = "jemalloc", unix))]
+    #[test]
+    fn jemalloc_runs_with_the_idle_process_tuning() {
+        let narenas = unsafe { tikv_jemalloc_ctl::raw::read::<u32>(b"opt.narenas\0") };
+        assert_eq!(narenas.expect("opt.narenas"), 4);
+        let decay = unsafe { tikv_jemalloc_ctl::raw::read::<isize>(b"opt.dirty_decay_ms\0") };
+        assert_eq!(decay.expect("opt.dirty_decay_ms"), 1000);
     }
     #[cfg(all(feature = "jemalloc", unix))]
     #[test]

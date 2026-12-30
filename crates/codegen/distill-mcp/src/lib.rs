@@ -45,6 +45,7 @@ pub fn isolate_distill_home_for_tests() {
 pub mod acp_transport;
 mod auth_status;
 mod call_result;
+mod catalog;
 pub mod credentials;
 pub mod elicitation;
 mod generation;

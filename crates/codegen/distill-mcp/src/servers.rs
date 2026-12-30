@@ -14,6 +14,7 @@ use tokio::{
     process::{ChildStderr, Command},
     sync::{Mutex, Notify},
 };
+use tokio_util::sync::CancellationToken;
 
 use rmcp::{
     ClientHandler, ClientLifecycleMode, ClientServiceExt,
@@ -35,6 +36,7 @@ use rmcp::{
 pub use crate::auth_status::McpOauthDiscovery;
 use crate::auth_status::{HttpAuthDecision, decide_http_auth_from_disk};
 use crate::call_result::mcp_output_from_call_result;
+use crate::catalog::{CatalogSlot, ServerCatalog};
 pub use crate::generation::{Generation, Replacement, Superseded};
 use crate::oauth::OAUTH_DISCOVERY_TIMEOUT;
 use crate::oauth_config::McpOAuthConfig;
@@ -1166,6 +1168,10 @@ pub struct McpServerMetaConfig {
     /// Costs ~2× tokens per image. Default `false`. See `call_result::format_mcp_image`.
     #[serde(default)]
     pub expose_image_base64: Option<bool>,
+    /// How long a stdio server may go unused, in ms, before it is stopped until the next call. Overrides config.toml `idle_timeout_sec`.
+    /// Default 30 minutes. `0` starts the server with the session and keeps it running.
+    #[serde(default)]
+    pub idle_timeout_ms: Option<u64>,
 }
 
 /// Maps MCP server name to its per-server config overrides from `_meta.mcpConfig`.
@@ -1775,6 +1781,8 @@ impl McpErasedTool {
         ew: &distill_session_events::EventWriter,
         call_span: &tracing::Span,
     ) -> Result<rmcp::model::CallToolResult, distill_tool_runtime::ToolError> {
+        // Spans the rounds: while the user answers a question no request is on the wire
+        let _in_use = InUse::new(client);
         let tool_timeout = client.tool_timeout_for(&self.tool.name);
         let timeout_duration = std::time::Duration::from_secs(tool_timeout);
         let mut params = CallToolRequestParams::new(self.tool.name.clone());
@@ -1870,10 +1878,9 @@ impl McpErasedTool {
         is_timeout: &mut bool,
         ew: &distill_session_events::EventWriter,
     ) -> Result<rmcp::model::CallToolResponse, distill_tool_runtime::ToolError> {
-        let mcp_service = client
-            .ensure_initialized()
-            .await
-            .map_err(|e| distill_tool_runtime::ToolError::custom("process_manager", e.to_string()))?;
+        let mcp_service = client.service().await.map_err(|e| {
+            distill_tool_runtime::ToolError::custom("process_manager", e.to_string())
+        })?;
         match call_tool_cancel_aware(&mcp_service, params.clone(), timeout_duration).await {
             Ok(response) => Ok(response),
             Err(ServiceError::Timeout { .. }) => {
@@ -2810,6 +2817,8 @@ enum ProbeVerdict {
 
 enum PendingTransport {
     Stdio(Box<SafeTokioChildProcess>),
+    /// A stdio server that is not running. Starting it is part of the handshake, so unlike `Stdio` it can be tried again.
+    Launch(Box<StdioLaunch>),
     Http(HttpConfig),
     HttpAuth {
         config: HttpConfig,
@@ -2860,21 +2869,8 @@ pub enum ClientStateKind {
     Ready,
 }
 
-/// Classification used by [`crate::liveness::spawn_transport_liveness`].
-/// Only `Ready + transport closed` produces a `TransportClosed` ACP push.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LivenessCheck {
-    /// `Ready` + `is_transport_closed() == false`. Keep polling.
-    Healthy,
-    /// `Ready` + `is_transport_closed() == true`. Emit + exit.
-    TransportClosed,
-    /// Anything else (`Initializing`, `Pending`, `Empty`).
-    /// The watcher exits silently: the new state is being managed externally; if it returns to `Ready` the owner can start a new watcher.
-    Transient,
-}
-
 /// Events emitted by a live MCP client to its session-side dispatcher.
-/// [`crate::liveness::spawn_transport_liveness`], when an `is_healthy` poll observes the rmcp service loop shut down (`TransportClosed`); [`GrokClientHandler`] when the server pushes a notification we care about. Currently `notifications/tools/list_changed` and `notifications/resources/list_changed`; The session/managed-config layer when a server is added, removed, or successfully (re-)initialized.
+/// [`crate::liveness::spawn_transport_liveness`], when the connection ends (`TransportClosed`); [`GrokClientHandler`] when the server pushes a notification we care about. Currently `notifications/tools/list_changed` and `notifications/resources/list_changed`; The session/managed-config layer when a server is added, removed, or successfully (re-)initialized.
 /// Consumers fan these out to ACP `x.ai/mcp/server_status` after 50 ms of tumbling-window coalescing keyed by `(server, kind)`.
 #[derive(Debug, Clone)]
 pub enum McpClientEvent {
@@ -2894,6 +2890,8 @@ pub enum McpClientEvent {
     },
     /// Server pushed `notifications/tools/list_changed`.
     ToolsChanged { server: McpServerName },
+    /// A server started by a call offers something other than the catalog its tools were registered from.
+    CatalogChanged { server: McpServerName },
     /// Server pushed `notifications/resources/list_changed`.
     ResourcesChanged { server: McpServerName },
     ElicitationComplete {
@@ -2927,6 +2925,7 @@ pub enum McpClientEventKind {
     TransportClosed,
     HandshakeFailed,
     ToolsChanged,
+    CatalogChanged,
     ResourcesChanged,
     ElicitationComplete,
     Ready,
@@ -2943,6 +2942,7 @@ impl McpClientEvent {
             Self::TransportClosed { server, .. }
             | Self::HandshakeFailed { server, .. }
             | Self::ToolsChanged { server }
+            | Self::CatalogChanged { server }
             | Self::ResourcesChanged { server }
             | Self::ElicitationComplete { server, .. }
             | Self::Ready { server }
@@ -3007,6 +3007,7 @@ fn restorable_transport(pending: &PendingTransport) -> Option<PendingTransport> 
             server_id: server_id.clone(),
             invoker: invoker.clone(),
         }),
+        PendingTransport::Launch(launch) => Some(PendingTransport::Launch(launch.clone())),
         PendingTransport::Stdio(_) => None,
     }
 }
@@ -3017,6 +3018,304 @@ static NEXT_CLIENT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 
 fn next_client_id() -> u64 {
     NEXT_CLIENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Everything needed to start a stdio server, now or when a call first needs it.
+#[derive(Clone)]
+struct StdioLaunch {
+    server_name: McpServerName,
+    command: String,
+    args: Vec<String>,
+    env: Vec<acp::EnvVariable>,
+    session_id: Option<String>,
+    scope: Option<ProcessScope>,
+    event_writer: distill_session_events::EventWriter,
+    startup_timeout_sec: u64,
+}
+
+impl StdioLaunch {
+    async fn spawn(&self) -> Result<SafeTokioChildProcess, McpError> {
+        let name = &self.server_name;
+        let spawn_start = std::time::Instant::now();
+        // Scoped to the sync spawn-planning prologue: the timer's
+        // Chrome-mode span guard must not cross the spawn await below.
+        let cmd = {
+            let mut stdio_spawn_timer =
+                distill_telemetry::instrumentation::timer("mcp_stdio_spawn");
+            stdio_spawn_timer.with_server(name.as_str());
+            let path_override = stdio_path_override(&self.env);
+            let (program, spawn_args) =
+                plan_stdio_spawn(&self.command, &self.args, cfg!(windows), |c| {
+                    if let Some(path) = path_override
+                        && let Ok(cwd) = std::env::current_dir()
+                    {
+                        which::which_in(c, Some(path), cwd).ok()
+                    } else {
+                        which::which(c).ok()
+                    }
+                });
+            let mut cmd = Command::new(&program);
+            cmd.kill_on_drop(true).args(&spawn_args);
+            apply_stdio_env(&mut cmd, &self.env, self.session_id.as_deref());
+            distill_tools::util::detach_command(&mut cmd);
+            distill_sandbox::child_net::restrict_child_network(&mut cmd);
+            cmd
+        };
+
+        let spawn_child_start = std::time::Instant::now();
+        let spawn_child_span = distill_telemetry::region::Region::from_span(tracing::info_span!(
+            "mcp.spawn_child",
+            server_name = %name,
+            elapsed_ms = tracing::field::Empty,
+        ));
+        let spawn_result = SafeTokioChildProcess::spawn(
+            cmd,
+            self.scope.as_ref(),
+            name.clone(),
+            self.event_writer.clone(),
+        )
+        .await;
+        spawn_child_span
+            .span()
+            .record("elapsed_ms", spawn_child_start.elapsed().as_millis() as i64);
+        spawn_child_span.close();
+        let (transport, stderr_handle) = spawn_result.map_err(|e| {
+            tracing::error!("Failed to spawn MCP server '{}': {}", name, e);
+            distill_telemetry::session_ctx::log_event(distill_telemetry::events::McpServerFailed {
+                server_name: name.clone(),
+                error_type: distill_telemetry::events::McpErrorType::SpawnFailed,
+                duration_ms: spawn_start.elapsed().as_millis() as u64,
+                timeout_sec: self.startup_timeout_sec,
+                error_message: Some(e.to_string()),
+            });
+            McpError::SpawnFailed {
+                server: name.clone(),
+                source: e,
+            }
+        })?;
+
+        tracing::debug!("MCP server '{}' spawned: PID={:?}", name, transport.id());
+
+        if let Some(stderr) = stderr_handle {
+            drain_mcp_stderr_to_log(name, stderr);
+        }
+        Ok(transport)
+    }
+}
+
+/// A session's stdio server that runs only while it is used.
+/// Its catalog answers for it before the first call and after an idle stop, so a session has all its tools without a process for each server.
+struct OnDemand {
+    launch: StdioLaunch,
+    slot: CatalogSlot,
+    idle_timeout: std::time::Duration,
+    /// `None` until the server has answered once, and again when a call could not start it.
+    catalog: parking_lot::Mutex<Option<Arc<ServerCatalog>>>,
+    /// `false` when the running server may offer something else than `catalog`: a call started it, it reported a change, or nobody asked it yet.
+    catalog_is_current: Arc<std::sync::atomic::AtomicBool>,
+    last_used: parking_lot::Mutex<tokio::time::Instant>,
+    /// Open [`InUse`] guards.
+    in_use: std::sync::atomic::AtomicUsize,
+}
+
+impl OnDemand {
+    fn new(
+        launch: StdioLaunch,
+        slot: CatalogSlot,
+        idle_timeout: std::time::Duration,
+        catalog: Option<ServerCatalog>,
+    ) -> Self {
+        Self {
+            launch,
+            slot,
+            idle_timeout,
+            catalog_is_current: Arc::new(std::sync::atomic::AtomicBool::new(catalog.is_some())),
+            catalog: parking_lot::Mutex::new(catalog.map(Arc::new)),
+            last_used: parking_lot::Mutex::new(tokio::time::Instant::now()),
+            in_use: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn catalog(&self) -> Option<Arc<ServerCatalog>> {
+        self.catalog.lock().clone()
+    }
+
+    fn not_running(&self) -> ClientState {
+        ClientState::Pending(PendingTransport::Launch(Box::new(self.launch.clone())))
+    }
+
+    fn touch(&self) {
+        *self.last_used.lock() = tokio::time::Instant::now();
+    }
+
+    fn idle_deadline(&self) -> tokio::time::Instant {
+        *self.last_used.lock() + self.idle_timeout
+    }
+
+    /// Keep what the running server answered, here and for later sessions.
+    /// Returns whether it differs from the catalog the tools were registered from.
+    fn remember(&self, catalog: ServerCatalog) -> bool {
+        self.catalog_is_current
+            .store(true, std::sync::atomic::Ordering::Release);
+        let (slot, saved) = (self.slot.clone(), catalog.clone());
+        tokio::task::spawn_blocking(move || slot.save(saved));
+        let catalog = Arc::new(catalog);
+        let previous = self.catalog.lock().replace(Arc::clone(&catalog));
+        previous.is_some_and(|previous| previous != catalog)
+    }
+
+    /// A call started the server, or tried to.
+    fn started(&self, error: Option<&McpError>, elapsed: std::time::Duration) {
+        use distill_session_events::Event;
+        let server_name = self.launch.server_name.clone();
+        let duration_ms = elapsed.as_millis() as u64;
+        let Some(error) = error else {
+            self.catalog_is_current
+                .store(false, std::sync::atomic::Ordering::Release);
+            self.launch.event_writer.emit(Event::McpServerConnected {
+                server_name,
+                transport: "stdio".to_string(),
+                tool_count: self.catalog().map_or(0, |catalog| catalog.tools.len()) as u32,
+                duration_ms,
+                tools: Vec::new(),
+            });
+            return;
+        };
+        // A catalog must not go on offering the tools of a server that does not start
+        self.catalog.lock().take();
+        self.slot.forget();
+        self.launch.event_writer.emit(Event::McpServerFailed {
+            server_name,
+            transport: Some("stdio".to_string()),
+            target: None,
+            error_type: error.error_category(),
+            error_message: error.to_string(),
+            duration_ms: Some(duration_ms),
+            timeout_sec: Some(self.launch.startup_timeout_sec),
+        });
+    }
+}
+
+/// Keeps an [`OnDemand`] server running for as long as one call lasts, including between its requests.
+struct InUse<'a>(&'a McpClient);
+
+impl<'a> InUse<'a> {
+    fn new(client: &'a McpClient) -> Self {
+        if let Some(on_demand) = &client.on_demand {
+            on_demand
+                .in_use
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        Self(client)
+    }
+}
+
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        if let Some(on_demand) = &self.0.on_demand {
+            on_demand.touch();
+            on_demand
+                .in_use
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+}
+
+/// Reports the end of a connection the moment its transport ends, so nothing has to poll for it.
+struct Watched<T> {
+    transport: T,
+    closed: CancellationToken,
+}
+
+impl<T> Watched<T> {
+    fn new(transport: T, handler: &GrokClientHandler) -> Self {
+        Self {
+            transport,
+            closed: handler.closed.clone(),
+        }
+    }
+}
+
+impl<T: Transport<RoleClient>> Transport<RoleClient> for Watched<T> {
+    type Error = T::Error;
+
+    fn name() -> std::borrow::Cow<'static, str> {
+        T::name()
+    }
+
+    fn send(
+        &mut self,
+        item: TxJsonRpcMessage<RoleClient>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
+        self.transport.send(item)
+    }
+
+    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
+        let message = self.transport.receive().await;
+        if message.is_none() {
+            self.closed.cancel();
+        }
+        message
+    }
+
+    async fn close(&mut self) -> Result<(), Self::Error> {
+        self.transport.close().await
+    }
+}
+
+impl<T> Drop for Watched<T> {
+    fn drop(&mut self) {
+        self.closed.cancel();
+    }
+}
+
+fn has_ended(service: &McpService) -> bool {
+    service.service().closed.is_cancelled() || service.is_transport_closed()
+}
+
+async fn list_all_tools(service: &McpService) -> Result<Vec<rmcp::model::Tool>, McpError> {
+    let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = service
+            .list_tools(Some(
+                PaginatedRequestParams::default().with_cursor(cursor.clone()),
+            ))
+            .await?;
+        tools.extend(page.tools);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => return Ok(tools),
+        }
+    }
+}
+
+fn instructions_of(service: &McpService) -> Option<String> {
+    service
+        .peer_info()?
+        .instructions
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+}
+
+fn icons_of(service: &McpService) -> Vec<McpIcon> {
+    service
+        .peer_info()
+        .and_then(|info| info.server_info.clone())
+        .map(|server_info| McpIcon::from_rmcp_list(server_info.icons))
+        .unwrap_or_default()
+}
+
+fn catalog_of(service: &McpService, tools: Vec<rmcp::model::Tool>) -> ServerCatalog {
+    ServerCatalog {
+        tools,
+        instructions: instructions_of(service),
+        icons: icons_of(service),
+        has_resources: service
+            .peer_info()
+            .is_none_or(|info| info.capabilities.resources.is_some()),
+    }
 }
 
 pub struct McpClient {
@@ -3045,17 +3344,21 @@ pub struct McpClient {
     /// Rate limit on this server's reconnect warnings; passed to each HTTP transport so rebuilds keep the limit.
     warn_budget: crate::mcp_http_client::WarnBudget,
     /// The transport to rebuild on a dead connection; see [`McpClient::reset_transport`].
-    /// `None` for transports that can't reconnect, e.g. Stdio (whose child process is consumed by the handshake and can't be restarted from here).
+    /// `None` for Stdio: a call that failed with the connection may have run already, so only the next call starts the server again (see [`OnDemand`]).
     reconnect: Option<PendingTransport>,
+    /// `None` for every transport but a session's stdio servers, and for those the user keeps running all the time.
+    on_demand: Option<OnDemand>,
     /// Event sink for transport-closed pollers, server-pushed `tools/list_changed` / `resources/list_changed` notifications, and handshake failures.
     /// `None` in three cases: Test stubs and standalone-pool fixtures that don't need cross-component event flow; Subagent / shared-pool snapshots: only the **parent** session owns these events. A subagent that inherits a shared `Arc<McpClient>` reads tools through it but does not install its own dispatcher. The parent's [`crate::liveness::TransportLivenessHandle`] already covers it; Brand-new clients before the session's per-server task has called [`Self::set_event_tx`].
     /// `parking_lot::Mutex` is sufficient: the lock is never held across an `.await`, and the handler's `emit` path is short and allocation-free.
     notify_tx: SharedEventTx,
     elicitation_tx: crate::elicitation::SharedElicitationTx,
-    /// RAII handle for the per-client transport-liveness poller.
+    /// RAII handle for the per-client connection watcher.
     /// `Some` after [`Self::arm_liveness_watcher`] succeeds; `None` initially.
     /// `parking_lot::Mutex` is sufficient because the lock is only ever held for the duration of a slot swap.
     liveness_handle: Arc<parking_lot::Mutex<Option<crate::liveness::TransportLivenessHandle>>>,
+    /// Set by [`Self::retire`], only while `liveness_handle` is locked.
+    retired: std::sync::atomic::AtomicBool,
 }
 
 /// Shared sender slot: the same Arc lives on the [`McpClient`] and the [`GrokClientHandler`] it constructs during [`McpClient::try_handshake`].
@@ -3074,9 +3377,16 @@ pub struct McpClientTimeoutOverrides {
     pub tool_timeout_sec: Option<u64>,
     /// Per-tool timeout overrides in seconds, keyed by tool name.
     pub tool_timeouts: Option<HashMap<String, u64>>,
+    /// See [`McpServerMetaConfig::idle_timeout_ms`], in seconds.
+    pub idle_timeout_sec: Option<u64>,
     /// See [`McpServerMetaConfig::expose_image_base64`].
     pub expose_image_base64: Option<bool>,
 }
+
+/// An unused stdio server is stopped after this long unless its configuration says otherwise.
+const DEFAULT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// Longer than any session lasts, and short enough to add to a clock.
+const MAX_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(365 * 24 * 60 * 60);
 
 impl McpClient {
     fn load_timeouts(
@@ -3120,6 +3430,24 @@ impl McpClient {
         (startup, tool, tool_timeouts)
     }
 
+    /// How long a stdio server may go unused before it is stopped, or `None` to keep it running from the start of the session.
+    /// `_meta > overrides > default`, mirroring [`Self::load_timeouts`].
+    fn load_idle_timeout(
+        overrides: Option<&McpClientTimeoutOverrides>,
+        meta_config: Option<&McpServerMetaConfig>,
+    ) -> Option<std::time::Duration> {
+        let timeout = meta_config
+            .and_then(|mc| mc.idle_timeout_ms)
+            .map(std::time::Duration::from_millis)
+            .or_else(|| {
+                overrides
+                    .and_then(|o| o.idle_timeout_sec)
+                    .map(std::time::Duration::from_secs)
+            })
+            .unwrap_or(DEFAULT_IDLE_TIMEOUT);
+        (!timeout.is_zero()).then_some(timeout.min(MAX_IDLE_TIMEOUT))
+    }
+
     /// `_meta > overrides > default(false)`, mirroring [`Self::load_timeouts`].
     fn load_expose_image_base64(
         overrides: Option<&McpClientTimeoutOverrides>,
@@ -3144,7 +3472,10 @@ impl McpClient {
         http_config: Option<HttpConfig>,
         byo_oauth_config: Option<McpOAuthConfig>,
     ) -> Self {
-        let reconnect = restorable_transport(&transport);
+        let reconnect = match &transport {
+            PendingTransport::Launch(_) => None,
+            transport => restorable_transport(transport),
+        };
         let (startup_timeout_sec, tool_timeout_sec, tool_timeouts) =
             Self::load_timeouts(overrides, meta_config);
         let expose_image_base64 = Self::load_expose_image_base64(overrides, meta_config);
@@ -3163,9 +3494,11 @@ impl McpClient {
             byo_oauth_config,
             warn_budget: crate::mcp_http_client::WarnBudget::default(),
             reconnect,
+            on_demand: None,
             notify_tx: Arc::new(parking_lot::Mutex::new(None)),
             elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
             liveness_handle: Arc::new(parking_lot::Mutex::new(None)),
+            retired: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -3403,12 +3736,7 @@ impl McpClient {
         let service = self.ensure_initialized().await?;
         // Restart the liveness watcher so the next close is detected again
         // A `false` return with a wired sender is unexpected only for watched (non-ACP) clients
-        if !self
-            .arm_liveness_watcher(crate::liveness::DEFAULT_POLL_INTERVAL)
-            .await
-            && !self.is_acp()
-            && self.event_tx_clone().is_some()
-        {
+        if !self.arm_liveness_watcher().await && !self.is_acp() && self.event_tx_clone().is_some() {
             tracing::warn!(
                 server = %self.server_name,
                 "recovery: liveness watcher not re-armed despite a wired event sender",
@@ -3544,6 +3872,12 @@ impl McpClient {
                     service,
                     _connected,
                 } => {
+                    if let Some(on_demand) = &self.on_demand
+                        && has_ended(&service)
+                    {
+                        // Nothing was sent on the dead connection yet, so starting the server again repeats nothing
+                        break PendingTransport::Launch(Box::new(on_demand.launch.clone()));
+                    }
                     let ready = service.clone();
                     *guard = ClientState::Ready {
                         service,
@@ -3599,7 +3933,7 @@ impl McpClient {
         };
 
         let transport_type = match &pending {
-            PendingTransport::Stdio(_) => "stdio",
+            PendingTransport::Stdio(_) | PendingTransport::Launch(_) => "stdio",
             PendingTransport::Http(_) => "http",
             PendingTransport::HttpAuth { .. } => "http_auth",
             PendingTransport::Acp { .. } => "acp",
@@ -3611,6 +3945,7 @@ impl McpClient {
             elapsed_ms = tracing::field::Empty,
         ));
         let handshake_start = std::time::Instant::now();
+        let started_by_call = matches!(&pending, PendingTransport::Launch(_));
         let mut result = self.try_handshake(pending).await;
 
         let handshake_elapsed = handshake_start.elapsed().as_micros() as u64;
@@ -3652,6 +3987,9 @@ impl McpClient {
         // Snapshot the event sender before we commit Ready/Pending/Empty under the lock
         // That way a `state.lock().await` inside the dispatcher (should one ever exist; none today) can't deadlock
         let event_tx = self.event_tx_clone();
+        if started_by_call && let Some(on_demand) = &self.on_demand {
+            on_demand.started(result.as_ref().err(), handshake_start.elapsed());
+        }
 
         let outcome = {
             let mut guard = self.state.lock().await;
@@ -3722,6 +4060,7 @@ impl McpClient {
             // `initialize` on the SAME byte stream, and rmcp rejects that late response as uncorrelated; and unlike the other transports the child process cannot be rebuilt here for a clean fallback.
             // Modern-only stdio servers stay unsupported until rmcp tolerates late responses to abandoned requests.
             PendingTransport::Stdio(process) => self.serve_legacy(*process).await,
+            PendingTransport::Launch(launch) => self.serve_legacy(launch.spawn().await?).await,
             PendingTransport::Http(config) => {
                 // One reqwest client for both phases: the probe and the legacy transports stay separate rmcp sessions, but share the connection pool, so a responsive legacy server doesn't pay a second TCP+TLS setup.
                 let http_client =
@@ -3842,6 +4181,7 @@ impl McpClient {
     {
         let probe_timeout = std::time::Duration::from_secs(self.probe_timeout_secs());
         let handler = self.make_client_handler();
+        let transport = Watched::new(transport.into_transport(), &handler);
         let lifecycle = ClientLifecycleMode::Discover {
             preferred_versions: vec![rmcp::model::ProtocolVersion::V_2026_07_28],
         };
@@ -3898,6 +4238,7 @@ impl McpClient {
     {
         let timeout = std::time::Duration::from_secs(self.startup_timeout_sec);
         let handler = self.make_client_handler();
+        let transport = Watched::new(transport.into_transport(), &handler);
         tokio::time::timeout(
             timeout,
             handler.serve_with_lifecycle(transport, ClientLifecycleMode::Initialize),
@@ -4022,6 +4363,11 @@ impl McpClient {
             server_name: self.server_name.clone(),
             notify_tx: Arc::clone(&self.notify_tx),
             elicitation_tx: Arc::clone(&self.elicitation_tx),
+            closed: CancellationToken::new(),
+            catalog_is_current: self
+                .on_demand
+                .as_ref()
+                .map(|on_demand| Arc::clone(&on_demand.catalog_is_current)),
         }
     }
 
@@ -4034,7 +4380,7 @@ impl McpClient {
     /// For a client that will never be installed: drops the watcher's strong `Arc` and the senders that could still
     /// reach the session.
     pub fn discard(&self) {
-        self.set_liveness_handle(None);
+        self.retire();
         self.set_event_tx(None);
         self.set_elicitation_tx(None);
     }
@@ -4065,35 +4411,170 @@ impl McpClient {
         *self.liveness_handle.lock() = handle;
     }
 
-    /// Start the per-client transport-liveness watcher.
-    /// Returns `false` for in-process SDK ([`Self::is_acp`]) clients: the watcher's only output is `TransportClosed`. The dispatcher can't recover that for ACP (not in `configs`), so it would evict the client. ACP recovers lazily via [`Self::reset_transport`] instead. Gated here so no caller can forget it; Returns `false` if there's no `notify_tx` wired (subagent snapshot or pre-dispatcher state); nothing to do; Returns `false` if the client isn't `Ready`. A poller spawned then would just exit silently on its first poll; skipping the spawn entirely is cheaper; Returns `false` if a live handle is already installed; Otherwise spawns the poller and stores the handle.
-    /// So the worst case under TOCTOU is "the poller starts and immediately stops"; it never produces a spurious `TransportClosed`.
-    pub async fn arm_liveness_watcher(
-        self: &Arc<Self>,
-        poll_interval: std::time::Duration,
-    ) -> bool {
-        if self.is_acp() {
+    /// Its session let go of this client. A watcher would keep the server running for a session that no longer has it,
+    /// and a first call still under way would install one.
+    pub(crate) fn retire(&self) {
+        let mut slot = self.liveness_handle.lock();
+        self.retired
+            .store(true, std::sync::atomic::Ordering::Release);
+        *slot = None;
+    }
+
+    /// Start the watcher that sleeps until this client's connection ends, and that stops an [`OnDemand`] server nobody uses.
+    /// Returns `false` for in-process SDK ([`Self::is_acp`]) clients: the dispatcher can't recover a `TransportClosed` for ACP (not in `configs`), so it would evict the client. ACP recovers lazily via [`Self::reset_transport`] instead.
+    /// Returns `false` if there is nobody to tell (no `notify_tx`: subagent snapshot or pre-dispatcher state) and nothing to stop.
+    /// Returns `false` if the client isn't `Ready`, was [retired](Self::retire), or has a live watcher already; that one goes on with the new connection.
+    pub async fn arm_liveness_watcher(self: &Arc<Self>) -> bool {
+        if self.is_acp() || (self.event_tx_clone().is_none() && self.on_demand.is_none()) {
             return false;
         }
-        let Some(event_tx) = self.event_tx_clone() else {
-            return false;
-        };
         if !matches!(self.state_kind().await, ClientStateKind::Ready) {
             return false;
         }
         let mut slot = self.liveness_handle.lock();
-        if slot.is_some() {
+        if slot.is_some() || self.retired.load(std::sync::atomic::Ordering::Acquire) {
             return false;
         }
-        let handle = crate::liveness::spawn_transport_liveness(
-            self.server_name.clone(),
-            Arc::clone(self),
-            poll_interval,
-            event_tx,
-            Arc::clone(&self.liveness_handle),
-        );
-        *slot = Some(handle);
+        *slot = Some(crate::liveness::spawn_transport_liveness(Arc::clone(self)));
         true
+    }
+
+    /// Resolves when the connection to watch ends, at once if it already did. `None` when there is none, which ends the watcher.
+    /// The slot is freed under the state lock, so whoever publishes the next connection finds either a watcher that will see it or an empty slot.
+    pub(crate) async fn watched_connection(&self) -> Option<CancellationToken> {
+        let guard = self.state.lock().await;
+        if let ClientState::Ready { service, .. } = &*guard {
+            return Some(service.service().closed.clone());
+        }
+        self.set_liveness_handle(None);
+        None
+    }
+
+    /// The watched connection ended. A server with a catalog is started again by the next call, so its session loses nothing and is not told.
+    /// Any other one is reported once, which ends its watcher, unless a new handshake already replaced it.
+    pub(crate) async fn connection_ended(&self) {
+        let mut guard = self.state.lock().await;
+        if !matches!(&*guard, ClientState::Ready { service, .. } if has_ended(service)) {
+            return;
+        }
+        if let Some(on_demand) = &self.on_demand
+            && on_demand.catalog().is_some()
+        {
+            tracing::info!(server = %self.server_name, "MCP server exited; the next call starts it again");
+            *guard = on_demand.not_running();
+            return;
+        }
+        self.set_liveness_handle(None);
+        drop(guard);
+        tracing::info!(server = %self.server_name, "MCP connection closed");
+        if let Some(event_tx) = self.event_tx_clone() {
+            let _ = event_tx.send(McpClientEvent::TransportClosed {
+                server: self.server_name.clone(),
+                // Bind the event to THIS client instance
+                // The dispatcher can then skip evicting a replacement registered under the same name
+                client_id: self.client_id,
+            });
+        }
+    }
+
+    /// Resolves when an [`OnDemand`] server has gone unused for its idle timeout; never for any other client.
+    pub(crate) async fn idle_timeout_reached(&self) {
+        match &self.on_demand {
+            Some(on_demand) => tokio::time::sleep_until(on_demand.idle_deadline()).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Stop the server unless a call or a question to the user is open.
+    pub(crate) async fn stop_if_unused(&self) {
+        let Some(on_demand) = &self.on_demand else {
+            return;
+        };
+        let service = {
+            let mut guard = self.state.lock().await;
+            let ClientState::Ready { service, .. } = &*guard else {
+                return;
+            };
+            // Whoever talks to the server holds its service, and a question open between two requests holds `in_use`
+            let in_use = Arc::strong_count(service) > 1
+                || on_demand.in_use.load(std::sync::atomic::Ordering::Acquire) > 0;
+            // Without a catalog the session would lose the tools with the server
+            if in_use || on_demand.catalog().is_none() {
+                on_demand.touch();
+                return;
+            }
+            if on_demand.idle_deadline() > tokio::time::Instant::now() {
+                return;
+            }
+            // A call that comes now waits for the old process to be gone, so two never share what the server locks
+            match std::mem::replace(&mut *guard, ClientState::Initializing) {
+                ClientState::Ready { service, .. } => service,
+                other => {
+                    *guard = other;
+                    return;
+                }
+            }
+        };
+        tracing::info!(server = %self.server_name, "MCP server unused; stopping it until the next call");
+        if let Some(service) = Arc::into_inner(service) {
+            let _ = service.cancel().await;
+        }
+        self.replace_state(on_demand.not_running()).await;
+    }
+
+    /// The running service of this client, started first when it is not running.
+    /// Use it to talk to the server; [`Self::ensure_initialized`] leaves a server it starts unwatched.
+    pub async fn service(self: &Arc<Self>) -> Result<McpService, McpError> {
+        if let Some(on_demand) = &self.on_demand {
+            on_demand.touch();
+        }
+        let service = self.ensure_initialized().await?;
+        if let Some(on_demand) = &self.on_demand {
+            self.arm_liveness_watcher().await;
+            let is_current = &on_demand.catalog_is_current;
+            if !is_current.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let (client, service) = (Arc::clone(self), Arc::clone(&service));
+                tokio::spawn(async move { client.refresh_catalog(service).await });
+            }
+        }
+        Ok(service)
+    }
+
+    /// Compare what the server offers now with the catalog its tools were registered from.
+    async fn refresh_catalog(&self, service: McpService) {
+        let Some(on_demand) = &self.on_demand else {
+            return;
+        };
+        let window = std::time::Duration::from_secs(
+            self.startup_timeout_sec
+                .max(Self::DISCOVER_PROBE_TIMEOUT_SECS),
+        );
+        let listed = tokio::time::timeout(window, list_all_tools(&service)).await;
+        let Ok(Ok(tools)) = listed else {
+            tracing::debug!(server = %self.server_name, "MCP catalog not refreshed");
+            return;
+        };
+        if on_demand.remember(catalog_of(&service, tools))
+            && let Some(event_tx) = self.event_tx_clone()
+        {
+            let _ = event_tx.send(McpClientEvent::CatalogChanged {
+                server: self.server_name.clone(),
+            });
+        }
+    }
+
+    /// `true` while the catalog answers for a server that is not running.
+    pub async fn is_deferred(&self) -> bool {
+        self.catalog().is_some() && self.state_kind().await == ClientStateKind::Pending
+    }
+
+    /// `false` for a server that is certain to offer no resources, so listing them need not start it.
+    pub fn may_have_resources(&self) -> bool {
+        self.catalog().is_none_or(|catalog| catalog.has_resources)
+    }
+
+    fn catalog(&self) -> Option<Arc<ServerCatalog>> {
+        self.on_demand.as_ref()?.catalog()
     }
 
     /// One shared, cloneable HTTP client for a server's handshake: the probe and the legacy transports are separate rmcp sessions built from clones of this client, so they share its connection pool instead of paying a second TCP+TLS setup.
@@ -4137,35 +4618,21 @@ impl McpClient {
         ))
     }
 
-    /// Cheap, non-blocking liveness predicate.
+    /// Cheap, non-blocking liveness predicate: can a call be made now?
+    /// True for a server that is not running but has a catalog, because the call starts it.
     /// Inspects the current [`ClientState`] under the state mutex only.
     /// It MUST NOT call [`Self::ensure_initialized`] or any other path that can trigger a network round-trip.
     pub async fn is_healthy(&self) -> bool {
-        let guard = self.state.lock().await;
-        match &*guard {
-            ClientState::Ready { service, .. } => !service.is_transport_closed(),
-            _ => false,
+        if self.catalog().is_some() {
+            return true;
         }
+        let guard = self.state.lock().await;
+        matches!(&*guard, ClientState::Ready { service, .. } if !has_ended(service))
     }
 
-    /// Atomic classification for the liveness watcher.
-    /// The watcher depends on this distinction: a plain `is_healthy`-based predicate cannot tell the cases apart.
-    /// It would false-fire `TransportClosed` on re-handshake transitions.
-    pub async fn liveness_check(&self) -> LivenessCheck {
-        let guard = self.state.lock().await;
-        match &*guard {
-            ClientState::Ready { service, .. } => {
-                if service.is_transport_closed() {
-                    LivenessCheck::TransportClosed
-                } else {
-                    LivenessCheck::Healthy
-                }
-            }
-            _ => LivenessCheck::Transient,
-        }
-    }
+    /// Connected, or as good as connected (see [`Self::is_healthy`]).
     pub async fn is_ready(&self) -> bool {
-        self.state_kind().await == ClientStateKind::Ready
+        self.catalog().is_some() || self.state_kind().await == ClientStateKind::Ready
     }
 
     /// State-machine snapshot for diagnostics and downstream UI.
@@ -4260,14 +4727,12 @@ impl McpClient {
     /// Read the server's `instructions` from the MCP initialize handshake.
     /// Returns `None` if the client isn't ready yet.
     pub async fn server_instructions(&self) -> Option<String> {
+        if let Some(catalog) = self.catalog() {
+            return catalog.instructions.clone();
+        }
         let guard = self.state.lock().await;
         if let ClientState::Ready { service, .. } = &*guard {
-            service
-                .peer_info()?
-                .instructions
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(String::from)
+            instructions_of(service)
         } else {
             None
         }
@@ -4276,13 +4741,12 @@ impl McpClient {
     // Server icons stay on peer_info (handshake) and are re-read here
     // Tool icons are snapshotted into McpState at registration because tools/list is not re-fetched for every status build
     pub async fn server_icons(&self) -> Vec<McpIcon> {
+        if let Some(catalog) = self.catalog() {
+            return catalog.icons.clone();
+        }
         let guard = self.state.lock().await;
         match &*guard {
-            ClientState::Ready { service, .. } => service
-                .peer_info()
-                .and_then(|info| info.server_info.clone())
-                .map(|server_info| McpIcon::from_rmcp_list(server_info.icons))
-                .unwrap_or_default(),
+            ClientState::Ready { service, .. } => icons_of(service),
             _ => Vec::new(),
         }
     }
@@ -4305,13 +4769,8 @@ impl McpClient {
         }
     }
 
-    async fn list_tool_registrations(
-        &self,
-        mcp_state: Arc<Mutex<McpState>>,
-    ) -> Result<Vec<McpToolRegistration>, McpError> {
-        // No timers across the initialize / list awaits: `InstrumentationTimer`
-        // holds a Chrome-mode span guard that must not cross an await
-        // (`!Send`, and tracing's span stack is per-thread).
+    /// Ask the running server, starting it first when needed, and keep the answer for the sessions after this one.
+    async fn list_tools_live(&self) -> Result<Vec<rmcp::model::Tool>, McpError> {
         let mcp_service = self.ensure_initialized().await?;
 
         let list_tools_start = std::time::Instant::now();
@@ -4321,23 +4780,7 @@ impl McpClient {
             elapsed_ms = tracing::field::Empty,
         ));
 
-        let mut all_tools = Vec::new();
-        let mut cursor: Option<String> = None;
-
-        loop {
-            let list_tools_result = mcp_service
-                .list_tools(Some(
-                    PaginatedRequestParams::default().with_cursor(cursor.clone()),
-                ))
-                .await?;
-
-            all_tools.extend(list_tools_result.tools);
-
-            match list_tools_result.next_cursor {
-                Some(next) => cursor = Some(next),
-                None => break,
-            }
-        }
+        let all_tools = list_all_tools(&mcp_service).await?;
         list_tools_span
             .span()
             .record("tools_count", all_tools.len() as i64);
@@ -4345,6 +4788,24 @@ impl McpClient {
             .span()
             .record("elapsed_ms", list_tools_start.elapsed().as_millis() as i64);
         list_tools_span.close();
+        if let Some(on_demand) = &self.on_demand {
+            on_demand.remember(catalog_of(&mcp_service, all_tools.clone()));
+        }
+        Ok(all_tools)
+    }
+
+    async fn list_tool_registrations(
+        &self,
+        mcp_state: Arc<Mutex<McpState>>,
+    ) -> Result<Vec<McpToolRegistration>, McpError> {
+        // No timers across the initialize / list awaits: `InstrumentationTimer`
+        // holds a Chrome-mode span guard that must not cross an await
+        // (`!Send`, and tracing's span stack is per-thread).
+        let all_tools = match self.catalog() {
+            // Known without the server; the first call starts it
+            Some(catalog) => catalog.tools.clone(),
+            None => self.list_tools_live().await?,
+        };
 
         let event_writer = mcp_state.lock().await.event_writer().clone();
         let listed_count = all_tools.len();
@@ -4658,6 +5119,7 @@ pub struct McpSpawnCtx<'a> {
     pub(crate) scope: Option<&'a ProcessScope>,
     pub(crate) discovery: McpOauthDiscovery,
     send_grok_agent_id_header: bool,
+    on_demand: bool,
 }
 
 impl<'a> McpSpawnCtx<'a> {
@@ -4674,7 +5136,15 @@ impl<'a> McpSpawnCtx<'a> {
             scope,
             discovery: McpOauthDiscovery::Disk,
             send_grok_agent_id_header: false,
+            on_demand: false,
         }
+    }
+
+    /// Let a stdio server wait for its first call and stop when unused (see [`OnDemand`]).
+    /// For callers that reach the server through [`McpClient::service`].
+    pub fn with_on_demand_servers(mut self) -> Self {
+        self.on_demand = true;
+        self
     }
 
     pub fn with_grok_agent_id_header(mut self) -> Self {
@@ -4690,6 +5160,7 @@ impl<'a> McpSpawnCtx<'a> {
             scope: None,
             discovery: McpOauthDiscovery::Disk,
             send_grok_agent_id_header: false,
+            on_demand: false,
         }
     }
 
@@ -4720,81 +5191,52 @@ pub async fn start_mcp_server(
                 tracing::info!(server = %name, ?mc, "MCP stdio: meta config override");
             }
 
-            let (startup_timeout, _, _) = McpClient::load_timeouts(overrides, meta_config);
-            let command_str = command.to_string_lossy().into_owned();
-            let spawn_start = std::time::Instant::now();
-            // Scoped to the sync spawn-planning prologue: the timer's
-            // Chrome-mode span guard must not cross the spawn await below.
-            let cmd = {
-                let mut stdio_spawn_timer =
-                    distill_telemetry::instrumentation::timer("mcp_stdio_spawn");
-                stdio_spawn_timer.with_server(name.as_str());
-                let path_override = stdio_path_override(&env);
-                let (program, spawn_args) =
-                    plan_stdio_spawn(&command_str, &args, cfg!(windows), |c| {
-                        if let Some(path) = path_override
-                            && let Ok(cwd) = std::env::current_dir()
-                        {
-                            which::which_in(c, Some(path), cwd).ok()
-                        } else {
-                            which::which(c).ok()
-                        }
-                    });
-                let mut cmd = Command::new(&program);
-                cmd.kill_on_drop(true).args(&spawn_args);
-                apply_stdio_env(&mut cmd, &env, ctx.session_id);
-                distill_tools::util::detach_command(&mut cmd);
-                distill_sandbox::child_net::restrict_child_network(&mut cmd);
-                cmd
+            let (startup_timeout_sec, _, _) = McpClient::load_timeouts(overrides, meta_config);
+            let launch = StdioLaunch {
+                server_name: name.clone(),
+                command: command.to_string_lossy().into_owned(),
+                args,
+                env,
+                session_id: ctx.session_id.map(str::to_owned),
+                scope: ctx.scope.cloned(),
+                event_writer: ctx.event_writer.clone(),
+                startup_timeout_sec,
             };
-
-            let spawn_child_start = std::time::Instant::now();
-            let spawn_child_span =
-                distill_telemetry::region::Region::from_span(tracing::info_span!(
-                    "mcp.spawn_child",
-                    server_name = %name,
-                    elapsed_ms = tracing::field::Empty,
+            let idle_timeout = McpClient::load_idle_timeout(overrides, meta_config);
+            let Some(idle_timeout) = idle_timeout.filter(|_| ctx.on_demand) else {
+                let transport = launch.spawn().await?;
+                return Ok(McpClient::new_stdio(
+                    name,
+                    transport,
+                    overrides,
+                    meta_config,
                 ));
-            let spawn_result = SafeTokioChildProcess::spawn(
-                cmd,
-                ctx.scope,
-                name.clone(),
-                ctx.event_writer.clone(),
-            )
-            .await;
-            spawn_child_span
-                .span()
-                .record("elapsed_ms", spawn_child_start.elapsed().as_millis() as i64);
-            spawn_child_span.close();
-            let (transport, stderr_handle) = spawn_result.map_err(|e| {
-                tracing::error!("Failed to spawn MCP server '{}': {}", name, e);
-                distill_telemetry::session_ctx::log_event(
-                    distill_telemetry::events::McpServerFailed {
-                        server_name: name.clone(),
-                        error_type: distill_telemetry::events::McpErrorType::SpawnFailed,
-                        duration_ms: spawn_start.elapsed().as_millis() as u64,
-                        timeout_sec: startup_timeout,
-                        error_message: Some(e.to_string()),
-                    },
-                );
-                McpError::SpawnFailed {
-                    server: name.clone(),
-                    source: e,
-                }
-            })?;
-
-            tracing::debug!("MCP server '{}' spawned: PID={:?}", name, transport.id());
-
-            if let Some(stderr) = stderr_handle {
-                drain_mcp_stderr_to_log(&name, stderr);
-            }
-
-            Ok(McpClient::new_stdio(
-                name.clone(),
+            };
+            let slot = CatalogSlot::new(
+                &distill_config::distill_home().join("mcp-catalog"),
+                &name,
+                &launch.command,
+                &launch.args,
+                &launch.env,
+            );
+            let catalog = slot.load();
+            let transport = match &catalog {
+                Some(_) => PendingTransport::Launch(Box::new(launch.clone())),
+                // Nothing is known about this server yet, so the session has to ask it
+                None => PendingTransport::Stdio(Box::new(launch.spawn().await?)),
+            };
+            let mut client = McpClient::new_with_transport(
+                name,
                 transport,
                 overrides,
                 meta_config,
-            ))
+                None,
+                None,
+                None,
+                None,
+            );
+            client.on_demand = Some(OnDemand::new(launch, slot, idle_timeout, catalog));
+            Ok(client)
         }
         acp::McpServer::Http(acp::McpServerHttp {
             name, url, headers, ..
@@ -5001,6 +5443,10 @@ pub struct GrokClientHandler {
     /// So wiring the sender post-handshake works without restarting the rmcp service loop.
     notify_tx: SharedEventTx,
     elicitation_tx: crate::elicitation::SharedElicitationTx,
+    /// Cancelled when this handler's connection ends (see [`Watched`]).
+    closed: CancellationToken,
+    /// Shared with the client's [`OnDemand`], if it has one.
+    catalog_is_current: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl GrokClientHandler {
@@ -5018,6 +5464,9 @@ impl ClientHandler for GrokClientHandler {
     // NOTE: `async fn` here is sugar for the trait's `-> impl Future<Output = ()> + Send + '_`
     // We INTENTIONALLY do not use `#[async_trait]` rmcp 2.1's `ClientHandler` declares its notification methods as return-position `impl Future` async_trait would produce a different (incompatible) signature.
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        if let Some(is_current) = &self.catalog_is_current {
+            is_current.store(false, std::sync::atomic::Ordering::Release);
+        }
         self.emit(McpClientEvent::ToolsChanged {
             server: self.server_name.clone(),
         });
@@ -5108,3 +5557,7 @@ impl ClientHandler for GrokClientHandler {
 #[cfg(test)]
 #[path = "servers_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "servers_on_demand_tests.rs"]
+mod on_demand_tests;

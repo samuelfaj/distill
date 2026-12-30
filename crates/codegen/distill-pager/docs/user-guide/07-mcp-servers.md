@@ -34,7 +34,14 @@ enabled = true                        # Enable or disable the server (default: t
 startup_timeout_sec = 30              # Server startup timeout, seconds (default: 30)
 tool_timeout_sec = 6000               # Per-tool-call timeout fallback, seconds (default: 6000)
 tool_timeouts = { slow_op = 120 }     # Per-tool timeout overrides, seconds
+idle_timeout_sec = 1800               # Stop the process when unused this long, seconds (default: 1800)
 ```
+
+A stdio server runs only while it is used. The first session that sees a server starts it, asks for its tools and keeps the answer in `~/.grok/mcp-catalog/`. Later sessions offer those tools without starting anything: the first call starts the process, and it is stopped again after `idle_timeout_sec` without calls. A call in progress or an open question to you is never cut. What the process held in memory, such as an open browser page, is gone after the stop.
+
+The kept answer is used for up to a day, and only while the command, arguments, environment, working directory and script files stay the same. Each start compares it with what the server offers and updates the tools when they differ.
+
+Set `idle_timeout_sec = 0` for a server that must run all the time: it starts with the session and is never stopped for being unused. HTTP and SSE servers have no process here, so the setting does not apply to them.
 
 > **Global startup-timeout override:** instead of setting `startup_timeout_sec`
 > per server, you can change the default for all servers via the `MCP_TIMEOUT`

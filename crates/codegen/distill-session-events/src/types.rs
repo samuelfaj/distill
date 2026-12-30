@@ -249,6 +249,11 @@ pub enum Event {
         duration_ms: u64,
         tools: Vec<String>,
     },
+    /// A stdio server whose tools came from its catalog; `McpServerConnected` follows if a call starts it.
+    McpServerDeferred {
+        server_name: String,
+        tool_count: u32,
+    },
     McpServerFailed {
         server_name: String,
         #[serde(skip_serializing_if = "Option::is_none")]

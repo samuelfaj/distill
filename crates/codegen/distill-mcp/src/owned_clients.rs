@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::servers::{McpClient, McpServerName};
 
+/// A client that leaves the map is [retired](McpClient::retire): its watcher holds a strong `Arc` to it, which would keep the client, its server and its gauge slot.
 #[derive(Default)]
 pub struct OwnedClients {
     clients: HashMap<McpServerName, Arc<McpClient>>,
@@ -20,9 +21,11 @@ impl OwnedClients {
         name: McpServerName,
         client: Arc<McpClient>,
     ) -> Option<Arc<McpClient>> {
-        let displaced = self.clients.insert(name, client);
-        if let Some(old) = &displaced {
-            cancel_watcher(old);
+        let displaced = self.clients.insert(name, Arc::clone(&client));
+        if let Some(old) = &displaced
+            && !Arc::ptr_eq(old, &client)
+        {
+            old.retire();
         }
         displaced
     }
@@ -30,7 +33,7 @@ impl OwnedClients {
     pub fn remove(&mut self, name: &str) -> Option<Arc<McpClient>> {
         let removed = self.clients.remove(name);
         if let Some(old) = &removed {
-            cancel_watcher(old);
+            old.retire();
         }
         removed
     }
@@ -48,7 +51,7 @@ impl OwnedClients {
 
     pub fn clear(&mut self) {
         for client in self.clients.values() {
-            cancel_watcher(client);
+            client.retire();
         }
         self.clients.clear();
     }
@@ -82,15 +85,10 @@ impl OwnedClients {
     }
 }
 
-/// An evicted client's liveness watcher holds a strong `Arc` to it; cancel the watcher so the client, its `Ready` state, and its gauge slot can drop.
-fn cancel_watcher(client: &McpClient) {
-    client.set_liveness_handle(None);
-}
-
 impl Drop for OwnedClients {
     fn drop(&mut self) {
         for client in self.clients.values() {
-            cancel_watcher(client);
+            client.retire();
         }
     }
 }

@@ -232,6 +232,7 @@ fn kind_of(ev: &McpClientEvent) -> McpClientEventKind {
         McpClientEvent::TransportClosed { .. } => McpClientEventKind::TransportClosed,
         McpClientEvent::HandshakeFailed { .. } => McpClientEventKind::HandshakeFailed,
         McpClientEvent::ToolsChanged { .. } => McpClientEventKind::ToolsChanged,
+        McpClientEvent::CatalogChanged { .. } => McpClientEventKind::CatalogChanged,
         McpClientEvent::ResourcesChanged { .. } => McpClientEventKind::ResourcesChanged,
         McpClientEvent::ElicitationComplete { .. } => McpClientEventKind::ElicitationComplete,
         McpClientEvent::Ready { .. } => McpClientEventKind::Ready,
@@ -272,7 +273,7 @@ pub(crate) fn build_payload(
             McpServerStatusReason::HandshakeFailed,
             None,
         ),
-        (McpClientEventKind::ToolsChanged, _) => (
+        (McpClientEventKind::ToolsChanged | McpClientEventKind::CatalogChanged, _) => (
             McpServerStatus::Ready,
             McpServerStatusReason::ConfigChanged,
             None,
@@ -486,7 +487,9 @@ pub(crate) async fn drop_dead_clients(
 
 /// Spawned via `tokio::task::spawn_local` from the session actor's LocalSet (the gateway is `!Send`, so this MUST run on a LocalSet).
 /// `drop_dead_clients`: remove `TransportClosed` entries from [`McpState::owned_clients`] BEFORE pushing status notifications.
-/// Skipped entirely when `restart_actions` is `None`.
+/// Nothing is restarted when `restart_actions` is `None` or says that servers are not ([`RestartActions::restarts_servers`]).
+///
+/// [`RestartActions::restarts_servers`]: crate::session::mcp_restart::RestartActions::restarts_servers
 pub(crate) async fn run_dispatcher(
     session_id: String,
     mut rx: UnboundedReceiver<McpClientEvent>,
@@ -558,6 +561,17 @@ pub(crate) async fn run_dispatcher(
         if buf.is_empty() {
             continue;
         }
+        // Before the status goes out, so a client that asks for the tools again gets the new ones
+        if let Some(actions) = &restart_actions {
+            for (server, kind) in buf.keys() {
+                if matches!(kind, McpClientEventKind::CatalogChanged) {
+                    actions.reload_server_tools(server).await;
+                }
+            }
+        }
+        let restart_actions = restart_actions
+            .as_ref()
+            .filter(|actions| actions.restarts_servers());
         // Capture restart/recovery candidates BEFORE flush_window consumes `buf` so we don't need to clone events
         //
         // stdio respawn: `TransportClosed` (non-HTTP) and `HandshakeFailed`
@@ -601,7 +615,7 @@ pub(crate) async fn run_dispatcher(
             }
         }
         flush_window(&session_id, buf, &shutdown, &gateway);
-        if let Some(actions) = restart_actions.as_ref() {
+        if let Some(actions) = restart_actions {
             for (server, kind) in restart_keys {
                 let _ = crate::session::mcp_restart::maybe_schedule_restart(
                     Rc::clone(actions),

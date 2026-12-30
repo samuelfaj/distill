@@ -1150,6 +1150,7 @@ mod tests {
                 tool_timeout_sec: None,
                 tool_timeouts: None,
                 expose_image_base64: None,
+                idle_timeout_sec: None,
             }),
         };
         let plan = ImportPlan {

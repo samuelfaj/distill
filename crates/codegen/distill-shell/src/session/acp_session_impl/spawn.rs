@@ -3010,17 +3010,23 @@ pub(crate) async fn spawn_session_on_thread(
         })?;
     Ok((init, thread))
 }
-/// Production [`crate::session::mcp_restart::RestartActions`] impl, captured by the dispatcher task when `mcp.auto_restart=true`.
+/// Production [`crate::session::mcp_restart::RestartActions`] impl, captured by the dispatcher task.
 pub(crate) struct SessionRestartActions {
     session: Arc<SessionActor>,
     shutdown: crate::session::mcp_dispatcher::SharedShutdownState,
+    restarts_servers: bool,
 }
 impl SessionRestartActions {
     pub(crate) fn new(
         session: Arc<SessionActor>,
         shutdown: crate::session::mcp_dispatcher::SharedShutdownState,
+        restarts_servers: bool,
     ) -> Self {
-        Self { session, shutdown }
+        Self {
+            session,
+            shutdown,
+            restarts_servers,
+        }
     }
 }
 #[async_trait::async_trait(?Send)]
@@ -3052,6 +3058,12 @@ impl crate::session::mcp_restart::RestartActions for SessionRestartActions {
     }
     fn unregister_server_tools(&self, server: &str) {
         self.session.unregister_server_tools(server);
+    }
+    fn restarts_servers(&self) -> bool {
+        self.restarts_servers
+    }
+    async fn reload_server_tools(&self, server: &str) {
+        self.session.reload_server_tools(server).await;
     }
     fn push_status(&self, payload: &crate::session::mcp_dispatcher::McpServerStatusPayload) {
         crate::session::mcp_restart::forward_status(&self.session.notifications.gateway, payload);

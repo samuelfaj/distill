@@ -519,11 +519,7 @@ async fn acp_clients_are_not_liveness_watched() {
 
     assert!(!McpClient::stub("stdio").is_acp());
 
-    assert!(
-        !Arc::new(acp)
-            .arm_liveness_watcher(Duration::from_millis(500))
-            .await
-    );
+    assert!(!Arc::new(acp).arm_liveness_watcher().await);
 }
 
 #[test]
@@ -1106,6 +1102,7 @@ fn test_shared_mcp_pool_meta_config_preserved() {
             tool_timeout_ms: Some(120000),
             tool_timeouts_ms: None,
             expose_image_base64: None,
+            idle_timeout_ms: None,
         },
     );
     let state = McpState::new_with_meta(vec![make_http_server("github", "http://gh.local")], meta);
@@ -3404,6 +3401,8 @@ async fn try_call_tool_reconnects_then_succeeds_after_retriable_transport_error(
             server_name: "dead".to_string(),
             notify_tx: Arc::new(parking_lot::Mutex::new(None)),
             elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+            closed: CancellationToken::new(),
+            catalog_is_current: None,
         };
         let transport = rmcp::transport::async_rw::AsyncRwTransport::<RoleClient, _, _>::new(
             client_read,
@@ -3524,6 +3523,8 @@ async fn watched_live_client(name: &str) -> Arc<McpClient> {
         server_name: name.to_string(),
         notify_tx: Arc::new(parking_lot::Mutex::new(None)),
         elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+        closed: CancellationToken::new(),
+        catalog_is_current: None,
     };
     let transport = rmcp::transport::async_rw::AsyncRwTransport::<RoleClient, _, _>::new(
         client_read,
@@ -3553,9 +3554,7 @@ async fn watched_live_client(name: &str) -> Arc<McpClient> {
     let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
     client.set_event_tx(Some(event_tx));
     assert!(
-        client
-            .arm_liveness_watcher(std::time::Duration::from_secs(3600))
-            .await,
+        client.arm_liveness_watcher().await,
         "watcher must arm on a healthy Ready client"
     );
     client
@@ -4307,6 +4306,8 @@ async fn client_handler_routes_tools_changed() {
         server_name: "test".to_string(),
         notify_tx: Arc::new(parking_lot::Mutex::new(Some(tx))),
         elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+        closed: CancellationToken::new(),
+        catalog_is_current: None,
     };
     handler.emit(McpClientEvent::ToolsChanged {
         server: handler.server_name.clone(),
@@ -4376,6 +4377,7 @@ fn probe_ctx<'a>(
         scope: None,
         discovery: McpOauthDiscovery::Network,
         send_grok_agent_id_header: false,
+        on_demand: false,
     }
 }
 
@@ -5302,6 +5304,8 @@ async fn recording_service(
         server_name: "recording".to_string(),
         notify_tx: Arc::new(parking_lot::Mutex::new(None)),
         elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+        closed: CancellationToken::new(),
+        catalog_is_current: None,
     };
     let transport = rmcp::transport::async_rw::AsyncRwTransport::<RoleClient, _, _>::new(
         client_read,

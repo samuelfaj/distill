@@ -190,6 +190,11 @@ fn spawn_session_sweep(session_info: &SessionInfo) {
     tokio::task::spawn_blocking(move || {
         persistence::cleanup_stale_sessions(&live_session_dir);
     });
+    tokio::spawn(async {
+        // Not while the conversation opens, and not in a `distill -p` that is over in seconds
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        tokio::task::spawn_blocking(crate::jev_store::remove_unreachable_outputs);
+    });
 }
 fn log_session_started(
     session_id: &acp::SessionId,

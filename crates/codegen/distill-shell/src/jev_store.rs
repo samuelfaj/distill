@@ -9,6 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
+mod unreachable;
+pub(crate) use unreachable::remove_unreachable_outputs;
+
 /// Directory holding the payloads, under the harness home.
 pub fn store_dir() -> PathBuf {
     crate::util::distill_home::distill_home()
@@ -35,7 +38,9 @@ pub fn store_payload_in(dir: &Path, payload: &str) -> Option<PathBuf> {
         if resolved.parent()? != std::fs::canonicalize(dir).ok()? || std::fs::read(&resolved).ok()? != payload.as_bytes() {
             return None;
         }
-        return Some(path);
+        if renew(&resolved).ok()? {
+            return Some(path);
+        }
     }
     use std::io::Write;
     let mut file = tempfile::NamedTempFile::new_in(dir).ok()?;
@@ -49,6 +54,19 @@ pub fn store_payload_in(dir: &Path, payload: &str) -> Option<PathBuf> {
         },
         Err(_) => None,
     }
+}
+
+/// Makes the output at `path` new, and says whether it is still there.
+/// The cleanup deletes old outputs that no conversation names, and the one that stores this has yet to name it.
+fn renew(path: &Path) -> std::io::Result<bool> {
+    let file = match std::fs::File::options().write(true).open(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        file => file?,
+    };
+    // The cleanup holds this lock while it deletes. Where files have no locks it deletes nothing
+    let _ = file.lock_shared();
+    file.set_modified(std::time::SystemTime::now())?;
+    path.try_exists()
 }
 
 /// Session membership and provenance only; original bytes stay in the existing store.
@@ -309,6 +327,53 @@ mod tests {
         assert_eq!(again, path);
         let other = store_payload_in(dir.path(), "different bytes").expect("stores");
         assert_ne!(other, path);
+    }
+
+    /// The cleanup goes by age, and the conversation that stores this has not written the path down yet.
+    #[test]
+    fn storing_an_old_output_again_makes_it_new() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = store_payload_in(dir.path(), "payload").expect("stores");
+        filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1, 0)).expect("mtime");
+        store_payload_in(dir.path(), "payload").expect("stores");
+        let modified = std::fs::metadata(&path)
+            .and_then(|file| file.modified())
+            .expect("mtime");
+        assert!(modified.elapsed().is_ok_and(|age| age.as_secs() < 60));
+    }
+
+    /// The model would be sent to a file that the cleanup deleted a moment ago.
+    #[cfg(unix)]
+    #[test]
+    fn an_output_deleted_while_it_is_stored_again_is_written_anew() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = store_payload_in(dir.path(), "payload").expect("stores");
+        let cleanup = std::fs::File::open(&path).expect("opens");
+        cleanup.lock().expect("locks");
+        let stored = std::thread::scope(|scope| {
+            let storing = scope.spawn(|| store_payload_in(dir.path(), "payload"));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::remove_file(&path).expect("deletes");
+            drop(cleanup);
+            storing.join().expect("does not panic")
+        });
+        assert_eq!(
+            std::fs::read_to_string(stored.expect("stores")).expect("reads"),
+            "payload"
+        );
+    }
+
+    /// Its age cannot protect it, so the caller must not count on the file.
+    #[cfg(unix)]
+    #[test]
+    fn an_output_that_cannot_be_renewed_is_not_handed_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = store_payload_in(dir.path(), "payload").expect("stores");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).expect("chmod");
+        if std::fs::File::options().write(true).open(&path).is_err() {
+            assert!(store_payload_in(dir.path(), "payload").is_none());
+        }
     }
 
     /// An unwritable store must fail the caller into keeping the original, not

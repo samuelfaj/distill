@@ -1,0 +1,57 @@
+
+running 20 tests
+test jev_store::tests::an_unwritable_store_reports_failure_instead_of_losing_the_payload ... ok
+test jev_store::tests::storing_an_old_output_again_makes_it_new ... ok
+test jev_store::tests::an_output_that_cannot_be_renewed_is_not_handed_out ... ok
+test util::housekeeping::tests::a_job_that_still_runs_is_not_started_again ... ok
+test util::housekeeping::tests::a_unit_test_never_cleans_the_home_of_whoever_runs_it ... ok
+test jev_store::tests::session_output_store_rejects_outside_and_broken_symlinks ... ok
+test jev_store::tests::a_stored_payload_reads_back_byte_identical ... ok
+test util::housekeeping::tests::a_clock_that_moved_back_does_not_stop_the_job ... ok
+test jev_store::tests::session_output_manifest_rejects_symlink_file_and_directory ... ok
+test util::housekeeping::tests::a_job_runs_once_per_interval_whoever_asks ... ok
+test util::housekeeping::tests::a_monthly_job_that_was_cut_short_is_tried_again_the_next_day ... ok
+test jev_store::tests::session_output_ownership_failure_prevents_index_admission_without_deleting_shared_original ... ok
+test jev_store::unreachable::tests::nothing_goes_when_a_conversation_cannot_be_read ... ok
+test jev_store::tests::session_output_manifest_isolates_membership_and_fails_on_corruption ... ok
+test jev_store::tests::session_output_rejected_index_keeps_unique_and_shared_ownership ... ok
+test jev_store::tests::an_output_deleted_while_it_is_stored_again_is_written_anew ... ok
+test jev_store::unreachable::tests::a_name_that_two_reads_share_is_found ... FAILED
+test jev_store::unreachable::tests::what_appears_during_the_first_round_counts ... FAILED
+test jev_store::unreachable::tests::an_output_stays_while_a_conversation_can_get_to_it ... FAILED
+test jev_store::tests::session_output_limits_fail_visibly_before_unbounded_chunk_or_json_allocation ... ok
+
+failures:
+
+---- jev_store::unreachable::tests::a_name_that_two_reads_share_is_found stdout ----
+
+thread 'jev_store::unreachable::tests::a_name_that_two_reads_share_is_found' (326113242) panicked at crates/codegen/distill-shell/src/jev_store/unreachable.rs:400:13:
+assertion `left == right` failed: 0 bytes in the first read
+  left: 1
+ right: 0
+
+---- jev_store::unreachable::tests::what_appears_during_the_first_round_counts stdout ----
+
+thread 'jev_store::unreachable::tests::what_appears_during_the_first_round_counts' (326113245) panicked at crates/codegen/distill-shell/src/jev_store/unreachable.rs:424:9:
+assertion `left == right` failed
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- jev_store::unreachable::tests::an_output_stays_while_a_conversation_can_get_to_it stdout ----
+
+thread 'jev_store::unreachable::tests::an_output_stays_while_a_conversation_can_get_to_it' (326113243) panicked at crates/codegen/distill-shell/src/jev_store/unreachable.rs:332:9:
+assertion `left == right` failed
+  left: 5
+ right: 1
+
+
+failures:
+    jev_store::unreachable::tests::a_name_that_two_reads_share_is_found
+    jev_store::unreachable::tests::an_output_stays_while_a_conversation_can_get_to_it
+    jev_store::unreachable::tests::what_appears_during_the_first_round_counts
+
+test result: FAILED. 17 passed; 3 failed; 0 ignored; 0 measured; 7910 filtered out; finished in 2.74s
+
+
+FAIL  hand-planted defect (Reachable::read_files lists the files of a conversation without reading them) -> cargo test exit 101; see above

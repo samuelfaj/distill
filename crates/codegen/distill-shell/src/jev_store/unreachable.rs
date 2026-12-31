@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -57,8 +57,9 @@ fn remove_unreachable_in(home: &Path, ttl_days: u32) -> io::Result<usize> {
 
     let mut reachable = Reachable::default();
     let mut orphans = Vec::new();
-    // The second round reads what was written while the first one ran
-    for since in [None, Some(started)] {
+    // The second round reads what was written or moved here while the first one ran.
+    // Windows does not say when a file was moved, so there it reads everything again
+    for since in [None, Some(started).filter(|_| cfg!(unix))] {
         reachable.read_files(WalkDir::new(home.join("sessions")).min_depth(2), since)?;
         for memory in ["memory", "memory-v2", "agent-memory"].map(|name| home.join(name)) {
             match memory.symlink_metadata() {
@@ -109,7 +110,7 @@ struct Reachable {
 }
 
 impl Reachable {
-    /// With `since`, reads only what was written after that and the conversations it has not seen before.
+    /// With `since`, reads only what was written or moved here after that, and the conversations it has not seen before.
     fn read_files(&mut self, folder: WalkDir, since: Option<SystemTime>) -> io::Result<()> {
         let mut since_here = since;
         // A conversation that was moved to another disk and linked from here still counts
@@ -158,7 +159,7 @@ impl Reachable {
         Ok(())
     }
 
-    /// Notes the outputs named in the file at `path`; with `since`, only if it was written after that.
+    /// Notes the outputs named in the file at `path`; with `since`, only if it was written or moved here after that.
     fn read(&mut self, path: &Path, since: Option<SystemTime>) -> io::Result<()> {
         match self.try_read(path, since) {
             Err(error) if is_gone(&error, path) => Ok(()),
@@ -168,7 +169,7 @@ impl Reachable {
 
     fn try_read(&mut self, path: &Path, since: Option<SystemTime>) -> io::Result<()> {
         if let Some(since) = since
-            && std::fs::metadata(path)?.modified()? < since
+            && changed_at(&std::fs::metadata(path)?)? < since
         {
             return Ok(());
         }
@@ -215,6 +216,20 @@ fn is_old(path: &Path, ttl_days: u32) -> bool {
     std::fs::symlink_metadata(path)
         .and_then(|metadata| metadata.modified())
         .is_ok_and(|modified| is_stale(modified, ttl_days))
+}
+
+/// When a file got its text or its place, whichever is later: one that is moved here keeps the date of its text.
+fn changed_at(metadata: &Metadata) -> io::Result<SystemTime> {
+    let written = metadata.modified()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let seconds = u64::try_from(metadata.ctime()).unwrap_or(0);
+        let placed = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds + 1));
+        Ok(placed.map_or(written, |placed| placed.max(written)))
+    }
+    #[cfg(not(unix))]
+    Ok(written)
 }
 
 fn is_deleted(error: &walkdir::Error) -> bool {
@@ -429,5 +444,27 @@ mod tests {
         make_old(&home.path(history));
         reachable.read_files(sessions(), Some(started)).unwrap();
         assert_eq!(reachable.outputs.len(), 2);
+    }
+
+    /// The report on a goal is written elsewhere and moved into the conversation when the goal ends.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_file_that_is_moved_here_during_the_first_round_counts() {
+        let home = Home::new();
+        let output = home.old_output("named in a report");
+        home.write("sessions/cwd/one/chat_history.jsonl", "nothing");
+        home.write("scratch/report.md", &output.display().to_string());
+        let report = home.path("scratch/report.md");
+        make_old(&report);
+        std::thread::sleep(Duration::from_millis(1500));
+        let started = SystemTime::now() - Duration::from_millis(100);
+        assert!(changed_at(&report.metadata().unwrap()).unwrap() < started);
+
+        let mut reachable = Reachable::default();
+        let sessions = || WalkDir::new(home.path("sessions")).min_depth(2);
+        reachable.read_files(sessions(), None).unwrap();
+        std::fs::rename(report, home.path("sessions/cwd/one/report.md")).unwrap();
+        reachable.read_files(sessions(), Some(started)).unwrap();
+        assert_eq!(reachable.outputs.len(), 1);
     }
 }

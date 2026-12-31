@@ -159,3 +159,5 @@ ts	id	event	commit	hash	note	result
 2026-12-31T02:47:09Z	unreachable-outputs-only	add	6b950540	4ac812c7e78cd16b	The cleanup of stored tool outputs deletes none that a conversation or memory in the distill home can get to: by its name in any of their files, in the output index of a conversation that exists, or in another output they can get to. It deletes nothing when a part of a conversation cannot be read, and none younger than storage.cleanup_ttl_days. Not covered by the command: a path noted outside the distill home, which the user guide says does not count.	unchecked
 2026-12-31T03:53:10Z	unreachable-outputs-only	run	6b950540	4ac812c7e78cd16b	exit 0, 116 s	holds
 2026-12-31T03:55:26Z	unreachable-outputs-only	run	6b950540	4ac812c7e78cd16b	exit 0, 124.1 s	holds
+2026-12-31T06:32:02Z	unreachable-outputs-only	run	96604e8c	c4a73fdc8d9ee18a	exit 0, 66.2 s	holds
+2026-12-31T06:33:09Z	unreachable-outputs-only	sync	96604e8c	c4a73fdc8d9ee18a	Read the diff: the second read of the conversations also takes a file that was moved or copied here with its old date, and reads everything again where a move leaves no date. What may be deleted is unchanged.	holds

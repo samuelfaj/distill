@@ -952,12 +952,7 @@ fn stop_recorded(pids: &Path) {
             continue;
         };
         if let Ok(pid) = text.trim().parse::<u32>() {
-            let _ = Command::new("kill")
-                .args(["-KILL", &format!("-{pid}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            crate::proc::signal_group(pid, libc::SIGKILL);
         }
     }
 }

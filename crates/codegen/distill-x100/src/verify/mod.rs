@@ -898,14 +898,7 @@ fn read_pipe(
 )]
 fn kill_group(pid: u32) {
     #[cfg(unix)]
-    {
-        let _ = Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+    crate::proc::signal_group(pid, libc::SIGKILL);
     #[cfg(windows)]
     {
         let _ = Command::new("taskkill")

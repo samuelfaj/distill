@@ -3483,9 +3483,9 @@ pub async fn delete_closed_side_session(info: &Info) {
 /// Delete any `side` sessions left on disk by a crash. Called at startup, runs once a day.
 pub async fn sweep_orphan_side_sessions() {
     let home = crate::util::distill_home::distill_home();
-    if !housekeeping::claim(&home, "orphan-side-sessions", housekeeping::DAY) {
+    let Some(_claim) = housekeeping::claim(&home, "orphan-side-sessions", housekeeping::DAY) else {
         return;
-    }
+    };
     let adapter = crate::session::storage::JsonlStorageAdapter::with_root(home);
     match adapter
         .sweep_sessions_of_kind(crate::session::visibility::SIDE_SESSION_KIND)
@@ -3533,9 +3533,9 @@ const SWEPT_BLOB_DIRS: [&str; 4] = ["images", "videos", "downloads", "terminal"]
 #[tracing::instrument(skip_all)]
 pub(crate) fn cleanup_stale_sessions(live_session_dir: &Path) {
     let home = distill_home();
-    if !housekeeping::claim(&home, "stale-sessions", housekeeping::DAY) {
+    let Some(_claim) = housekeeping::claim(&home, "stale-sessions", housekeeping::DAY) else {
         return;
-    }
+    };
     let ttl_days = resolve_cleanup_ttl_days();
     let sessions_root = home.join("sessions");
 
@@ -3595,7 +3595,7 @@ pub(crate) fn mark_session_live(session_dir: &Path) {
 }
 
 /// Resolve TTL from config.toml `[storage] cleanup_ttl_days`, falling back to 30.
-fn resolve_cleanup_ttl_days() -> u32 {
+pub(crate) fn resolve_cleanup_ttl_days() -> u32 {
     if let Ok(layers) = crate::config::ConfigLayers::load() {
         let effective = layers.effective_config_disk_only();
         if let Some(storage) = effective.get("storage")
@@ -3842,7 +3842,7 @@ fn remove_stale_file(path: &Path, stats: &mut CleanupStats) {
     }
 }
 
-fn is_stale(mtime: std::time::SystemTime, ttl_days: u32) -> bool {
+pub(crate) fn is_stale(mtime: std::time::SystemTime, ttl_days: u32) -> bool {
     let ttl = std::time::Duration::from_secs(u64::from(ttl_days) * 86400);
     mtime.elapsed().is_ok_and(|age| age > ttl)
 }

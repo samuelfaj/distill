@@ -9,13 +9,13 @@
 //! `core-foundation` crate dependency for this tiny surface. The opaque CF
 //! types (`CFRunLoopRef`, `CFRunLoopSourceRef`, `CFRunLoopMode`) are pointers.
 
-use std::os::raw::c_void;
+use std::os::raw::{c_char, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
-use super::{PowerCallback, PowerEvent, PowerState};
+use super::{EnergyState, PowerCallback, PowerEvent, PowerState};
 
 // `io_object_t` / `io_connect_t` are `mach_port_t` == `unsigned int`.
 type MachPort = u32;
@@ -56,6 +56,7 @@ unsafe extern "C" {
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
+    fn IOPSGetTimeRemainingEstimate() -> f64;
     fn IORegisterForSystemPower(
         refcon: *mut c_void,
         the_port_ref: *mut *mut c_void,
@@ -92,6 +93,59 @@ pub(crate) fn current_power_state() -> PowerState {
     // We classify them ourselves so the mapping stays a pure, unit-tested function (`classify_capabilities`) and so we
     // control the fail-open-to-`Unknown` behavior on a missing CPU bit, which those predicates don't express.
     classify_capabilities(caps)
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayIsAsleep(display: u32) -> i32;
+}
+
+#[link(name = "Foundation", kind = "framework")]
+unsafe extern "C" {}
+
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const c_char) -> *mut c_void;
+    fn sel_registerName(name: *const c_char) -> *mut c_void;
+    fn objc_msgSend();
+}
+
+/// `kIOPSTimeRemainingUnlimited`: the computer is on external power.
+const K_IOPS_TIME_REMAINING_UNLIMITED: f64 = -2.0;
+
+pub(crate) fn energy_state() -> EnergyState {
+    // Safe: both functions take no arguments; an unknown estimate on battery is -1, never the "unlimited" value.
+    let on_battery = unsafe { IOPSGetTimeRemainingEstimate() } != K_IOPS_TIME_REMAINING_UNLIMITED;
+    // No main display at all (a closed lid without an external monitor) reads as 0.
+    let display_off = unsafe {
+        let display = CGMainDisplayID();
+        display == 0 || CGDisplayIsAsleep(display) != 0
+    };
+    EnergyState {
+        low_power_mode: low_power_mode(),
+        on_battery,
+        display_off,
+    }
+}
+
+/// `NSProcessInfo.processInfo.isLowPowerModeEnabled`.
+fn low_power_mode() -> bool {
+    type SendId = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+    type SendBool = unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool;
+    let send = objc_msgSend as unsafe extern "C" fn();
+    // Safe: the casts give `objc_msgSend` the signature of each method, and `processInfo` is a process-lifetime
+    // singleton, so nothing here is released.
+    unsafe {
+        let send_id = std::mem::transmute::<unsafe extern "C" fn(), SendId>(send);
+        let send_bool = std::mem::transmute::<unsafe extern "C" fn(), SendBool>(send);
+        let class = objc_getClass(c"NSProcessInfo".as_ptr());
+        if class.is_null() {
+            return false;
+        }
+        let info = send_id(class, sel_registerName(c"processInfo".as_ptr()));
+        !info.is_null() && send_bool(info, sel_registerName(c"isLowPowerModeEnabled".as_ptr()))
+    }
 }
 
 /// Lives for the duration of the run loop; pointed to by the IOKit `refcon`.

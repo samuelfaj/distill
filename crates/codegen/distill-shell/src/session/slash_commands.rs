@@ -536,6 +536,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "logout",
     "log",
     "loop",
+    "low-power",
     "m",
     "marketplace",
     "mcps",

@@ -25,6 +25,7 @@ urlencoding = { workspace = true }
 which = { workspace = true }
 distill-dirs = { workspace = true }
 distill-env = { workspace = true }
+distill-system-power = { workspace = true }
 distill-tty-utils = { workspace = true }
 distill-version = { workspace = true }
 

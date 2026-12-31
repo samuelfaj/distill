@@ -2427,6 +2427,26 @@ pub(in crate::app::dispatch) fn set_auto_update(app: &mut AppView, new: bool) ->
     }]
 }
 
+/// Outer dispatcher for `Action::SetLowPowerMode`. The value lives in `distill_config::low_power`, not in a mirror here,
+/// so the badge, the loops and the running commands follow it without a restart.
+pub(in crate::app::dispatch) fn set_low_power_mode(app: &mut AppView, new: bool) -> Vec<Effect> {
+    let prev = distill_config::low_power::current().enabled;
+    distill_config::low_power::assume_enabled(new);
+    refresh_open_settings_modals(app);
+    app.show_toast(&crate::slash::commands::low_power::status_line(
+        distill_config::low_power::current(),
+    ));
+    if prev == new {
+        return vec![];
+    }
+    tracing::info!(target: "settings", key = "low_power_mode", value = new, "setting changed");
+    vec![Effect::PersistSetting {
+        key: "low_power_mode",
+        value: crate::settings::SettingValue::Bool(new),
+        rollback_value: crate::settings::SettingValue::Bool(prev),
+    }]
+}
+
 // display_refresh_auto_cadence is a SHELL-OWNED nested Option on `[ui.display_refresh].auto_cadence_enabled`. Restart-required.
 
 /// State-only mutation for `display_refresh_auto_cadence`.

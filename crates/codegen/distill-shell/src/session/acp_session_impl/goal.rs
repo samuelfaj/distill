@@ -1186,6 +1186,7 @@ impl SessionActor {
             created_at,
             baseline_commit,
         );
+        self.note_goal_ordered();
         self.goal_turn_task_ids.lock().clear();
         self.clear_pending_classifier_completions();
         self.goal_continuation_streak
@@ -1270,6 +1271,7 @@ impl SessionActor {
                     | GoalStatus::BackOffPaused
                     | GoalStatus::NoProgressPaused
                     | GoalStatus::InfraPaused
+                    | GoalStatus::PowerPaused
                     | GoalStatus::Blocked,
                 ) => {
                     let previous_status = tracker.status().unwrap();
@@ -1538,6 +1540,7 @@ impl SessionActor {
                 GoalStatus::BackOffPaused => "Paused (back off)",
                 GoalStatus::NoProgressPaused => "Paused (no progress)",
                 GoalStatus::InfraPaused => "Paused (infrastructure error)",
+                GoalStatus::PowerPaused => "Waiting for the charger",
                 GoalStatus::Blocked => "Blocked",
                 GoalStatus::BudgetLimited => "Budget limited",
                 GoalStatus::Complete => unreachable!("complete goals are omitted above"),
@@ -2226,6 +2229,9 @@ impl SessionActor {
     }
 
     pub(super) async fn maybe_queue_goal_continuation(&self) {
+        if self.hold_goal_for_charger().await {
+            return;
+        }
         let current_tokens = self.chat_state_handle.get_total_tokens().await as i64;
         let Some(plan) = self
             .prepare_goal_continuation(current_tokens, GoalContinuationPurpose::TurnEnd)

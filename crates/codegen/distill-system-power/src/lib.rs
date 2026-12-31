@@ -76,6 +76,24 @@ pub fn current_power_state() -> PowerState {
     imp::current_power_state()
 }
 
+/// Whether this computer has a reason to save energy (see [`energy_state`]). A fact that cannot be read is `false`, so
+/// an unsupported platform behaves like a computer on mains power.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EnergyState {
+    /// The system's own setting: Low Power Mode on macOS, battery saver on Windows, the low-power platform profile on
+    /// Linux.
+    pub low_power_mode: bool,
+    /// The computer draws from its battery.
+    pub on_battery: bool,
+    /// The main display is off, so nobody is watching this computer. Read on macOS only.
+    pub display_off: bool,
+}
+
+/// Cheap and non-blocking: a few system calls, no process spawn.
+pub fn energy_state() -> EnergyState {
+    imp::energy_state()
+}
+
 /// Ask the OS not to sleep until the returned guard is dropped. Motivating case: a macOS dark wake re-sleeps within
 /// seconds without any sleep notification, so a `WillSleep` handler cannot protect work started there. [`SleepAssertion`]
 /// releases from `Drop` (a leaked assertion pins the machine awake); visible in `pmset -g assertions`.
@@ -116,6 +134,10 @@ mod imp {
 
     pub(crate) fn current_power_state() -> super::PowerState {
         super::PowerState::Unknown
+    }
+
+    pub(crate) fn energy_state() -> super::EnergyState {
+        super::EnergyState::default()
     }
 
     /// Never constructed (`hold_awake` always returns `None`); present so the
@@ -161,6 +183,36 @@ mod tests {
         // Bind and let it drop at end of scope rather than calling `drop()`: on platforms where the listener owns no `Drop` type
         // (e.g. Linux, whose worker is detached and runs until process exit) an explicit `drop()` trips `clippy::drop_non_drop`.
         let _listener = SystemPowerListener::start(|_event| {});
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod energy_tests {
+    /// The reads go through private symbols and a message send, which would link and return garbage if an ABI were
+    /// wrong. `pmset` prints the same facts from the same daemon.
+    #[test]
+    fn energy_state_agrees_with_pmset() {
+        let pmset = |args: &[&str]| -> String {
+            std::process::Command::new("/usr/bin/pmset")
+                .args(args)
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        };
+        let (source, settings) = (pmset(&["-g", "batt"]), pmset(&["-g"]));
+        if source.is_empty() || settings.is_empty() {
+            return; // no pmset (sandboxed CI): nothing to compare with
+        }
+        let state = super::energy_state();
+        assert_eq!(state.on_battery, source.contains("Battery Power"));
+        let mode = settings.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            matches!(words.next(), Some("powermode" | "lowpowermode"))
+                .then(|| words.next() == Some("1"))
+        });
+        if let Some(mode) = mode {
+            assert_eq!(state.low_power_mode, mode);
+        }
     }
 }
 

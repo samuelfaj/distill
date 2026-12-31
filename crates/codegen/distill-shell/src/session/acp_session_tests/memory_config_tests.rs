@@ -372,6 +372,7 @@ pub(super) async fn create_test_actor_with_memory(
         startup_tasks: Default::default(),
         extension_registry: distill_agent_lifecycle::LocalExtensionRegistry::default(),
         last_announced_local_date: std::cell::Cell::new(chrono::Local::now().date_naive()),
+        low_power_announced: Default::default(),
         prefix_carries_fallback_date: std::cell::Cell::new(false),
         last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
         last_api_request_at: std::sync::atomic::AtomicI64::new(0),

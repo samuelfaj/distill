@@ -211,6 +211,7 @@ fn todo_gate_active_predicate_matrix() {
         GoalStatus::UserPaused,
         GoalStatus::BackOffPaused,
         GoalStatus::InfraPaused,
+        GoalStatus::PowerPaused,
         GoalStatus::Blocked,
         GoalStatus::BudgetLimited,
     ] {

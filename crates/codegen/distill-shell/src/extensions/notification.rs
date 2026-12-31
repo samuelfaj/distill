@@ -1112,7 +1112,7 @@ pub enum SessionUpdate {
     GoalUpdated {
         goal_id: String,
         objective: String,
-        /// `"active"`, `"user_paused"`, `"back_off_paused"`, `"no_progress_paused"`, `"infra_paused"`, `"blocked"`, `"budget_limited"`, `"complete"`, `"cleared"`.
+        /// `"active"`, `"user_paused"`, `"back_off_paused"`, `"no_progress_paused"`, `"infra_paused"`, `"power_paused"`, `"blocked"`, `"budget_limited"`, `"complete"`, `"cleared"`.
         /// Legacy `"doom_loop_paused"` is accepted by pagers as user-paused.
         status: String,
         /// `"idle"`, `"planning"`, `"executing"`

@@ -221,6 +221,7 @@ fn goal_phase_label(goal: &GoalDisplayState) -> String {
         | GoalDisplayStatus::BackOffPaused
         | GoalDisplayStatus::NoProgressPaused
         | GoalDisplayStatus::InfraPaused
+        | GoalDisplayStatus::PowerPaused
         | GoalDisplayStatus::Blocked => goal.status.pause_label().into(),
         GoalDisplayStatus::Failed => "Failed".into(),
         GoalDisplayStatus::Interrupted => "Interrupted".into(),

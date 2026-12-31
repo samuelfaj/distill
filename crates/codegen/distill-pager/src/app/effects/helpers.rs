@@ -1375,6 +1375,14 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "low_power_mode" => {
+            let SettingValue::Bool(b) = value else {
+                return Err(kind_mismatch("low_power_mode", "Bool", &value));
+            };
+            distill_shell::util::config::set_low_power_mode(b)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "fork_secondary_model" => {
             let SettingValue::String(s) = value else {
                 return Err(kind_mismatch("fork_secondary_model", "String", &value));

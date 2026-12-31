@@ -2230,6 +2230,9 @@ fn move_setting_away_from_default(app: &mut AppView, key: crate::settings::Setti
         "auto_update" => {
             let _ = dispatch(Action::SetAutoUpdate(false), app);
         }
+        "low_power_mode" => {
+            let _ = dispatch(Action::SetLowPowerMode(false), app);
+        }
         "vim_mode" => {
             let _ = dispatch(Action::SetVimMode(true), app);
         }

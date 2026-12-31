@@ -71,6 +71,7 @@ fn status_label(goal: &GoalDisplayState) -> (&'static str, Color, String) {
         | GoalDisplayStatus::BackOffPaused
         | GoalDisplayStatus::NoProgressPaused
         | GoalDisplayStatus::InfraPaused
+        | GoalDisplayStatus::PowerPaused
         | GoalDisplayStatus::Blocked => (goal.status.pause_label(), theme.warning, String::new()),
         GoalDisplayStatus::Failed => ("Failed", theme.accent_error, String::new()),
         GoalDisplayStatus::Interrupted => ("Interrupted", theme.accent_error, String::new()),

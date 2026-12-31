@@ -1271,6 +1271,19 @@ fn from_snapshot_preserves_infra_paused_on_restart() {
     );
 }
 
+/// Nothing watches the charger for a restored goal, so it must not keep promising to go on by itself.
+#[test]
+fn from_snapshot_hands_a_goal_held_for_the_charger_to_the_user() {
+    let mut orchestration = make_base_orchestration();
+    orchestration.status = GoalStatus::PowerPaused;
+    orchestration.pause_message = Some("Waiting for the charger".into());
+
+    let t = GoalTracker::from_snapshot(PathBuf::from("/tmp"), orchestration);
+    let o = t.snapshot().unwrap();
+    assert_eq!(o.status, GoalStatus::UserPaused);
+    assert!(o.pause_message.is_none());
+}
+
 #[test]
 fn from_snapshot_preserves_plan_file_some() {
     let mut orchestration = make_base_orchestration();
@@ -2248,6 +2261,7 @@ fn only_harness_stops_hold_the_goal_for_the_user() {
         GoalStatus::BackOffPaused,
         GoalStatus::NoProgressPaused,
         GoalStatus::InfraPaused,
+        GoalStatus::PowerPaused,
         GoalStatus::Blocked,
         GoalStatus::BudgetLimited,
     ] {

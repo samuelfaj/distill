@@ -3163,6 +3163,9 @@ pub(crate) fn schedule_tick(tick_at: &mut Option<Instant>, app: &AppView, interv
             crate::app::app_view::TickDemand::None => return,
             crate::app::app_view::TickDemand::Fast => match app.tick_interval_ceiling() {
                 Some(ceiling) => interval.min(ceiling),
+                None if distill_config::low_power::current().is_active() => {
+                    interval.max(crate::app::app_view::SLOW_TICK_INTERVAL)
+                }
                 None => interval,
             },
             crate::app::app_view::TickDemand::Slow => {

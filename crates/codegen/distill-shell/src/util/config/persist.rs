@@ -78,6 +78,7 @@ async fn save_config_locked(
     merge_section(table, "features", &config.features);
     merge_section(table, "jev", &config.jev);
     merge_section(table, "compaction", &config.compaction);
+    merge_section(table, "power", &config.power);
     let toml_str = toml::to_string_pretty(&root)?;
     let dest = require_same_user_config_dest(slot, &dest)?;
     guard

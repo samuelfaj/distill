@@ -480,6 +480,11 @@ pub async fn set_auto_update(value: bool) -> Result<()> {
     update_config(|cfg| cfg.cli.auto_update = Some(value)).await
 }
 
+/// Persist `[power].low_power_mode` via `update_config`. Every running Distill process picks it up on its own.
+pub async fn set_low_power_mode(value: bool) -> Result<()> {
+    update_config(|cfg| cfg.power.low_power_mode = Some(value)).await
+}
+
 #[cfg(test)]
 #[path = "settings_writes_tests.rs"]
 mod tests;

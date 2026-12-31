@@ -50,6 +50,8 @@ pub enum GoalStatus {
     /// Infrastructure turn failure (`PromptTurnResult::Err`).
     /// The human-readable reason is stashed in [`GoalOrchestration::pause_message`].
     InfraPaused,
+    /// The low power mode holds the next round until the charger is connected, which resumes the goal by itself.
+    PowerPaused,
     Blocked,
     #[serde(alias = "BudgetLimited")]
     BudgetLimited,
@@ -79,6 +81,7 @@ impl GoalStatus {
             "back_off_paused" => Self::BackOffPaused,
             "no_progress_paused" => Self::NoProgressPaused,
             "infra_paused" => Self::InfraPaused,
+            "power_paused" => Self::PowerPaused,
             "blocked" => Self::Blocked,
             "budget_limited" | "BudgetLimited" => Self::BudgetLimited,
             "complete" | "Complete" => Self::Complete,
@@ -94,11 +97,12 @@ impl GoalStatus {
             Self::BackOffPaused
                 | Self::NoProgressPaused
                 | Self::InfraPaused
+                | Self::PowerPaused
                 | Self::Blocked
                 | Self::BudgetLimited
         )
     }
-    /// `true` for any paused variant (`UserPaused`, `BackOffPaused`, `NoProgressPaused`, `InfraPaused`, `Blocked`).
+    /// `true` for any paused variant (`UserPaused`, `BackOffPaused`, `NoProgressPaused`, `InfraPaused`, `PowerPaused`, `Blocked`).
     pub fn is_paused(&self) -> bool {
         matches!(
             self,
@@ -106,6 +110,7 @@ impl GoalStatus {
                 | Self::BackOffPaused
                 | Self::NoProgressPaused
                 | Self::InfraPaused
+                | Self::PowerPaused
                 | Self::Blocked
         )
     }
@@ -128,6 +133,8 @@ pub enum GoalPauseReason {
     /// The `/goal` planner failed closed (transport/runtime error, aborted child, no plan written).
     /// Maps to [`GoalStatus::InfraPaused`] like `Infra`; history/telemetry read `"planner"` so a harness failure is never scored as a user stop or a turn error.
     Planner,
+    /// The next round waits for the charger. Maps to [`GoalStatus::PowerPaused`].
+    Power,
 }
 
 impl GoalPauseReason {
@@ -138,6 +145,7 @@ impl GoalPauseReason {
             Self::NoProgress => GoalStatus::NoProgressPaused,
             Self::Verification => GoalStatus::Blocked,
             Self::Infra | Self::Planner => GoalStatus::InfraPaused,
+            Self::Power => GoalStatus::PowerPaused,
         }
     }
 
@@ -150,6 +158,7 @@ impl GoalPauseReason {
             Self::Verification => "blocked",
             Self::Infra => "infra",
             Self::Planner => "planner",
+            Self::Power => "power",
         }
     }
 }
@@ -617,6 +626,9 @@ pub struct GoalTracker {
     infra_retry_attempt: u32,
     /// Bumped on every transition that must cancel a scheduled retry, so a stale timer cannot resume the goal.
     infra_retry_generation: u64,
+    /// The user started or resumed the goal while the low power mode held automatic work, so its rounds run on battery
+    /// until the charger is connected. Runtime only: a restarted goal needs a resume anyway.
+    pub(crate) run_on_battery: bool,
 }
 
 const INFRA_RETRY_BASE_SECS: u64 = 60;
@@ -644,11 +656,12 @@ impl GoalTracker {
             planner_run: None,
             infra_retry_attempt: 0,
             infra_retry_generation: 0,
+            run_on_battery: false,
         }
     }
 
     /// If the snapshot had an in-flight phase (Planning, Executing), reset to Idle because subagents don't survive a restart.
-    /// An in-flight `Active` goal becomes `UserPaused`.
+    /// An in-flight `Active` goal becomes `UserPaused`, and so does one that waited for the charger.
     /// Other paused variants (including [`GoalStatus::InfraPaused`]) are preserved so `pause_message` and pause cause stay aligned.
     pub(crate) fn from_snapshot(session_dir: PathBuf, mut snapshot: GoalOrchestration) -> Self {
         if matches!(snapshot.phase, GoalPhase::Planning | GoalPhase::Executing) {
@@ -658,6 +671,11 @@ impl GoalTracker {
         }
         if snapshot.status == GoalStatus::Active {
             snapshot.status = GoalStatus::UserPaused;
+        }
+        // The watcher that resumes it with the charger ended with the process, and so did what the message promises.
+        if snapshot.status == GoalStatus::PowerPaused {
+            snapshot.status = GoalStatus::UserPaused;
+            snapshot.pause_message = None;
         }
         // `planning_in_flight` / `verifying_in_flight` are `#[serde(skip)]` but in-memory-clone callers bypass that; reset explicitly
         snapshot.planning_in_flight = false;
@@ -710,6 +728,7 @@ impl GoalTracker {
             planner_run: None,
             infra_retry_attempt: 0,
             infra_retry_generation: 0,
+            run_on_battery: false,
         }
     }
 
@@ -742,18 +761,25 @@ impl GoalTracker {
         (delay, self.infra_retry_generation)
     }
 
+    /// The `(goal_id, generation)` a watcher needs to resume the goal just held for the charger.
+    pub(crate) fn power_resume_key(&self) -> Option<(String, u64)> {
+        let goal = self.orchestration.as_ref()?;
+        (goal.status == GoalStatus::PowerPaused)
+            .then(|| (goal.goal_id.clone(), self.infra_retry_generation))
+    }
+
     /// A goal turn succeeded: the next infra failure starts the backoff over.
     pub(crate) fn reset_infra_retry_attempt(&mut self) {
         self.infra_retry_attempt = 0;
     }
 
-    /// True when `(goal_id, generation)` still names the live `InfraPaused` goal whose retry is armed.
+    /// True when `(goal_id, generation)` still names the paused goal that a retry timer or the charger may resume.
     pub(crate) fn infra_retry_matches(&self, goal_id: &str, generation: u64) -> bool {
         self.infra_retry_generation == generation
-            && self
-                .orchestration
-                .as_ref()
-                .is_some_and(|o| o.goal_id == goal_id && o.status == GoalStatus::InfraPaused)
+            && self.orchestration.as_ref().is_some_and(|o| {
+                o.goal_id == goal_id
+                    && matches!(o.status, GoalStatus::InfraPaused | GoalStatus::PowerPaused)
+            })
     }
 
     pub fn snapshot(&self) -> Option<&GoalOrchestration> {

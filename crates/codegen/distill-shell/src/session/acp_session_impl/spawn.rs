@@ -2109,6 +2109,7 @@ pub(crate) async fn spawn_session_actor(
         weak_self: weak.clone(),
         startup_tasks: Default::default(),
         last_announced_local_date: std::cell::Cell::new(chrono::Local::now().date_naive()),
+        low_power_announced: Default::default(),
         prefix_carries_fallback_date: std::cell::Cell::new(initial_prefix_carries_fallback_date),
         last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
         last_api_request_at: std::sync::atomic::AtomicI64::new(0),

@@ -1298,6 +1298,14 @@ pub struct MarketplaceSourceEntry {
     #[serde(default)]
     pub branch: Option<String>,
 }
+/// `[power]`: read by [`distill_config::low_power`], which every layer that saves energy asks.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PowerConfig {
+    /// Save energy while the computer is in its Low Power Mode. Default: true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_power_mode: Option<bool>,
+}
 /// `[storage]` section from config.toml.
 /// Read by `resolve_cleanup_ttl_days()` in `session/persistence.rs`.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1677,6 +1685,9 @@ pub struct Config {
     /// `[storage]`: also read by `resolve_cleanup_ttl_days()`.
     #[serde(default, skip_serializing)]
     pub storage: StorageConfig,
+    /// `[power]`: also read by `distill_config::low_power`.
+    #[serde(default, skip_serializing)]
+    pub power: PowerConfig,
     /// `[marketplace]`: also read by `distill_plugin_marketplace::load_sources()`.
     #[serde(default, skip_serializing)]
     pub marketplace: MarketplaceConfig,
@@ -2024,6 +2035,7 @@ impl Default for Config {
             permission: PermissionKnownKeys::default(),
             tools: crate::config::ToolsConfig::default(),
             storage: StorageConfig::default(),
+            power: PowerConfig::default(),
             marketplace: MarketplaceConfig::default(),
             diagnostics: DiagnosticsConfig::default(),
             jev: JevConfig::default(),

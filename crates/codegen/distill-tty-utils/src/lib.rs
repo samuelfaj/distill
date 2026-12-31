@@ -898,6 +898,37 @@ pub fn process_group_nodes(_pgid: u32) -> Vec<ProcessNode> {
     Vec::new()
 }
 
+/// Moves `pids` and all their descendants in or out of the "background" priority, which macOS runs on the efficient
+/// cores at a low clock. Children inherit it when they start, so one call at launch covers a command; this walks the
+/// tree for the commands that already run. Does nothing on other platforms, where no priority lowers the clock.
+#[cfg(target_os = "macos")]
+pub fn set_background_priority(pids: &[u32], background: bool) {
+    let priority = if background { libc::PRIO_DARWIN_BG } else { 0 };
+    let mut pending = pids.to_vec();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(pid) = pending.pop() {
+        // The kernel reads pid 0 as the caller, which must keep its own priority.
+        if pid == 0 || !seen.insert(pid) {
+            continue;
+        }
+        // Parent first: a child it starts from here on inherits the new priority, and the list below has the others.
+        unsafe { libc::setpriority(libc::PRIO_DARWIN_PROCESS, pid, priority) };
+        let mut children = [0 as libc::pid_t; 1024];
+        let count = unsafe {
+            libc::proc_listchildpids(
+                pid as libc::pid_t,
+                children.as_mut_ptr().cast(),
+                std::mem::size_of_val(&children) as libc::c_int,
+            )
+        };
+        let count = usize::try_from(count).unwrap_or(0);
+        pending.extend(children.iter().take(count).map(|child| *child as u32));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_background_priority(_pids: &[u32], _background: bool) {}
+
 /// Pids to signal for a recorded member set: current nodes whose own identity
 /// matches a recorded member, or whose parent chain reaches one. Unknown
 /// members are never included.

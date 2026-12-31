@@ -40,6 +40,7 @@ pub mod login_codex;
 pub mod login_openrouter;
 pub mod logout;
 pub mod loop_cmd;
+pub mod low_power;
 pub mod mcps;
 pub mod memory;
 pub mod memory_ops;
@@ -145,6 +146,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(auto::AutoCommand),
         Arc::new(always_approve::AlwaysApproveCommand),
         Arc::new(vim_mode::VimModeCommand),
+        Arc::new(low_power::LowPowerCommand),
         Arc::new(multiline::MultilineCommand),
         Arc::new(compact_mode::CompactModeCommand),
         Arc::new(timestamps::TimestampsCommand),

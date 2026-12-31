@@ -2456,6 +2456,10 @@ impl AgentView {
         ) {
             flags.push(jev);
         }
+        flags.extend(crate::views::prompt_widget::low_power_flag(
+            distill_config::low_power::current(),
+            &theme,
+        ));
         let multiline = self.multiline_mode;
         let warning = crate::views::credit_bar::provider_usage_warning(
             Some(&self.session.models),

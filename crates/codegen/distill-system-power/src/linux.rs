@@ -83,6 +83,25 @@ pub(crate) fn current_power_state() -> crate::PowerState {
     crate::PowerState::Unknown
 }
 
+pub(crate) fn energy_state() -> crate::EnergyState {
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    let discharging = std::fs::read_dir("/sys/class/power_supply")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|supply| {
+            read(supply.path().join("type")).trim() == "Battery"
+                // A wireless mouse or headset is a "Device" supply, not the computer's battery.
+                && read(supply.path().join("scope")).trim() != "Device"
+                && read(supply.path().join("status")).trim() == "Discharging"
+        });
+    crate::EnergyState {
+        low_power_mode: read("/sys/firmware/acpi/platform_profile".into()).trim() == "low-power",
+        on_battery: discharging,
+        display_off: false,
+    }
+}
+
 /// No power-assertion support on this platform: callers carry on unprotected, which is the same behaviour as before
 /// assertions existed. Never constructed here (`hold_awake` always returns `None`); it exists so the cross-platform
 /// `SleepAssertion` has a field type on every target.

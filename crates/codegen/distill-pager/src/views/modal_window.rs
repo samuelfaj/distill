@@ -274,8 +274,10 @@ pub fn render_modal_window(
     // Clear cells under the modal so content behind doesn't bleed through.
     Clear.render(modal_area, buf);
 
-    // The decorative ─ dashes around the title use the border color (gray_dim) so they blend with the border, while the title text itself stays bold
-    let border_style = Style::default().fg(theme.gray_dim).bg(theme.bg_base);
+    // The decorative ─ dashes around the title use the border color (gray_dim, or warning in low power mode) so they blend with the border, while the title text itself stays bold
+    let border_style = Style::default()
+        .fg(theme.frame_color(theme.gray_dim))
+        .bg(theme.bg_base);
     let title_style = Style::default()
         .fg(theme.text_primary)
         .bg(theme.bg_base)
@@ -1146,6 +1148,46 @@ mod tests {
         let mut off: Vec<Shortcut<'static>> = vec![];
         push_vim_nav_search_hint(&mut off, false);
         assert!(off.is_empty(), "no i hint when vim-mode is off");
+    }
+
+    /// Low power mode paints the shared modal frame yellow; with the flag off the frame keeps its normal gray border.
+    #[test]
+    #[serial_test::serial]
+    fn low_power_paints_modal_frame_border_warning() {
+        let _guard = crate::theme::cache::pin_theme();
+        let theme = Theme::current();
+        let area = Rect::new(0, 0, 80, 24);
+        let config = dummy_config();
+        set_embedded(false);
+
+        let border_colors = |low_power: bool| {
+            crate::theme::cache::set_low_power(low_power);
+            let mut buf = Buffer::empty(area);
+            let mut state = ModalWindowState::new();
+            render_modal_window(&mut buf, area, &mut state, &config, &theme).expect("renders");
+            let popup = state.popup_area.expect("popup area");
+            let mut colors = Vec::new();
+            // Left and right frame columns, skipping the close-button row on top.
+            for y in popup.y..popup.y + popup.height {
+                for x in [popup.x, popup.x + popup.width - 1] {
+                    colors.push(buf.cell((x, y)).expect("cell").fg);
+                }
+            }
+            colors
+        };
+
+        let normal = border_colors(false);
+        let low = border_colors(true);
+        crate::theme::cache::set_low_power(false);
+
+        assert!(
+            !normal.is_empty() && normal.iter().all(|&c| c == theme.gray_dim),
+            "flag off keeps the gray_dim frame: {normal:?}"
+        );
+        assert!(
+            !low.is_empty() && low.iter().all(|&c| c == theme.warning),
+            "flag on paints every frame cell warning: {low:?}"
+        );
     }
 
     /// Embedded mode (minimal) fills the given area with no centered popup box; the default (full TUI) renders a smaller, centered popup.

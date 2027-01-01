@@ -129,7 +129,9 @@ pub fn render_preview_overlay(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(style.border_fg))
+        .border_style(Style::default().fg(
+            crate::theme::Theme::current().frame_color(style.border_fg),
+        ))
         .style(Style::default().bg(style.bg));
     let inner = block.inner(box_area);
 

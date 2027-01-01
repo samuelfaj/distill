@@ -680,7 +680,7 @@ pub fn render_popup_frame(
     let border = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.gray_dim))
+        .border_style(Style::default().fg(theme.frame_color(theme.gray_dim)))
         .style(base_style);
     let inner = border.inner(popup_area);
 
@@ -1298,7 +1298,7 @@ pub fn render_floating_frame(
     let border = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.gray_dim))
+        .border_style(Style::default().fg(theme.frame_color(theme.gray_dim)))
         .style(base_style);
     let inner = border.inner(popup_area);
     border.render(popup_area, buf);
@@ -1411,7 +1411,12 @@ pub fn render_fullscreen_frame(
     title: Option<&str>,
     close_hovered: bool,
 ) -> Option<PickerFrame> {
-    let frame = render_bordered_frame(buf, area, theme.gray_dim, theme.bg_base)?;
+    let frame = render_bordered_frame(
+        buf,
+        area,
+        theme.frame_color(theme.gray_dim),
+        theme.bg_base,
+    )?;
 
     if title.is_some() {
         // Fill title row.

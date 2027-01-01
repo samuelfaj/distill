@@ -1784,7 +1784,9 @@ pub(crate) fn render_dropdown_chrome(
     ratatui::widgets::Clear.render(panel_area, buf);
     if embedded {
         let reset = ratatui::style::Color::Reset;
-        let divider_style = Style::default().fg(theme.gray_dim).bg(reset);
+        let divider_style = Style::default()
+            .fg(theme.frame_color(theme.gray_dim))
+            .bg(reset);
         let divider = Line::styled("\u{2500}".repeat(panel_width as usize), divider_style);
         buf.set_line_safe(panel_x, top_border_y, &divider, panel_width);
         let footer = "\u{2191}/\u{2193} navigate \u{00b7} enter confirm \u{00b7} esc cancel";
@@ -1804,7 +1806,7 @@ pub(crate) fn render_dropdown_chrome(
             Style::default().fg(theme.text_primary).bg(theme.bg_light),
         );
         let border_style = Style::default()
-            .fg(theme.panel_border_fg())
+            .fg(theme.frame_color(theme.panel_border_fg()))
             .bg(theme.bg_base);
         let border_line = Line::styled("\u{2500}".repeat(panel_width as usize), border_style);
         buf.set_line_safe(panel_x, top_border_y, &border_line, panel_width);

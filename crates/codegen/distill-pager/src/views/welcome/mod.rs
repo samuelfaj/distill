@@ -2643,7 +2643,7 @@ fn render_auth_input_box(
 ) {
     let prompt_block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.accent_user))
+        .border_style(Style::default().fg(theme.frame_color(theme.accent_user)))
         .padding(Padding {
             left: 2,
             right: 1,

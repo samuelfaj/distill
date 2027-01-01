@@ -626,7 +626,7 @@ fn render_dashboard_banner(
         .borders(Borders::ALL)
         .border_style(
             Style::default()
-                .fg(theme.selection_border)
+                .fg(theme.frame_color(theme.selection_border))
                 .bg(theme.bg_base),
         )
         .title(
@@ -2336,11 +2336,11 @@ fn render_dispatch(
     // Two-focus model: when the overview list is focused (Tab), the input is inactive
     // Dim its border and suppress the caret so the focus cue is unambiguous; `input_focused` drives both
     let input_focused = !state.list_focused;
-    let border_fg = if input_focused {
+    let border_fg = theme.frame_color(if input_focused {
         theme.selection_border
     } else {
         theme.prompt_border
-    };
+    });
 
     // Draw the rounded box and carve out the content rows
     // The content height tracks the box height so multiline input (Alt+Enter) is fully visible; the box grows via `compute_layout_with_dispatch`
@@ -2584,7 +2584,7 @@ fn render_slash_dropdown(
     );
 
     let border_style = Style::default()
-        .fg(theme.panel_border_fg())
+        .fg(theme.frame_color(theme.panel_border_fg()))
         .bg(theme.bg_base);
     let bar: String = "\u{2500}".repeat(panel_width as usize);
     buf.set_string(panel_x, top_y, &bar, border_style);
@@ -2709,7 +2709,7 @@ fn render_file_search_dropdown_for(
     );
 
     let border_style = Style::default()
-        .fg(theme.panel_border_fg())
+        .fg(theme.frame_color(theme.panel_border_fg()))
         .bg(theme.bg_base);
     let bar: String = "\u{2500}".repeat(panel_width as usize);
     buf.set_string(panel_x, top_y, &bar, border_style);
@@ -3262,7 +3262,7 @@ pub fn render_popup_overlay(
     }
     state.popup_outer_rect = Some(area);
 
-    let border_color = theme.selection_border;
+    let border_color = theme.frame_color(theme.selection_border);
 
     // The canonical bordered-frame primitive, used by `AgentView::draw_subagent_fullscreen` in app/agent_view/subagent_takeover.rs
     // Paints the header (top border and title row), the divider (T-junctions), and the content frame with full borders

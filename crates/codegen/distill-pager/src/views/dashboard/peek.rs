@@ -458,11 +458,11 @@ pub fn render_peek_panel(
 
     // Focus-aware chrome, mirroring the dispatch box's two-focus model
     // A focused reply input gets the bright selection border (and a caret below); an unfocused one (Tab) dims to the prompt border and hides the caret
-    let border_fg = if panel.focused {
+    let border_fg = theme.frame_color(if panel.focused {
         theme.selection_border
     } else {
         theme.prompt_border
-    };
+    });
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)

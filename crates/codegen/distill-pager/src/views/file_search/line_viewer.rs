@@ -1479,7 +1479,7 @@ pub fn render_line_viewer(
     let border = ratatui::widgets::Block::default()
         .borders(ratatui::widgets::Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme.gray_dim))
+        .border_style(Style::default().fg(theme.frame_color(theme.gray_dim)))
         .style(Style::default().bg(theme.bg_base));
     let inner = border.inner(popup_area);
     border.render(popup_area, buf);

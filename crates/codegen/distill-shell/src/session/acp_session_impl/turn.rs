@@ -856,6 +856,7 @@ impl SessionActor {
                     }
                     BuiltinAction::GoalResume { guidance } => {
                         distill_telemetry::session_ctx::log_event(slash_used);
+                        self.note_goal_ordered();
                         match self.resume_goal(guidance.as_deref()).await {
                             GoalResumeOutcome::Inference { reminder, user_msg } => {
                                 self.send_slash_command_output(&user_msg).await;
@@ -1269,6 +1270,7 @@ impl SessionActor {
             }
             self.maybe_inject_mcp_reminder().await;
             self.maybe_inject_date_rollover_reminder().await;
+            self.maybe_inject_low_power_note();
             self.inject_plan_mode_reminders().await;
             self.inject_concurrent_work_reminder(
                 policy
@@ -1542,6 +1544,9 @@ impl SessionActor {
                             self.run_goal_round_end_legacy().await
                         };
                         if let GoalRoundDecision::Continue(directive) = decision {
+                            if self.hold_goal_for_charger().await {
+                                break round;
+                            }
                             salvage.round_boundary();
                             self.inject_goal_continuation_message(directive).await;
                             continue;

@@ -132,6 +132,8 @@ struct ActorSettings {
     foreground_block_budget: Duration,
     output_file_cap: u64,
     tick_interval: Duration,
+    /// Whether commands run at low priority right now.
+    slows_commands: fn() -> bool,
 }
 
 impl Default for ActorSettings {
@@ -141,6 +143,7 @@ impl Default for ActorSettings {
             foreground_block_budget: FOREGROUND_BLOCK_BUDGET,
             output_file_cap: MAX_OUTPUT_FILE_BYTES,
             tick_interval: notification_interval(),
+            slows_commands: || distill_config::low_power::current().slows_commands(),
         }
     }
 }
@@ -435,6 +438,8 @@ struct ProcessState {
     completion_waiters: Vec<oneshot::Sender<Result<TerminalRunResult, ComputerError>>>,
     output_byte_limit: usize,
     timeout: Duration,
+    /// Ran at low priority for at least part of its life, so its timeout is stretched.
+    slowed: bool,
     /// Max FG block before auto-bg when `auto_bg_on_timeout` is set.
     foreground_block_budget: Duration,
     start_time: Instant,
@@ -534,8 +539,15 @@ impl ProcessState {
         }
     }
 
+    /// A caller sizes `timeout` for full speed. Killing a slowed command at that point would report a failure that is
+    /// not one, and the retry costs more energy than the low priority saved.
     fn is_timed_out(&self) -> bool {
-        self.start_time.elapsed() > self.timeout
+        let factor = if self.slowed {
+            distill_config::low_power::SLOWED_COMMAND_FACTOR
+        } else {
+            1
+        };
+        self.start_time.elapsed() > self.timeout.saturating_mul(factor)
     }
 
     fn is_complete(&self) -> bool {
@@ -848,6 +860,11 @@ struct LocalTerminalActor {
     /// Poll cadence absent a child-exit or deadline wake; also paces output streaming.
     tick_interval: Duration,
 
+    slows_commands: fn() -> bool,
+
+    /// The priority the running commands have now; see [`Self::sync_priority`].
+    slowed: bool,
+
     /// Owns the child cgroup; spawned processes are moved in so their memory is bounded.
     _cgroup_guard: CgroupGuard,
 
@@ -895,6 +912,7 @@ impl LocalTerminalActor {
             foreground_block_budget,
             output_file_cap,
             tick_interval,
+            slows_commands,
         } = settings;
         Self {
             cmd_rx,
@@ -924,6 +942,8 @@ impl LocalTerminalActor {
             foreground_block_budget,
             output_file_cap,
             tick_interval,
+            slows_commands,
+            slowed: false,
             _cgroup_guard: cgroup_guard,
             memory_monitor,
             persistent_shell,
@@ -939,6 +959,42 @@ impl LocalTerminalActor {
     }
 
     async fn spawn_command(
+        &mut self,
+        command: &str,
+        cwd: &std::path::Path,
+        env: &HashMap<String, String>,
+    ) -> Result<SpawnResult, ComputerError> {
+        self.sync_priority();
+        let spawned = self.spawn_command_at_full_speed(command, cwd, env).await?;
+        if self.slowed
+            && let Some(pid) = spawned.child.id()
+        {
+            distill_tty_utils::set_background_priority(&[pid], true);
+        }
+        Ok(spawned)
+    }
+
+    /// Brings the running commands to the priority the low power mode asks for now, so a build started on battery
+    /// speeds up when the charger is connected and one started before slows down when it is pulled.
+    fn sync_priority(&mut self) {
+        let slow = (self.slows_commands)();
+        if slow == self.slowed {
+            return;
+        }
+        self.slowed = slow;
+        self.set_commands_priority(slow);
+    }
+
+    fn set_commands_priority(&mut self, slow: bool) {
+        let mut pids = Vec::new();
+        for process in self.processes.values_mut().filter(|p| p.is_running()) {
+            process.slowed |= slow;
+            pids.extend(process.child.id());
+        }
+        distill_tty_utils::set_background_priority(&pids, slow);
+    }
+
+    async fn spawn_command_at_full_speed(
         &mut self,
         command: &str,
         cwd: &std::path::Path,
@@ -1598,6 +1654,7 @@ impl LocalTerminalActor {
             completion_waiters: vec![reply],
             output_byte_limit: request.output_byte_limit,
             timeout: request.timeout,
+            slowed: self.slowed,
             foreground_block_budget: request
                 .foreground_block_budget
                 .unwrap_or(self.foreground_block_budget),
@@ -1660,8 +1717,10 @@ impl LocalTerminalActor {
 
         let (outcome, _lingering) = kill_and_finalize(process).await;
         #[cfg(unix)]
+        let slowed = process.slowed;
+        #[cfg(unix)]
         if let Some(group) = _lingering {
-            self.retain_lingering(group);
+            self.retain_lingering(group, slowed);
         }
 
         // Resolve waiters here so wait_for_completion unblocks immediately.
@@ -1752,6 +1811,7 @@ impl LocalTerminalActor {
             completion_waiters: vec![],
             output_byte_limit: request.output_byte_limit,
             timeout: request.timeout,
+            slowed: self.slowed,
             // Unused for already-backgrounded tasks; keep a defined value.
             foreground_block_budget: request
                 .foreground_block_budget
@@ -1847,6 +1907,7 @@ impl LocalTerminalActor {
     }
 
     async fn poll_all_processes(&mut self) {
+        self.sync_priority();
         self.expire_timed_out_waiters().await;
         self.kill_newest_on_memory_breach().await;
         self.kill_expired_background_tasks().await;
@@ -1868,11 +1929,11 @@ impl LocalTerminalActor {
                     && process.child.id().is_none()
                     && let Some(group) = process.process_group.take()
                 {
-                    reaped_groups.push(group);
+                    reaped_groups.push((group, process.slowed));
                 }
             }
-            for group in reaped_groups {
-                self.retain_lingering(group);
+            for (group, slowed) in reaped_groups {
+                self.retain_lingering(group, slowed);
             }
         }
 
@@ -1885,7 +1946,7 @@ impl LocalTerminalActor {
     /// Keep a reaped group alive only while it still has members; empty groups are
     /// dropped so a recycled pgid can never be signalled. Prunes dead entries too.
     #[cfg(unix)]
-    fn retain_lingering(&mut self, group: std::sync::Arc<crate::util::ProcessGroup>) {
+    fn retain_lingering(&mut self, group: std::sync::Arc<crate::util::ProcessGroup>, slowed: bool) {
         self.lingering.retain(|entry| {
             let alive = !entry.alive_pids().is_empty();
             if !alive {
@@ -1902,6 +1963,13 @@ impl LocalTerminalActor {
             .collect();
         if members.is_empty() {
             return;
+        }
+        // Nothing sweeps these once no command runs, so a server left behind would stay slow after the charger is back.
+        // `slowed` is the command's own past: the charger can be back already, and with the command gone the walk from
+        // its pid no longer reaches what it left behind.
+        if slowed {
+            let pids: Vec<u32> = members.iter().map(|member| member.pid).collect();
+            distill_tty_utils::set_background_priority(&pids, false);
         }
         crate::util::remember_group_members(pgid, members.clone());
         self.lingering.push(LingeringGroup { group, members });
@@ -2616,6 +2684,10 @@ impl LocalTerminalActor {
     }
 
     async fn shutdown_all(&mut self) {
+        // A process the user asked to keep outlives this actor, which would never speed it up again.
+        if self.slowed {
+            self.set_commands_priority(false);
+        }
         for (_, process) in self.processes.iter_mut() {
             send_sigkill_to_group(process);
             // The dump reader's spawn_blocking thread must not outlive the actor.
@@ -3073,6 +3145,14 @@ impl LocalTerminalBackend {
     pub(crate) fn new_with_tick_interval(tick_interval: Duration) -> Self {
         Self::new_for_test(ActorSettings {
             tick_interval,
+            ..Default::default()
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_slows_commands(slows_commands: fn() -> bool) -> Self {
+        Self::new_for_test(ActorSettings {
+            slows_commands,
             ..Default::default()
         })
     }
@@ -4236,6 +4316,121 @@ mod tests {
             owner_session_id: None,
             description: None,
         }
+    }
+
+    /// Whether macOS runs `pid` at the low priority, read back from the kernel.
+    #[cfg(target_os = "macos")]
+    fn runs_in_background(pid: u32) -> bool {
+        use nix::libc;
+        let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        let read = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTASKINFO,
+                0,
+                std::ptr::addr_of_mut!(info).cast(),
+                size,
+            )
+        };
+        assert_eq!(read, size, "pid {pid} is gone");
+        // The scheduler gives a background process priority 4; an ordinary one has at least 20.
+        info.pti_priority <= 4
+    }
+
+    /// A build that already runs must follow the charger, including the processes it started before the change.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_running_command_and_its_children_follow_the_power_mode() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static SLOW: AtomicBool = AtomicBool::new(true);
+        let backend = LocalTerminalBackend::new_with_slows_commands(|| SLOW.load(Ordering::SeqCst));
+        let mut request = make_request("sleep 30 & echo child=$!; wait");
+        let output = request.output_file.clone();
+        request.timeout = Duration::from_secs(60);
+        let handle = backend.run_background(request).await.unwrap();
+        let mut child = None;
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            child = std::fs::read_to_string(&output)
+                .ok()
+                .and_then(|text| text.trim().strip_prefix("child=")?.parse::<u32>().ok());
+            if child.is_some() {
+                break;
+            }
+        }
+        let child = child.expect("the command printed its child's pid");
+        assert!(runs_in_background(child), "started on battery");
+        for slow in [false, true] {
+            SLOW.store(slow, Ordering::SeqCst);
+            let mut followed = false;
+            for _ in 0..200 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                followed = runs_in_background(child) == slow;
+                if followed {
+                    break;
+                }
+            }
+            assert!(
+                followed,
+                "the child did not follow the change to slow={slow}"
+            );
+        }
+        let _ = backend.kill_task(&handle.task_id).await;
+    }
+
+    /// The charger can come back between the end of a command and the moment that end is noticed. A server the command
+    /// left behind must not stay slow for the rest of its life.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_process_left_behind_by_a_slowed_command_gets_its_full_speed_back() {
+        static ENDED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let folder = tempfile::tempdir().unwrap();
+        let ended = ENDED.get_or_init(|| folder.path().join("ended"));
+        // The charger is back exactly when the command is over.
+        let backend = LocalTerminalBackend::new_with_slows_commands(|| {
+            !ENDED.get().is_some_and(|ended| ended.exists())
+        });
+        let mut request = make_request(&format!(
+            "sleep 30 >/dev/null 2>&1 & echo child=$!; sleep 0.3; touch '{}'",
+            ended.display()
+        ));
+        request.timeout = Duration::from_secs(20);
+        let result = backend.run(request).await.unwrap();
+        let output = result.combined_output;
+        let child = output
+            .trim()
+            .strip_prefix("child=")
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .unwrap_or_else(|| panic!("no child pid in {output:?}"));
+        let mut restored = false;
+        for _ in 0..200 {
+            restored = !runs_in_background(child);
+            if restored {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(restored, "the process left behind stayed slow");
+        distill_tty_utils::set_background_priority(&[child], false);
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(child as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+
+    /// At low priority the same work takes two to three times as long, so the caller's limit must not turn a slow
+    /// success into a failure.
+    #[tokio::test]
+    async fn a_slowed_command_gets_a_longer_timeout_than_a_fast_one() {
+        async fn timed_out(slows_commands: fn() -> bool) -> bool {
+            let backend = LocalTerminalBackend::new_with_slows_commands(slows_commands);
+            let mut request = make_request("sleep 3");
+            request.timeout = Duration::from_millis(2_000);
+            backend.run(request).await.unwrap().timed_out
+        }
+        assert!(timed_out(|| false).await);
+        assert!(!timed_out(|| true).await);
     }
 
     #[tokio::test]

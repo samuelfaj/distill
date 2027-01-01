@@ -594,6 +594,7 @@ impl From<crate::session::goal_tracker::GoalPauseReason> for GoalPauseReasonTele
             GoalPauseReason::Verification => Self::Verification,
             GoalPauseReason::Infra => Self::Infra,
             GoalPauseReason::Planner => Self::Planner,
+            GoalPauseReason::Power => Self::Power,
         }
     }
 }

@@ -754,6 +754,7 @@ pub(in crate::app::dispatch) fn action_for_reset(
         // show_tips / auto_update / display_refresh_auto_cadence: direct bool.
         ("show_tips", SettingValue::Bool(b)) => Some(Action::SetShowTips(*b)),
         ("auto_update", SettingValue::Bool(b)) => Some(Action::SetAutoUpdate(*b)),
+        ("low_power_mode", SettingValue::Bool(b)) => Some(Action::SetLowPowerMode(*b)),
         ("display_refresh_auto_cadence", SettingValue::Bool(b)) => {
             Some(Action::SetDisplayRefreshAutoCadence(*b))
         }
@@ -1084,6 +1085,7 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
                 set_auto_update_inner(app, *b);
             }
         }
+        ("low_power_mode", SettingValue::Bool(b)) => distill_config::low_power::assume_enabled(*b),
         // fork_secondary_model: empty rollback restores baseline default.
         ("fork_secondary_model", SettingValue::String(s)) => {
             let restored = if s.is_empty() {

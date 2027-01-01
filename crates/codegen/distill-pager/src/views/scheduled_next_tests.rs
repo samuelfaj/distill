@@ -18,6 +18,7 @@ fn rfc_future_is_next_in() {
             Duration::ZERO,
             Some("2026-09-10T00:02:05Z"),
             now(),
+            false,
         )
     );
 }
@@ -31,6 +32,7 @@ fn rfc_past_is_due_now() {
             Duration::ZERO,
             Some("2026-09-09T23:59:00Z"),
             now(),
+            false,
         )
     );
 }
@@ -44,6 +46,7 @@ fn rfc_wins_over_elapsed_fallback() {
             Duration::from_secs(10_000),
             Some("2026-09-10T00:02:05Z"),
             now(),
+            false,
         )
     );
 }
@@ -57,6 +60,7 @@ fn bad_rfc_falls_back_to_created_interval() {
             Duration::from_secs(90),
             Some("not-a-date"),
             now(),
+            false,
         )
     );
 }
@@ -65,7 +69,13 @@ fn bad_rfc_falls_back_to_created_interval() {
 fn interval_without_rfc_counts_down() {
     assert_eq!(
         " (next in 28m30s)",
-        suffix("every 30 minutes", Duration::from_secs(90), None, now())
+        suffix(
+            "every 30 minutes",
+            Duration::from_secs(90),
+            None,
+            now(),
+            false
+        )
     );
 }
 
@@ -73,11 +83,36 @@ fn interval_without_rfc_counts_down() {
 fn elapsed_past_interval_is_due_now() {
     assert_eq!(
         " (due now)",
-        suffix("every 30 minutes", Duration::from_secs(1_800), None, now())
+        suffix(
+            "every 30 minutes",
+            Duration::from_secs(1_800),
+            None,
+            now(),
+            false
+        )
     );
 }
 
 #[test]
 fn unknown_schedule_without_rfc_is_empty() {
-    assert_eq!("", suffix("soon", Duration::ZERO, None, now()));
+    assert_eq!("", suffix("soon", Duration::ZERO, None, now(), false));
+}
+
+#[test]
+fn a_due_loop_says_that_it_waits_for_the_charger() {
+    let due = Some("2026-09-09T23:59:00Z");
+    assert_eq!(
+        " (waits for the charger)",
+        suffix("every 30 minutes", Duration::ZERO, due, now(), true)
+    );
+    assert_eq!(
+        " (next in 2m5s)",
+        suffix(
+            "every 30 minutes",
+            Duration::ZERO,
+            Some("2026-09-10T00:02:05Z"),
+            now(),
+            true,
+        )
+    );
 }

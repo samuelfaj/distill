@@ -358,6 +358,8 @@ pub enum GoalDisplayStatus {
     NoProgressPaused,
     /// Infrastructure turn failure paused the goal automatically.
     InfraPaused,
+    /// The low power mode holds the next round; connecting the charger resumes the goal.
+    PowerPaused,
     Failed,
     Interrupted,
     /// The model determined the goal is blocked in this environment; `pause_message` on [`GoalDisplayState`] carries the reason text.
@@ -376,6 +378,7 @@ impl GoalDisplayStatus {
             "back_off_paused" => Self::BackOffPaused,
             "no_progress_paused" => Self::NoProgressPaused,
             "infra_paused" => Self::InfraPaused,
+            "power_paused" => Self::PowerPaused,
             "failed" => Self::Failed,
             "interrupted" => Self::Interrupted,
             "blocked" => Self::Blocked,
@@ -394,6 +397,7 @@ impl GoalDisplayStatus {
             Self::BackOffPaused => "Paused (back-off)",
             Self::NoProgressPaused => "Paused (no progress)",
             Self::InfraPaused => "Paused (error)",
+            Self::PowerPaused => "Waiting for the charger",
             Self::Blocked => "Paused (verification blocked)",
             Self::Active
             | Self::Failed
@@ -409,6 +413,7 @@ impl GoalDisplayStatus {
             | Self::BackOffPaused
             | Self::NoProgressPaused
             | Self::InfraPaused
+            | Self::PowerPaused
             | Self::Blocked => true,
             Self::Active
             | Self::Failed

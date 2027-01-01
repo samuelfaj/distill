@@ -3296,6 +3296,7 @@ dependencies = [
  "core-foundation",
  "distill-dirs",
  "distill-env",
+ "distill-system-power",
  "distill-tty-utils",
  "distill-version",
  "dunce",

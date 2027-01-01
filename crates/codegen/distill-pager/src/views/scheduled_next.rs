@@ -10,13 +10,15 @@ use chrono::{DateTime, Utc};
 use crate::app::agent::ScheduledTaskInfo;
 use crate::util::{format_duration, parse_schedule_interval_secs};
 
-/// ` (next in 2m5s)`, ` (due now)`, or empty when no fire time can be derived.
+/// ` (next in 2m5s)`, ` (due now)`, ` (waits for the charger)`, or empty when no fire time can be derived.
 pub(crate) fn next_suffix(info: &ScheduledTaskInfo, now: DateTime<Utc>) -> String {
     suffix(
         &info.human_schedule,
         info.created_at.elapsed(),
         info.next_fire_at.as_deref(),
         now,
+        // A loop the user asked for on battery fires on time, so one that stays due is held.
+        distill_config::low_power::current().holds_automatic_work(),
     )
 }
 
@@ -25,6 +27,7 @@ fn suffix(
     elapsed: Duration,
     next_fire_at: Option<&str>,
     now: DateTime<Utc>,
+    holding: bool,
 ) -> String {
     let remaining = if let Some(stamp) = next_fire_at
         && let Ok(dt) = DateTime::parse_from_rfc3339(stamp)
@@ -39,6 +42,7 @@ fn suffix(
     };
     match remaining {
         None => String::new(),
+        Some(d) if d.is_zero() && holding => " (waits for the charger)".to_owned(),
         Some(d) if d.is_zero() => " (due now)".to_owned(),
         Some(d) => format!(" (next in {})", format_duration(d)),
     }

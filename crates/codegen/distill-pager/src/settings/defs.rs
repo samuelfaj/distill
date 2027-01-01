@@ -1220,6 +1220,23 @@ pub fn default_settings() -> Vec<SettingMeta> {
             restart_required: false,
             hidden_in_minimal: false,
         },
+        // SHELL-owned `[power].low_power_mode`, read live by `distill_config::low_power` in every process.
+        SettingMeta {
+            key: "low_power_mode",
+            category: SettingCategory::Agent,
+            owner: SettingOwner::Shell,
+            label: "Low power mode",
+            description: "Saves energy while this computer is in its own Low Power Mode. \
+                          On battery, loops and goals wait for the charger and commands \
+                          run at low priority: about half the energy, two to three times \
+                          the time. Turn it off to keep full speed.",
+            keywords: &[
+                "low", "power", "battery", "energy", "saver", "charger", "laptop", "eco", "slow",
+            ],
+            kind: SettingKind::Bool { default: true },
+            restart_required: false,
+            hidden_in_minimal: false,
+        },
         // SHELL-owned `[toolset.ask_user_question].timeout_enabled`. `restart_required` because the value is resolved when
         // an agent is built, like `remember_tool_approvals`.
         SettingMeta {

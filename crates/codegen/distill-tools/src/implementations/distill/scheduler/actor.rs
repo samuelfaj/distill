@@ -109,6 +109,23 @@ fn log_rollover(
     }
 }
 
+/// How often a scheduler with a held fire looks whether the charger is back.
+const HELD_RECHECK: Duration = Duration::from_secs(10);
+
+/// Stands in for the low power mode in tests, which must not depend on the battery of the machine they run on.
+#[cfg(test)]
+struct HoldsFires(bool);
+
+#[cfg(test)]
+fn holds_fires(resources: &crate::types::resources::Resources) -> bool {
+    resources.get::<HoldsFires>().is_some_and(|holds| holds.0)
+}
+
+#[cfg(not(test))]
+fn holds_fires(_resources: &crate::types::resources::Resources) -> bool {
+    distill_config::low_power::current().holds_automatic_work()
+}
+
 pub struct SchedulerActor {
     pub(crate) resources: SharedResources,
     pub(crate) resources_persistence: std::sync::Arc<crate::persistence::ResourcesPersistence>,
@@ -273,15 +290,26 @@ impl SchedulerActor {
     async fn compute_next_fire_delay(&self) -> Duration {
         let res = self.resources.lock().await;
         let scheduler_state = res.get::<State<SchedulerState>>();
+        let now = Utc::now();
+        // Asked only when a fire is due: an idle scheduler reads neither the config nor the battery.
+        let holding = scheduler_state
+            .is_some_and(|s| s.tasks.iter().any(|task| task.next_wake_at() <= now))
+            && holds_fires(&res);
         scheduler_state
             .map(|s| {
                 s.tasks
                     .iter()
                     .filter(|task| !self.blocked_expiries.contains(&task.id))
-                    .map(ScheduledTask::next_wake_at)
+                    .map(|task| {
+                        let wake = task.next_wake_at();
+                        if wake <= now && task.waits_for_charger(holding) && !task.is_expired(now) {
+                            now + HELD_RECHECK
+                        } else {
+                            wake
+                        }
+                    })
                     .min()
                     .map(|next| {
-                        let now = Utc::now();
                         if next <= now {
                             Duration::ZERO
                         } else {
@@ -297,9 +325,12 @@ impl SchedulerActor {
         debug_assert!(self.pending_removal.is_none());
         let now = Utc::now();
         let mut res = self.resources.lock().await;
+        let holding = holds_fires(&res);
         let state = res.get_or_default::<State<SchedulerState>>();
         let idx = state.tasks.iter().position(|task| {
-            task.next_wake_at() <= now && !self.blocked_expiries.contains(&task.id)
+            task.next_wake_at() <= now
+                && !self.blocked_expiries.contains(&task.id)
+                && (task.is_expired(now) || !task.waits_for_charger(holding))
         });
 
         let Some(idx) = idx else {
@@ -448,6 +479,7 @@ impl SchedulerActor {
             return;
         };
         task.last_fired_at = Some(now);
+        task.run_on_battery &= holding;
         let next_fire_at = task.recurring.then(|| task.next_fire_at().to_rfc3339());
         let events = res.get::<SubagentEventSender>().cloned();
         let session = res.get::<SessionIdResource>().map(|s| s.0.clone());
@@ -885,13 +917,14 @@ impl SchedulerActor {
 
     async fn handle_command(&mut self, cmd: SchedulerCommand) {
         match cmd {
-            SchedulerCommand::Create { task, reply } => {
+            SchedulerCommand::Create { mut task, reply } => {
                 if let Some(pending) = &self.pending_removal {
                     let _ =
                         reply.send(Err(SchedulerError::RemovalPending(pending.task_id.clone())));
                     return;
                 }
                 let mut res = self.resources.lock().await;
+                task.run_on_battery = holds_fires(&res);
                 let state = res.get_or_default::<State<SchedulerState>>();
                 if state.tasks.len() >= MAX_SCHEDULED_TASKS {
                     let _ = reply.send(Err(SchedulerError::TaskLimitReached(MAX_SCHEDULED_TASKS)));
@@ -917,6 +950,7 @@ impl SchedulerActor {
                     return;
                 }
                 let mut res = self.resources.lock().await;
+                let holding = holds_fires(&res);
                 let state = res.get_or_default::<State<SchedulerState>>();
                 let Some(index) = state.tasks.iter().position(|task| task.id == id) else {
                     let _ = reply.send(Err(SchedulerError::TaskNotFound(id)));
@@ -927,6 +961,7 @@ impl SchedulerActor {
                     let _ = reply.send(Err(SchedulerError::TaskNotFound(id)));
                     return;
                 };
+                task.run_on_battery = holding;
                 if let Some(prompt) = prompt {
                     // A new prompt is a new job: the next fire starts a fresh transcript. The
                     // anchor is kept (not cleared) so the in-flight guard still sees a running old
@@ -2065,6 +2100,90 @@ mod tests {
     ) {
         let (handle, cancel, notifications, subagents, _) = make_test_actor_with_subagents_at(0);
         (handle, cancel, notifications, subagents)
+    }
+
+    /// Plugs the charger out (`true`) or in.
+    async fn hold_fires(actor: &SchedulerActor, holding: bool) {
+        actor.resources.lock().await.insert(HoldsFires(holding));
+    }
+
+    /// Makes every task due again and drives one pass of the actor. Returns how many fires it announced.
+    async fn fires_when_due(
+        actor: &mut SchedulerActor,
+        notifications: &mut mpsc::UnboundedReceiver<ToolNotification>,
+    ) -> usize {
+        for task in &mut actor
+            .resources
+            .lock()
+            .await
+            .get_or_default::<State<SchedulerState>>()
+            .tasks
+        {
+            task.last_fired_at = Some(Utc::now() - chrono::Duration::seconds(3600));
+        }
+        actor.fire_next_task().await;
+        let mut fires = 0;
+        while let Ok(notification) = notifications.try_recv() {
+            fires += usize::from(matches!(
+                notification,
+                ToolNotification::ScheduledTaskFired(_)
+            ));
+        }
+        fires
+    }
+
+    /// The missed runs of a loop are one catch-up, not a burst that empties the battery it just got back.
+    #[tokio::test]
+    async fn a_due_loop_waits_for_the_charger_and_then_runs_once() {
+        let mut task = ScheduledTask::new(60, "check the deploy".into(), true, false);
+        task.created_at = Utc::now() - chrono::Duration::seconds(600);
+        let (mut actor, mut notifications) = make_boundary_actor(vec![task], 0);
+        hold_fires(&actor, true).await;
+        let delay = actor.compute_next_fire_delay().await;
+        assert!(
+            delay > Duration::ZERO && delay <= HELD_RECHECK,
+            "a held loop must look for the charger without spinning: {delay:?}"
+        );
+        assert_eq!(
+            fires_when_due(&mut actor, &mut notifications).await,
+            0,
+            "fired on battery"
+        );
+
+        hold_fires(&actor, false).await;
+        assert_eq!(actor.compute_next_fire_delay().await, Duration::ZERO);
+        assert_eq!(fires_when_due(&mut actor, &mut notifications).await, 1);
+        assert!(
+            actor.compute_next_fire_delay().await > Duration::from_secs(30),
+            "ten missed runs must come back as one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_loop_asked_for_on_battery_runs_there_until_it_fires_plugged_in() {
+        let (mut actor, mut notifications) = make_boundary_actor(Vec::new(), 0);
+        hold_fires(&actor, true).await;
+        let (reply, created) = tokio::sync::oneshot::channel();
+        let task = ScheduledTask::new(60, "watch the build".into(), true, false);
+        actor
+            .handle_command(SchedulerCommand::Create { task, reply })
+            .await;
+        created.await.unwrap().unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                fires_when_due(&mut actor, &mut notifications).await,
+                1,
+                "the user asked for this loop while on battery"
+            );
+        }
+        hold_fires(&actor, false).await;
+        assert_eq!(fires_when_due(&mut actor, &mut notifications).await, 1);
+        hold_fires(&actor, true).await;
+        assert_eq!(
+            fires_when_due(&mut actor, &mut notifications).await,
+            0,
+            "the order was for the battery stretch it was given in"
+        );
     }
 
     async fn create_due_task(handle: &SchedulerHandle, prompt: &str) -> String {

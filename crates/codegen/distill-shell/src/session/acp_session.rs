@@ -231,6 +231,8 @@ mod turn_task;
 use turn_task::*;
 #[path = "acp_session_impl/cancel.rs"]
 mod cancel;
+#[path = "acp_session_impl/low_power.rs"]
+mod low_power;
 #[path = "acp_session_impl/reminders.rs"]
 mod reminders;
 use reminders::*;
@@ -1096,6 +1098,8 @@ pub(crate) struct SessionActor {
     /// Shown via the `<user_info>` prefix (session start, compaction, model switch) or a date-rollover `<system-reminder>`.
     /// Drives [`SessionActor::maybe_inject_date_rollover_reminder`].
     pub(crate) last_announced_local_date: std::cell::Cell<chrono::NaiveDate>,
+    /// Whether the model was last told that the computer saves battery ([`SessionActor::maybe_inject_low_power_note`]).
+    pub(crate) low_power_announced: std::cell::Cell<bool>,
     /// True when the render-failure fallback stamped a date into a date-free template's prefix.
     /// [`SessionActor::maybe_inject_date_rollover_reminder`] then still rolls it over.
     pub(crate) prefix_carries_fallback_date: std::cell::Cell<bool>,

@@ -81,6 +81,7 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
             | Command::Plugin(_)
             | Command::Memory(_)
             | Command::Models
+            | Command::LowPower(_)
             | Command::Sessions(_)
             | Command::Usage(_)
             | Command::Setup { .. }
@@ -123,6 +124,7 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
             | Command::Mcp(_)
             | Command::Plugin(_)
             | Command::Memory(_)
+            | Command::LowPower(_)
             | Command::Sessions(_)
             | Command::Usage(_)
             | Command::Setup { .. }
@@ -2385,6 +2387,9 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 let agent_config = distill_shell::config::load_agent_config_disk_only()
                     .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
                 return distill_pager::models::list_available_models(&agent_config).await;
+            }
+            Command::LowPower(low_power_args) => {
+                return distill_pager::low_power_cmd::run(low_power_args).await;
             }
             Command::Leader(leader_args) => {
                 init_tracing_simple("cli");

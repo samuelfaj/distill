@@ -101,6 +101,20 @@ pub(crate) fn current_power_state() -> crate::PowerState {
     crate::PowerState::Unknown
 }
 
+pub(crate) fn energy_state() -> crate::EnergyState {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    // Safe: the struct is plain data and the call only writes to it.
+    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return crate::EnergyState::default();
+    }
+    crate::EnergyState {
+        low_power_mode: status.SystemStatusFlag == 1,
+        on_battery: status.ACLineStatus == 0,
+        display_off: false,
+    }
+}
+
 /// No power-assertion support on this platform: callers carry on unprotected, which is the same behaviour as before
 /// assertions existed. Never constructed here (`hold_awake` always returns `None`); it exists so the cross-platform
 /// `SleepAssertion` has a field type on every target.

@@ -84,6 +84,7 @@ The interval format supports:
 - Each firing runs in a detached background subagent, not as a turn in your conversation. The fire cannot see the conversation, so the stored prompt must stand on its own; only its result comes back
 - Recurring tasks auto-expire after 7 days
 - Maximum 50 scheduled tasks can be active at once
+- In [low power mode](05-configuration.md#low-power-mode) a loop waits for the charger while the computer runs on battery, then runs once. A loop you create or edit on battery runs there
 
 ---
 

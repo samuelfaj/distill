@@ -426,6 +426,22 @@ pub fn jev_flag(
     })
 }
 
+/// Shown while the low power mode is in effect, so slower commands and waiting loops are never a surprise.
+pub fn low_power_flag(
+    state: distill_config::low_power::LowPower,
+    theme: &Theme,
+) -> Option<PromptFlag<'static>> {
+    state.is_active().then_some(PromptFlag {
+        text: "low power",
+        color: Some(if state.holds_automatic_work() {
+            theme.warning
+        } else {
+            theme.gray
+        }),
+        bold: false,
+    })
+}
+
 /// Optional info line rendered below the prompt text.
 ///
 /// The default is blank: a caller that wants the bottom border without any info text passes it, and [`Self::is_blank`] then skips the text pass.

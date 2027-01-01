@@ -469,6 +469,12 @@ User-level configuration lives in `$GROK_HOME/config.toml` (default `~/.grok/con
 | `plugins.enabled` | `string[]` | `yes` | `user` | Plugin IDs to enable; needed for project plugins that default off. |
 | `plugins.paths` | `string[]` | `yes` | `user` | Additional plugin directories. Project files may set this when the folder is trusted. |
 
+### `power`
+
+| Key | Type / Values | Requirements | Managed | Details |
+| --- | --- | --- | --- | --- |
+| `power.low_power_mode` | `boolean` | `yes` | `user` | Save energy while the computer is in its own Low Power Mode. Default true. Also `/low-power`. |
+
 ### `privacy`
 
 | Key | Type / Values | Requirements | Managed | Details |

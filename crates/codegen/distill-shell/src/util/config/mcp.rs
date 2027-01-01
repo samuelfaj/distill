@@ -59,6 +59,7 @@ pub struct Config {
     /// `[compaction]`: only `cold_return` round-trips (the cold-return offer's "Don't ask
     /// again"); `memory_flush` and `pruning` are preserved by the deep merge.
     pub compaction: CompactionPersistConfig,
+    pub power: crate::agent::config::PowerConfig,
 }
 
 /// The `[compaction]` slice the harness is allowed to write back.

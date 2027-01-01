@@ -223,6 +223,10 @@ pub struct ScheduledTask {
     /// running iteration.
     #[serde(default)]
     pub chain_reset_pending: bool,
+    /// Made or edited while the low power mode held automatic work: the user asked for it on battery, so it runs there
+    /// until it next fires on mains power.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_on_battery: bool,
 }
 
 pub const LOOP_FRESH_CHAIN_EVERY: u32 = 10;
@@ -276,7 +280,14 @@ impl ScheduledTask {
             last_subagent_id: None,
             iterations_since_fresh: 0,
             chain_reset_pending: false,
+            run_on_battery: false,
         }
+    }
+
+    /// Whether a due fire waits, given that the low power mode holds automatic work. A one-shot was asked for at its
+    /// time, so it never waits.
+    pub fn waits_for_charger(&self, holding: bool) -> bool {
+        holding && self.recurring && !self.run_on_battery
     }
 
     /// Next fire time, computed from `last_fired_at` (or `created_at` if never fired).
@@ -374,6 +385,19 @@ mod tests {
     fn new_one_shot_task_has_no_expiry() {
         let task = ScheduledTask::new(300, "check deploy".into(), false, false);
         assert!(task.expires_at.is_none());
+    }
+
+    #[test]
+    fn only_a_loop_nobody_asked_for_on_battery_waits_for_the_charger() {
+        let mut task = ScheduledTask::new(60, "loop".into(), true, false);
+        assert!(task.waits_for_charger(true) && !task.waits_for_charger(false));
+        task.run_on_battery = true;
+        assert!(!task.waits_for_charger(true));
+        let one_shot = ScheduledTask::new(60, "at nine".into(), false, false);
+        assert!(
+            !one_shot.waits_for_charger(true),
+            "a one-shot has its own time"
+        );
     }
 
     #[test]

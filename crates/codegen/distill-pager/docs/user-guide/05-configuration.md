@@ -374,6 +374,31 @@ Project workflows are discovered from `<repo-root>/.grok/workflows/`; user workf
 
 Each launch gets a session-unique display handle such as `deep-research-2`. That handle is what you see in the `/workflow runs` dashboard and pass to `/workflow pause`, `resume`, or `stop` — the internal run IDs never surface in commands. A numbered handle isn't a reusable definition name, so the dashboard disables **save** until you pick a new unique `meta.name` and save the edited script yourself. See [Slash Commands](04-slash-commands.md) for examples.
 
+### Low power mode
+
+Distill saves energy while the computer is in its own Low Power Mode (Low Power Mode on macOS, the `low-power` platform profile on Linux, Energy Saver on Windows). The mode is on by default and follows the computer: there is nothing to start.
+
+| While the computer is in Low Power Mode | Plugged in | On battery |
+| --- | --- | --- |
+| Animations | fewer frames | fewer frames |
+| `/loop` tasks | run | wait for the charger; however many fires were missed, the loop runs once when it is back |
+| `/goal` | runs | the round in progress finishes, the next one waits for the charger |
+| Commands the agent runs | full speed | low priority: about half the energy, two to three times the time. Their timeouts are three times as long |
+| The agent | | is told once that commands cost battery |
+
+What you ask for still runs on battery: your messages, a loop you create or edit there, a goal you start there or continue with `/goal resume`, and a one-shot reminder at its time. While the display is off, commands run at full speed, because the computer is then awake only for that work.
+
+Turn it off to keep full speed in every case:
+
+```toml
+[power]
+low_power_mode = false
+```
+
+`/low-power on` and `/low-power off` change the same key, as do the "Low power mode" row in `/settings` and `distill low-power on|off` in a shell. `/low-power` alone says what the mode does right now. A running session follows a change within a few seconds.
+
+A container or a virtual machine cannot see the battery of the computer that hosts it. Set `DISTILL_HOST_POWER_FILE` there to a JSON file that the host keeps current: `{"low_power_mode": true, "on_battery": true, "display_off": false}`. A missing file reads as mains power.
+
 ### Skills
 
 ```toml

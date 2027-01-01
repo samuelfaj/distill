@@ -285,14 +285,16 @@ pub fn open_log(file: &Path) -> std::io::Result<File> {
     Ok(handle)
 }
 
-fn signal(pid: i64, name: &str) -> bool {
-    Command::new("kill")
-        .args([format!("-{name}"), format!("-{pid}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+/// Sends `signal` to every process in the group `pid` leads. A system call and not the `kill` program: the one in
+/// Debian 12 (procps 4.0.2) reads `kill -KILL -4312` as process group 4, so the group kept running, and as "every
+/// process of this user" when the id starts with 1.
+#[cfg(unix)]
+pub(crate) fn signal_group(pid: u32, signal: libc::c_int) -> bool {
+    // Group 0 is the caller's own, and -1 would reach every process the user owns.
+    match libc::pid_t::try_from(pid) {
+        Ok(group) if group > 1 => unsafe { libc::kill(-group, signal) == 0 },
+        _ => false,
+    }
 }
 
 /// Windows has no process groups to signal. taskkill /T ends a process and everything
@@ -311,7 +313,11 @@ pub fn kill_tree(pid: u32) -> bool {
             .status()
             .is_ok_and(|status| status.success());
     }
-    signal(pid as i64, "TERM") || {
+    #[cfg(unix)]
+    if signal_group(pid, libc::SIGTERM) {
+        return true;
+    }
+    {
         Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .stdin(Stdio::null())
@@ -545,6 +551,43 @@ mod tests {
         let pid = child.id();
         let _ = child.wait();
         assert!(!process_alive(pid));
+    }
+
+    /// A timed-out check must end with everything it started, or it spins on a core until the machine restarts; and
+    /// nothing of the user's may go with it.
+    #[cfg(unix)]
+    #[test]
+    fn signal_group_ends_the_whole_group_and_nothing_else() {
+        use std::io::BufRead;
+        let group = |command: &str| {
+            let options = ShellOptions {
+                detached: true,
+                stdout: Some(Stdio::piped()),
+                ..ShellOptions::default()
+            };
+            spawn_shell(command, options).expect("spawn")
+        };
+        let mut target = group("sleep 30 & echo $!; wait");
+        let mut bystander = group("sleep 30");
+        let mut line = String::new();
+        std::io::BufReader::new(target.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("the grandchild's pid");
+        let grandchild: u32 = line.trim().parse().expect("a pid");
+
+        assert!(signal_group(target.id(), libc::SIGKILL));
+        let _ = target.wait();
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            !process_alive(grandchild)
+        });
+        assert!(gone, "the grandchild outlived its group");
+        assert!(process_alive(bystander.id()), "another group was hit");
+        signal_group(bystander.id(), libc::SIGKILL);
+        let _ = bystander.wait();
+
+        assert!(!signal_group(0, 0), "0 is the caller's own group");
+        assert!(!signal_group(1, 0), "-1 is every process of the user");
     }
 
     #[cfg(unix)]

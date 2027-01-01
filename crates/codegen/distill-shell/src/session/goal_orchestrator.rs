@@ -143,6 +143,7 @@ pub(crate) fn build_goal_updated(
         GoalStatus::BackOffPaused => "back_off_paused",
         GoalStatus::NoProgressPaused => "no_progress_paused",
         GoalStatus::InfraPaused => "infra_paused",
+        GoalStatus::PowerPaused => "power_paused",
         GoalStatus::Blocked => "blocked",
         GoalStatus::BudgetLimited => "budget_limited",
         GoalStatus::Complete => "complete",

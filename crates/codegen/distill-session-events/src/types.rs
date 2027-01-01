@@ -663,6 +663,7 @@ pub enum GoalPauseReasonTelemetry {
     Verification,
     Infra,
     Planner,
+    Power,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, strum::IntoStaticStr)]
@@ -905,6 +906,7 @@ mod tests {
             (GoalPauseReasonTelemetry::Verification, "\"verification\""),
             (GoalPauseReasonTelemetry::Infra, "\"infra\""),
             (GoalPauseReasonTelemetry::Planner, "\"planner\""),
+            (GoalPauseReasonTelemetry::Power, "\"power\""),
         ] {
             let json = serde_json::to_string(&variant).unwrap();
             assert_eq!(json, expected, "{variant:?} must serialize to {expected}");

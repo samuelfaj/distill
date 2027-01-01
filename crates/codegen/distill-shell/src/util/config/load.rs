@@ -111,6 +111,7 @@ pub fn load_config_from_toml(root: &TomlValue) -> Config {
         features: section(table, "features"),
         jev: section(table, "jev"),
         compaction: section(table, "compaction"),
+        power: section(table, "power"),
     }
 }
 #[cfg(test)]

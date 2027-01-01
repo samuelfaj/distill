@@ -23,6 +23,7 @@ mod env_overlay;
 pub mod fs_atomic;
 pub mod global_hook_sources;
 mod loader;
+pub mod low_power;
 mod macos_managed;
 mod managed_cache;
 pub mod managed_text;

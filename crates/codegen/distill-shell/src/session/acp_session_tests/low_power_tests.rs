@@ -8,7 +8,8 @@ use std::time::Duration;
 
 fn power(on_battery: bool) -> LowPower {
     LowPower {
-        enabled: true,
+        automatic: true,
+        by_hand: None,
         energy: EnergyState {
             low_power_mode: true,
             on_battery,
@@ -143,7 +144,7 @@ async fn turning_the_mode_off_releases_a_held_goal() {
         LOW_POWER.set(power(true));
         assert!(actor.hold_goal_for_charger().await);
         LOW_POWER.set(LowPower {
-            enabled: false,
+            by_hand: Some(false),
             ..power(true)
         });
         assert!(

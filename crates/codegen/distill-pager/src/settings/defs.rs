@@ -1225,11 +1225,12 @@ pub fn default_settings() -> Vec<SettingMeta> {
             key: "low_power_mode",
             category: SettingCategory::Agent,
             owner: SettingOwner::Shell,
-            label: "Low power mode",
-            description: "Saves energy while this computer is in its own Low Power Mode. \
-                          On battery, loops and goals wait for the charger and commands \
-                          run at low priority: about half the energy, two to three times \
-                          the time. Turn it off to keep full speed.",
+            label: "Automatic low power mode",
+            description: "Turns the low power mode on and off together with this computer's \
+                          own Low Power Mode. On battery, loops and goals then wait for the \
+                          charger and commands run at low priority: about half the energy, \
+                          two to three times the time. Turn it off to start the mode only \
+                          with /low-power on.",
             keywords: &[
                 "low", "power", "battery", "energy", "saver", "charger", "laptop", "eco", "slow",
             ],

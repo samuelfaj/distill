@@ -659,7 +659,7 @@ pub fn current_value_for(
         "show_tips" => Some(SettingValue::Bool(pager.show_tips.unwrap_or(true))),
         "auto_update" => Some(SettingValue::Bool(pager.auto_update.unwrap_or(true))),
         "low_power_mode" => Some(SettingValue::Bool(
-            distill_config::low_power::current().enabled,
+            distill_config::low_power::current().automatic,
         )),
         // fork_secondary_model: the baseline value folds to the empty string
         // The mirror persists the ModelId slug but the DynamicEnum canonicals are catalog display names, so resolve via the snapshot
@@ -936,7 +936,7 @@ mod tests {
                 ("low_power_mode", SettingKind::Bool { default }) => {
                     assert!(
                         *default,
-                        "distill_config::low_power reads a missing key as on"
+                        "distill_config::low_power reads a missing key as automatic"
                     );
                 }
                 // vim_mode: Option<bool>; None reads as false

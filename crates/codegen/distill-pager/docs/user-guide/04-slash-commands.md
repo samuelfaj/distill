@@ -524,9 +524,9 @@ This setting doesn't touch `[features] telemetry`, `trace_upload`, or your exter
 
 Open the settings modal to view and change configuration interactively. Aliases: `/config`, `/preferences`, `/prefs`.
 
-### `/low-power [on|off]`
+### `/low-power [on|off|auto|manual]`
 
-Turn the low power mode on or off, or say what it does right now. While the computer is in its own Low Power Mode and on battery, loops and goals wait for the charger and commands run at low priority. The prompt box shows `low power` on its top border while the mode is active. See [Low power mode](05-configuration.md#low-power-mode).
+Turn the low power mode on or off, or say what it does right now. The mode enters and leaves by itself together with the computer's own Low Power Mode; `on` and `off` hold until the computer changes the next time. `manual` keeps the mode from following the computer, `auto` brings that back. While the mode is active and the computer on battery, loops and goals wait for the charger and commands run at low priority. The prompt box shows `low power` on its top border while the mode is active. See [Low power mode](05-configuration.md#low-power-mode).
 
 ### `/timestamps`
 

@@ -611,8 +611,11 @@ pub enum Action {
     /// Commit the `auto_update` preference. Persisted to `[cli].auto_update`.
     /// Restart-required: auto-update check fires once at startup.
     SetAutoUpdate(bool),
-    /// Commit `[power].low_power_mode`. Takes effect at once, in every running Distill process.
+    /// Commit `[power].low_power_mode`: the mode enters and leaves together with the computer. Takes effect at once, in
+    /// every running Distill process.
     SetLowPowerMode(bool),
+    /// Turn the low power mode on or off until the computer enters or leaves its own.
+    TurnLowPower(bool),
     /// Commit `[ui.display_refresh].auto_cadence_enabled`. Restart-required: cadence is pinned once at startup.
     SetDisplayRefreshAutoCadence(bool),
     /// Preview a theme without persisting; updates the live display only.

@@ -2430,22 +2430,33 @@ pub(in crate::app::dispatch) fn set_auto_update(app: &mut AppView, new: bool) ->
 /// Outer dispatcher for `Action::SetLowPowerMode`. The value lives in `distill_config::low_power`, not in a mirror here,
 /// so the badge, the loops and the running commands follow it without a restart.
 pub(in crate::app::dispatch) fn set_low_power_mode(app: &mut AppView, new: bool) -> Vec<Effect> {
-    let prev = distill_config::low_power::current().enabled;
-    distill_config::low_power::assume_enabled(new);
-    crate::theme::cache::set_low_power(distill_config::low_power::current().is_active());
+    let prev = distill_config::low_power::current();
+    distill_config::low_power::assume_automatic(new);
+    let now = distill_config::low_power::current();
+    crate::theme::cache::set_low_power(now.is_active());
     refresh_open_settings_modals(app);
-    app.show_toast(&crate::slash::commands::low_power::status_line(
-        distill_config::low_power::current(),
-    ));
-    if prev == new {
+    app.show_toast(&crate::slash::commands::low_power::status_line(now));
+    if prev == now {
         return vec![];
     }
     tracing::info!(target: "settings", key = "low_power_mode", value = new, "setting changed");
     vec![Effect::PersistSetting {
         key: "low_power_mode",
         value: crate::settings::SettingValue::Bool(new),
-        rollback_value: crate::settings::SettingValue::Bool(prev),
+        rollback_value: crate::settings::SettingValue::Bool(prev.automatic),
     }]
+}
+
+/// `/low-power on|off`. Every running Distill process reads the choice on its own, and drops it when it is over.
+pub(in crate::app::dispatch) fn turn_low_power(app: &mut AppView, on: bool) -> Vec<Effect> {
+    let chosen = distill_config::low_power::choose(on);
+    let now = distill_config::low_power::current();
+    crate::theme::cache::set_low_power(now.is_active());
+    app.show_toast(&match chosen {
+        Ok(()) => crate::slash::commands::low_power::status_line(now),
+        Err(error) => format!("Could not save the low power switch: {error}"),
+    });
+    vec![]
 }
 
 // display_refresh_auto_cadence is a SHELL-OWNED nested Option on `[ui.display_refresh].auto_cadence_enabled`. Restart-required.

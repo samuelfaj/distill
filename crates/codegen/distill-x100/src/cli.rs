@@ -387,10 +387,10 @@ pub fn self_command() -> Vec<String> {
 /// The process entry point: real stdout, stderr, cwd and global folder.
 pub fn main(argv: &[String]) -> i32 {
     crate::signals::install_handlers();
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
-    let mut out = stdout.lock();
-    let mut err = stderr.lock();
+    // Never locked for the whole command: a worker thread that writes to either would wait for a main thread that
+    // waits for the worker.
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let mut ctx = Ctx {
         cwd,
@@ -690,6 +690,70 @@ pub(crate) mod tests {
         let (code, out, _) = run_in(temp.path(), temp.path(), &["port", "--count", "3"]);
         assert_eq!(code, 0);
         assert_eq!(out.lines().count(), 3);
+    }
+
+    /// `verify mutate` writes its progress from worker threads while the main thread waits for them, so an entry
+    /// point that holds the lock of stderr for the whole command never ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_ends_when_its_workers_write_to_stderr() {
+        if std::env::var_os("X100_MAIN_TEST").is_some() {
+            let argv = ["verify", "mutate", "flag", "--max", "1"].map(str::to_owned);
+            std::process::exit(main(&argv));
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let global = temp.path().join("global");
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).expect("project");
+        std::fs::write(root.join("a.js"), "export const a = true\n").expect("source");
+        let (code, _, err) = run_in(
+            &root,
+            &global,
+            &[
+                "verify",
+                "add",
+                "flag",
+                "--kind",
+                "liveness",
+                "--property",
+                "The flag is on",
+                "--covers",
+                "a.js",
+                "--command",
+                "grep -q true a.js",
+                "--level",
+                "sampled",
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        let mut child = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "cli::tests::a_command_ends_when_its_workers_write_to_stderr",
+                "--nocapture",
+            ])
+            .env("X100_MAIN_TEST", "1")
+            .env("X100_HOME", &global)
+            .current_dir(&root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("child test");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait") {
+                break Some(status);
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let status = status.expect("the command never ended");
+        assert_eq!(status.code(), Some(0), "the planted defect was not caught");
     }
 
     #[test]

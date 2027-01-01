@@ -2432,6 +2432,7 @@ pub(in crate::app::dispatch) fn set_auto_update(app: &mut AppView, new: bool) ->
 pub(in crate::app::dispatch) fn set_low_power_mode(app: &mut AppView, new: bool) -> Vec<Effect> {
     let prev = distill_config::low_power::current().enabled;
     distill_config::low_power::assume_enabled(new);
+    crate::theme::cache::set_low_power(distill_config::low_power::current().is_active());
     refresh_open_settings_modals(app);
     app.show_toast(&crate::slash::commands::low_power::status_line(
         distill_config::low_power::current(),

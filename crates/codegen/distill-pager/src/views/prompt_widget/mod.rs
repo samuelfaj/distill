@@ -426,22 +426,6 @@ pub fn jev_flag(
     })
 }
 
-/// Shown while the low power mode is in effect, so slower commands and waiting loops are never a surprise.
-pub fn low_power_flag(
-    state: distill_config::low_power::LowPower,
-    theme: &Theme,
-) -> Option<PromptFlag<'static>> {
-    state.is_active().then_some(PromptFlag {
-        text: "low power",
-        color: Some(if state.holds_automatic_work() {
-            theme.warning
-        } else {
-            theme.gray
-        }),
-        bold: false,
-    })
-}
-
 /// Optional info line rendered below the prompt text.
 ///
 /// The default is blank: a caller that wants the bottom border without any info text passes it, and [`Self::is_blank`] then skips the text pass.
@@ -3085,8 +3069,11 @@ impl PromptWidget {
             theme.prompt_border
         });
 
+        let low_power = crate::theme::cache::low_power_active();
         let border_style_at = |x: u16, y: u16| {
-            let fg = if let Some(phase) = style.side_phase {
+            let fg = if low_power {
+                theme.warning
+            } else if let Some(phase) = style.side_phase {
                 side_border_color(&theme, phase)
             } else if let Some(phase) = style.ultracode_phase {
                 ultracode_border_color(&theme, border_perimeter_t(area, x, y), phase)
@@ -3159,14 +3146,35 @@ impl PromptWidget {
                 }
             }
 
+            // Low power label inlined in the divider, left-aligned (`╭─ low power ───╮`).
+            // Skipped when the box is too narrow to hold it.
+            let mut reserved_left = 0u16;
+            if low_power {
+                let label = " low power ";
+                let label_w = unicode_width::UnicodeWidthStr::width(label) as u16;
+                if area.width >= label_w + 4 {
+                    buf.set_string(
+                        area.x + 2,
+                        div_y,
+                        label,
+                        Style::default()
+                            .fg(theme.warning)
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                    reserved_left = label_w;
+                }
+            }
+
             // Caption inlined in the divider, right-aligned ending 2 cells before ╮.
             // The pad spaces blank the adjacent `─`; corners plus 2-cell insets stay plain border.
+            // Narrowed so it never overlaps the low power label.
             let caption = style
                 .title
                 .as_deref()
                 .map(str::trim)
                 .filter(|t| !t.is_empty());
-            let max_w = area.width.saturating_sub(6);
+            let max_w = area.width.saturating_sub(6).saturating_sub(reserved_left);
             if let Some(caption) = caption
                 && max_w >= 6
             {

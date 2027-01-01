@@ -4898,6 +4898,58 @@
     }
 
     #[test]
+    fn low_power_paints_every_border_cell_warning_over_override_and_ultracode() {
+        let _guard = crate::theme::cache::pin_theme();
+        let theme = Theme::current();
+        let style = PromptStyle {
+            focused: true,
+            border_color_override: Some(theme.accent_plan),
+            ultracode_phase: Some(0.3),
+            ..PromptStyle::default()
+        };
+        let border_fgs = |buf: &Buffer| -> Vec<ratatui::style::Color> {
+            border_cells(buf).into_iter().map(|c| c.3).collect()
+        };
+        let before = border_fgs(&draw_bordered(40, &style));
+        crate::theme::cache::set_low_power(true);
+        let buf = draw_bordered(40, &style);
+        crate::theme::cache::set_low_power(false);
+        for (x, y, _, fg) in border_cells(&buf) {
+            assert_eq!(fg, theme.warning, "cell ({x},{y})");
+        }
+        assert_eq!(
+            border_fgs(&draw_bordered(40, &style)),
+            before,
+            "flag off must restore"
+        );
+
+        // Low power label sits on the top border, left side, bold warning, and narrows a long session title so the two never overlap.
+        let titled = PromptStyle {
+            title: Some("a very long session title that would collide".into()),
+            ..style
+        };
+        let before_title = border_fgs(&draw_bordered(40, &titled));
+        crate::theme::cache::set_low_power(true);
+        let buf = draw_bordered(40, &titled);
+        crate::theme::cache::set_low_power(false);
+        assert_eq!(buf_text_at(&buf, 2, 13, 0), " low power ");
+        for x in 3..12u16 {
+            let cell = buf.cell((x, 0)).unwrap();
+            assert_eq!(cell.fg, theme.warning, "label cell x={x}");
+            assert!(cell.modifier.contains(Modifier::BOLD), "label cell x={x}");
+        }
+        // Label ends at 12, a plain dash separates it from the title at 14.
+        assert_eq!(buf.cell((13, 0)).unwrap().symbol(), "\u{2500}");
+        assert_eq!(buf.cell((14, 0)).unwrap().symbol(), " ");
+        assert_ne!(buf.cell((15, 0)).unwrap().fg, theme.warning, "title keeps caption color");
+        assert_eq!(
+            border_fgs(&draw_bordered(40, &titled)),
+            before_title,
+            "title restored once flag off"
+        );
+    }
+
+    #[test]
     fn ultracode_border_is_purple_with_a_band() {
         let _guard = crate::theme::cache::pin_theme();
         let theme = Theme::current();

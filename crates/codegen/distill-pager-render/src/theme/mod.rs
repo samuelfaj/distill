@@ -293,14 +293,22 @@ impl Theme {
     /// Quantized cached kind. Windows boosts contrast so structural RGB survives display gamma.
     /// Basic or legacy ConHost pins chrome to ANSI names; otherwise every dark RGB collapses onto one ANSI16 slot.
     pub fn current() -> Self {
+        // Low power mode: yellow prompt borders, applied after quantization so it follows the same colour level as `warning`.
+        let low_power = |mut theme: Self| {
+            if cache::low_power_active() {
+                theme.prompt_border = theme.warning;
+                theme.prompt_border_active = theme.warning;
+            }
+            theme
+        };
         let level = color_support::detect();
         if cache::terminal_native_locked() {
-            return Self::terminal_default().quantized(level);
+            return low_power(Self::terminal_default().quantized(level));
         }
         let kind = cache::current_kind();
         // Before polarity adaptations: contrast boost and ANSI16 overrides would paint opaque bgs over `Reset`.
         if kind.is_terminal_native() {
-            return Self::terminal().quantized(level);
+            return low_power(Self::terminal().quantized(level));
         }
         let base = match kind {
             ThemeKind::GrokNight => Self::groknight(),
@@ -324,14 +332,16 @@ impl Theme {
         let adapted = adapted.quantized(level);
         // Basic or legacy ConHost below truecolor: naive quantization collapses dark RGB onto Black.
         // `has_color()` is required so `NO_COLOR` is not defeated by named-ANSI repaints of `Reset`.
-        if level.has_color()
-            && (level == color_support::ColorLevel::Basic
-                || (crate::glyphs::is_legacy_windows_console() && !level.has_truecolor()))
-        {
-            adapted.ansi16_chrome_overrides(dark)
-        } else {
-            adapted
-        }
+        low_power(
+            if level.has_color()
+                && (level == color_support::ColorLevel::Basic
+                    || (crate::glyphs::is_legacy_windows_console() && !level.has_truecolor()))
+            {
+                adapted.ansi16_chrome_overrides(dark)
+            } else {
+                adapted
+            },
+        )
     }
 
     pub fn current_kind() -> ThemeKind {

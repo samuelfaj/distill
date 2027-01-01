@@ -28,6 +28,9 @@ static AUTO_MODE: AtomicBool = AtomicBool::new(false);
 /// Whether the theme is locked to `Theme::terminal_default` for the whole session (minimal mode, no theming).
 static TERMINAL_NATIVE_LOCK: AtomicBool = AtomicBool::new(false);
 
+/// Low power mode is in effect: prompt borders turn yellow. Off by default so tests don't depend on the host machine.
+static LOW_POWER: AtomicBool = AtomicBool::new(false);
+
 /// Fail-closed until seeded. Off: names stop parsing and catalogs drop it, so `theme = "terminal"` resolves to the default.
 /// Independent of minimal mode's `TERMINAL_NATIVE_LOCK`.
 static TERMINAL_THEME_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -155,6 +158,18 @@ pub fn is_auto_mode() -> bool {
 
 pub fn set_auto_mode(enabled: bool) {
     AUTO_MODE.store(enabled, Ordering::Relaxed);
+}
+
+// -- Low power mode ----------------------------------------------------------
+
+#[must_use]
+pub fn low_power_active() -> bool {
+    LOW_POWER.load(Ordering::Relaxed)
+}
+
+/// Returns whether the value changed, so the caller can request a redraw only when it did.
+pub fn set_low_power(active: bool) -> bool {
+    LOW_POWER.swap(active, Ordering::Relaxed) != active
 }
 
 /// Get the cached auto-theme configuration, loading from config on first access.
@@ -297,6 +312,7 @@ pub fn reset_for_test() {
     store_kind(ThemeKind::GrokNight);
     LOADED.store(false, Ordering::Release);
     AUTO_MODE.store(false, Ordering::Relaxed);
+    LOW_POWER.store(false, Ordering::Relaxed);
     set_terminal_native_lock(false);
     // The test-build default; a prior gating test may have turned it off.
     set_terminal_theme_enabled(true);

@@ -526,7 +526,7 @@ Open the settings modal to view and change configuration interactively. Aliases:
 
 ### `/low-power [on|off]`
 
-Turn the low power mode on or off, or say what it does right now. While the computer is in its own Low Power Mode and on battery, loops and goals wait for the charger and commands run at low priority. The prompt line shows `low power` while the mode is active. See [Low power mode](05-configuration.md#low-power-mode).
+Turn the low power mode on or off, or say what it does right now. While the computer is in its own Low Power Mode and on battery, loops and goals wait for the charger and commands run at low priority. The prompt box shows `low power` on its top border while the mode is active. See [Low power mode](05-configuration.md#low-power-mode).
 
 ### `/timestamps`
 

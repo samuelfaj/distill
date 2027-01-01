@@ -1,11 +1,12 @@
-//! `distill low-power [on|off]`: the low power switch for scripts and for apps that run Distill, such as MacCode.
+//! `distill low-power [on|off|auto|manual]`: the low power switch for scripts and for apps that run Distill, such as
+//! MacCode.
 
 use anyhow::Result;
 use distill_config::low_power::{self, LowPower};
 
 #[derive(Debug, clap::Args, Clone)]
 pub struct LowPowerArgs {
-    /// Turn the mode on or off. Omit to print what it does now.
+    /// What the mode does from now on. Omit to print what it does now.
     pub switch: Option<Switch>,
     /// Emit machine-readable JSON output.
     #[arg(long)]
@@ -14,14 +15,24 @@ pub struct LowPowerArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Switch {
+    /// Turn the mode on until this computer enters or leaves its Low Power Mode
     On,
+    /// Turn the mode off until this computer enters or leaves its Low Power Mode
     Off,
+    /// Turn the mode on and off together with this computer's Low Power Mode (default)
+    Auto,
+    /// Change the mode only when told to
+    Manual,
 }
 
 pub async fn run(args: LowPowerArgs) -> Result<()> {
-    if let Some(switch) = args.switch {
-        // Written before the first read in this process, so the line below shows the new state.
-        distill_shell::util::config::set_low_power_mode(switch == Switch::On).await?;
+    // Written before the first read in this process, so the line below shows the new state.
+    match args.switch {
+        Some(Switch::On) => low_power::choose(true)?,
+        Some(Switch::Off) => low_power::choose(false)?,
+        Some(Switch::Auto) => distill_shell::util::config::set_low_power_mode(true).await?,
+        Some(Switch::Manual) => distill_shell::util::config::set_low_power_mode(false).await?,
+        None => {}
     }
     let state = low_power::current();
     if args.json {
@@ -34,7 +45,7 @@ pub async fn run(args: LowPowerArgs) -> Result<()> {
 
 fn json(state: LowPower) -> serde_json::Value {
     serde_json::json!({
-        "enabled": state.enabled,
+        "automatic": state.automatic,
         "active": state.is_active(),
         "lowPowerMode": state.energy.low_power_mode,
         "onBattery": state.energy.on_battery,

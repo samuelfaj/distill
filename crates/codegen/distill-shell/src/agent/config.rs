@@ -1302,7 +1302,7 @@ pub struct MarketplaceSourceEntry {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PowerConfig {
-    /// Save energy while the computer is in its Low Power Mode. Default: true.
+    /// Enter and leave the low power mode together with the computer. Default: true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub low_power_mode: Option<bool>,
 }

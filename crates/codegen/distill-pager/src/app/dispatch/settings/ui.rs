@@ -1086,7 +1086,7 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
             }
         }
         ("low_power_mode", SettingValue::Bool(b)) => {
-            distill_config::low_power::assume_enabled(*b);
+            distill_config::low_power::assume_automatic(*b);
             crate::theme::cache::set_low_power(distill_config::low_power::current().is_active());
         }
         // fork_secondary_model: empty rollback restores baseline default.

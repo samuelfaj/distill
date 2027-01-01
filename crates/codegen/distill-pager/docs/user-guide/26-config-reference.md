@@ -473,7 +473,7 @@ User-level configuration lives in `$GROK_HOME/config.toml` (default `~/.grok/con
 
 | Key | Type / Values | Requirements | Managed | Details |
 | --- | --- | --- | --- | --- |
-| `power.low_power_mode` | `boolean` | `yes` | `user` | Save energy while the computer is in its own Low Power Mode. Default true. Also `/low-power`. |
+| `power.low_power_mode` | `boolean` | `yes` | `user` | Enter and leave the low power mode together with the computer's own Low Power Mode. Default true. With false only `/low-power on` starts it. Also `/low-power auto` and `manual`. |
 
 ### `privacy`
 

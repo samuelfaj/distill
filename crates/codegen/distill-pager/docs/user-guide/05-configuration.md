@@ -376,7 +376,7 @@ Each launch gets a session-unique display handle such as `deep-research-2`. That
 
 ### Low power mode
 
-Distill saves energy while the computer is in its own Low Power Mode (Low Power Mode on macOS, the `low-power` platform profile on Linux, Energy Saver on Windows). The mode is on by default and follows the computer: there is nothing to start.
+Distill saves energy while the computer is in its own Low Power Mode (Low Power Mode on macOS, the `low-power` platform profile on Linux, Energy Saver on Windows). It enters the mode by itself when the computer does, and leaves it by itself when the computer leaves: there is nothing to start.
 
 | While the computer is in Low Power Mode | Plugged in | On battery |
 | --- | --- | --- |
@@ -388,14 +388,18 @@ Distill saves energy while the computer is in its own Low Power Mode (Low Power 
 
 What you ask for still runs on battery: your messages, a loop you create or edit there, a goal you start there or continue with `/goal resume`, and a one-shot reminder at its time. While the display is off, commands run at full speed, because the computer is then awake only for that work.
 
-Turn it off to keep full speed in every case:
+`/low-power off` turns the mode off for now, and `/low-power on` turns it on even while the computer is not in its own. What you choose holds until the computer enters or leaves its Low Power Mode the next time; from then on the mode follows the computer again. `/low-power` alone turns it to what it is not right now, and `/low-power status` says what it does.
+
+To decide every time yourself, keep the mode from following the computer:
 
 ```toml
 [power]
 low_power_mode = false
 ```
 
-`/low-power on` and `/low-power off` change the same key, as do the "Low power mode" row in `/settings` and `distill low-power on|off` in a shell. `/low-power` alone says what the mode does right now. A running session follows a change within a few seconds.
+It then starts only with `/low-power on` and stays until `/low-power off`. `/low-power manual` and `/low-power auto` change the same key, as does the "Automatic low power mode" row in `/settings`.
+
+`distill low-power on|off|auto|manual` does the same in a shell. Without an argument it says what the mode does. Every running session follows a change within a few seconds.
 
 While the mode is in effect, the prompt and every dialog box get yellow borders, and the prompt box shows a bold "low power" label on its top border. They turn back as soon as the mode ends.
 

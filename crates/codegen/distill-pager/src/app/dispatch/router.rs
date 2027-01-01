@@ -91,6 +91,7 @@ use super::settings::setters::{
     set_scroll_lines, set_scroll_mode, set_scroll_speed, set_show_thinking_blocks, set_show_tips,
     set_simple_mode, set_theme, set_tier_editor, set_timeline, set_timestamps, set_vim_mode,
     set_voice_capture_mode, set_voice_keybind_enabled, set_voice_stt_language, set_worker_model,
+    turn_low_power,
 };
 use super::settings::ui::{
     dispatch_confirm_reset_setting, dispatch_open_command_palette, dispatch_open_howto_guides,
@@ -1270,6 +1271,7 @@ fn dispatch_action(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetShowTips(v) => set_show_tips(app, v),
         Action::SetAutoUpdate(v) => set_auto_update(app, v),
         Action::SetLowPowerMode(v) => set_low_power_mode(app, v),
+        Action::TurnLowPower(on) => turn_low_power(app, on),
         Action::SetDisplayRefreshAutoCadence(v) => set_display_refresh_auto_cadence(app, v),
         Action::PreviewTheme(v) => preview_theme(app, v),
         Action::PreviewAutoDarkTheme(v) => preview_auto_dark_theme(app, v),

@@ -388,7 +388,7 @@ Distill saves energy while the computer is in its own Low Power Mode (Low Power 
 
 What you ask for still runs on battery: your messages, a loop you create or edit there, a goal you start there or continue with `/goal resume`, and a one-shot reminder at its time. While the display is off, commands run at full speed, because the computer is then awake only for that work.
 
-`/low-power off` turns the mode off for now, and `/low-power on` turns it on even while the computer is not in its own. What you choose holds until the computer enters or leaves its Low Power Mode the next time; from then on the mode follows the computer again. `/low-power` alone says what the mode does right now.
+`/low-power off` turns the mode off for now, and `/low-power on` turns it on even while the computer is not in its own. What you choose holds until the computer enters or leaves its Low Power Mode the next time; from then on the mode follows the computer again. `/low-power` alone turns it to what it is not right now, and `/low-power status` says what it does.
 
 To decide every time yourself, keep the mode from following the computer:
 
@@ -399,7 +399,7 @@ low_power_mode = false
 
 It then starts only with `/low-power on` and stays until `/low-power off`. `/low-power manual` and `/low-power auto` change the same key, as does the "Automatic low power mode" row in `/settings`.
 
-`distill low-power on|off|auto|manual` does the same in a shell. Every running session follows a change within a few seconds.
+`distill low-power on|off|auto|manual` does the same in a shell. Without an argument it says what the mode does. Every running session follows a change within a few seconds.
 
 While the mode is in effect, the prompt and every dialog box get yellow borders, and the prompt box shows a bold "low power" label on its top border. They turn back as soon as the mode ends.
 

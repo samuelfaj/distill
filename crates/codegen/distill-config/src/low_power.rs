@@ -77,6 +77,10 @@ pub fn current() -> LowPower {
 }
 
 fn read() -> LowPower {
+    // Read before the computer's state. The other way round, a choice made right after the computer changed would be
+    // compared with the state before and dropped.
+    let path = choice_file();
+    let choice = read_choice(&path);
     let automatic = automatic_in(crate::load_effective_config_disk_only().ok().as_ref());
     let energy = match std::env::var_os(HOST_POWER_FILE_ENV) {
         Some(path) => host_energy_state(Path::new(&path)),
@@ -84,7 +88,7 @@ fn read() -> LowPower {
     };
     LowPower {
         automatic,
-        by_hand: standing_choice(&choice_file(), automatic, energy),
+        by_hand: choice.and_then(|choice| standing_choice(&path, choice, automatic, energy)),
         energy,
     }
 }
@@ -123,7 +127,7 @@ fn automatic_in(config: Option<&toml::Value>) -> bool {
 }
 
 /// What the user chose by hand. MacCode reads, writes and removes this file too, so its name and keys are a contract.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Choice {
     on: bool,
     /// Whether the computer was in its Low Power Mode then. The choice ends when that changes.
@@ -134,17 +138,37 @@ fn choice_file() -> PathBuf {
     crate::distill_home().join("low-power.json")
 }
 
+/// A broken file counts as no choice.
+fn read_choice(path: &Path) -> Option<Choice> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
 /// The user's choice, if it still holds. One that is over is removed: left in place, it would come back the next time
 /// the computer is as it was then.
 // ponytail: seen only while some Distill or MacCode runs. When none does from before the computer changes until it has
 // changed back, the choice holds on. Ending it then too needs a log of the computer's changes.
-fn standing_choice(path: &Path, automatic: bool, energy: EnergyState) -> Option<bool> {
-    let choice: Choice = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+fn standing_choice(
+    path: &Path,
+    choice: Choice,
+    automatic: bool,
+    energy: EnergyState,
+) -> Option<bool> {
     if automatic && choice.low_power_mode != energy.low_power_mode {
-        let _ = remove_choice(path);
+        let _ = drop_choice(path, choice);
         return None;
     }
     Some(choice.on)
+}
+
+/// Removes a choice that is over, but not a new one that another process saved since it was read.
+fn drop_choice(path: &Path, over: Choice) -> io::Result<()> {
+    let taken = path.with_extension(format!("{}.json", std::process::id()));
+    std::fs::rename(path, &taken)?;
+    if read_choice(&taken) != Some(over) {
+        // Fails when there is an even newer one by now, which then counts.
+        let _ = std::fs::hard_link(&taken, path);
+    }
+    std::fs::remove_file(taken)
 }
 
 fn save_choice(path: &Path, state: LowPower, on: bool) -> io::Result<()> {
@@ -230,7 +254,9 @@ mod tests {
 
         fn mode(&self, low_power_mode: bool) -> LowPower {
             let mut state = state(self.automatic, low_power_mode, true, false);
-            state.by_hand = standing_choice(&self.file, self.automatic, state.energy);
+            state.by_hand = read_choice(&self.file).and_then(|choice| {
+                standing_choice(&self.file, choice, self.automatic, state.energy)
+            });
             state
         }
 
@@ -286,6 +312,23 @@ mod tests {
         assert!(computer.is_on(false) && computer.is_on(true));
         computer.turn(false, false);
         assert!(!computer.is_on(true));
+    }
+
+    /// Many processes find the same choice over at the same time. One that is late must not take away what the user chose
+    /// meanwhile.
+    #[test]
+    fn dropping_a_choice_that_is_over_leaves_a_new_one_alone() {
+        let computer = Computer::new(true);
+        computer.turn(false, true);
+        let over = read_choice(&computer.file).expect("choice");
+        computer.turn(true, false);
+        let new = read_choice(&computer.file).expect("new choice");
+        drop_choice(&computer.file, over).expect("drop");
+        assert!(computer.is_on(false), "the user just turned it on");
+        drop_choice(&computer.file, new).expect("drop");
+        assert!(!computer.is_on(false));
+        let dir = computer.file.parent().expect("dir");
+        assert_eq!(std::fs::read_dir(dir).expect("list").count(), 0);
     }
 
     #[test]

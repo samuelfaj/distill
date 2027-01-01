@@ -480,10 +480,10 @@ pub async fn set_auto_update(value: bool) -> Result<()> {
     update_config(|cfg| cfg.cli.auto_update = Some(value)).await
 }
 
-/// Persist `[power].low_power_mode` via `update_config`: whether the mode enters and leaves together with the computer.
-/// Every running Distill process picks it up on its own. Once it does, nothing chosen by hand stands in its way.
+/// Persist `[power].follow_low_power_mode` via `update_config`: whether the mode enters and leaves together with the
+/// computer. Every running Distill process picks it up on its own. Once it does, nothing chosen by hand stands in its way.
 pub async fn set_low_power_mode(value: bool) -> Result<()> {
-    update_config(|cfg| cfg.power.low_power_mode = Some(value)).await?;
+    update_config(|cfg| cfg.power.follow_low_power_mode = Some(value)).await?;
     if value {
         distill_config::low_power::forget_choice()?;
     }

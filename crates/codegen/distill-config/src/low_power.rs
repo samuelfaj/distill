@@ -1,9 +1,9 @@
 //! The low power mode: Distill saves energy while the computer is in its own Low Power Mode.
 //!
 //! The mode enters and leaves together with the computer. What the user turns on or off by hand ([`choose`]) holds
-//! until the computer enters or leaves its Low Power Mode the next time. `[power] low_power_mode = false` leaves the
-//! mode to the user alone. All of this can change while a conversation runs, so callers ask [`current`] each time they
-//! are about to do something the mode changes, instead of reading it once.
+//! until the computer enters or leaves its Low Power Mode the next time. `[power] follow_low_power_mode = false` leaves
+//! the mode to the user alone. All of this can change while a conversation runs, so callers ask [`current`] each time
+//! they are about to do something the mode changes, instead of reading it once.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -120,9 +120,11 @@ pub fn assume_automatic(automatic: bool) {
     *cache() = Some((Instant::now(), state));
 }
 
+/// The older key `low_power_mode` does not count: `/low-power off` wrote it up to 2.0.101, for "off right now". Read as a
+/// wish not to follow the computer, it would keep the mode off for good.
 fn automatic_in(config: Option<&toml::Value>) -> bool {
     config
-        .and_then(|config| config.get("power")?.get("low_power_mode")?.as_bool())
+        .and_then(|config| config.get("power")?.get("follow_low_power_mode")?.as_bool())
         .unwrap_or(true)
 }
 
@@ -374,10 +376,20 @@ mod tests {
         let parse = |text: &str| toml::from_str::<toml::Value>(text).expect("toml");
         assert!(automatic_in(None));
         assert!(automatic_in(Some(&parse("[ui]\ncompact_mode = true"))));
-        assert!(automatic_in(Some(&parse("[power]\nlow_power_mode = true"))));
-        assert!(!automatic_in(Some(&parse(
-            "[power]\nlow_power_mode = false"
+        assert!(automatic_in(Some(&parse(
+            "[power]\nfollow_low_power_mode = true"
         ))));
+        assert!(!automatic_in(Some(&parse(
+            "[power]\nfollow_low_power_mode = false"
+        ))));
+    }
+
+    /// Whoever turned the mode off once with an older version expects it back with the computer's next Low Power Mode.
+    #[test]
+    fn the_switch_of_older_versions_does_not_keep_the_mode_from_following() {
+        let config =
+            toml::from_str::<toml::Value>("[power]\nlow_power_mode = false").expect("toml");
+        assert!(automatic_in(Some(&config)));
     }
 
     #[test]

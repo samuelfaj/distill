@@ -1304,6 +1304,9 @@ pub struct MarketplaceSourceEntry {
 pub struct PowerConfig {
     /// Enter and leave the low power mode together with the computer. Default: true.
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_low_power_mode: Option<bool>,
+    /// Ignored, and declared so that a config with it does not warn: the switch of versions up to 2.0.101.
+    #[serde(skip_serializing)]
     pub low_power_mode: Option<bool>,
 }
 /// `[storage]` section from config.toml.

@@ -1220,7 +1220,7 @@ pub fn default_settings() -> Vec<SettingMeta> {
             restart_required: false,
             hidden_in_minimal: false,
         },
-        // SHELL-owned `[power].low_power_mode`, read live by `distill_config::low_power` in every process.
+        // SHELL-owned `[power].follow_low_power_mode`, read live by `distill_config::low_power` in every process.
         SettingMeta {
             key: "low_power_mode",
             category: SettingCategory::Agent,

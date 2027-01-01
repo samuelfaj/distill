@@ -394,7 +394,7 @@ To decide every time yourself, keep the mode from following the computer:
 
 ```toml
 [power]
-low_power_mode = false
+follow_low_power_mode = false
 ```
 
 It then starts only with `/low-power on` and stays until `/low-power off`. `/low-power manual` and `/low-power auto` change the same key, as does the "Automatic low power mode" row in `/settings`.

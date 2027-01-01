@@ -397,6 +397,8 @@ low_power_mode = false
 
 `/low-power on` and `/low-power off` change the same key, as do the "Low power mode" row in `/settings` and `distill low-power on|off` in a shell. `/low-power` alone says what the mode does right now. A running session follows a change within a few seconds.
 
+While the mode is in effect, the prompt and every dialog box get yellow borders, and the prompt box shows a bold "low power" label on its top border. They turn back as soon as the mode ends.
+
 A container or a virtual machine cannot see the battery of the computer that hosts it. Set `DISTILL_HOST_POWER_FILE` there to a JSON file that the host keeps current: `{"low_power_mode": true, "on_battery": true, "display_off": false}`. A missing file reads as mains power.
 
 ### Skills

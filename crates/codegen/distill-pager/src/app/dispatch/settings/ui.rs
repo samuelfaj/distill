@@ -1085,7 +1085,10 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
                 set_auto_update_inner(app, *b);
             }
         }
-        ("low_power_mode", SettingValue::Bool(b)) => distill_config::low_power::assume_enabled(*b),
+        ("low_power_mode", SettingValue::Bool(b)) => {
+            distill_config::low_power::assume_enabled(*b);
+            crate::theme::cache::set_low_power(distill_config::low_power::current().is_active());
+        }
         // fork_secondary_model: empty rollback restores baseline default.
         ("fork_secondary_model", SettingValue::String(s)) => {
             let restored = if s.is_empty() {

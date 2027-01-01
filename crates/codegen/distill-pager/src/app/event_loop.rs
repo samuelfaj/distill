@@ -1749,6 +1749,9 @@ pub(crate) async fn run(
     let mut dashboard_poll_at: Option<Instant> = Some(Instant::now());
     const RECAP_POLL_INTERVAL: Duration = Duration::from_secs(20);
     let mut recap_poll_at: Option<Instant> = Some(Instant::now() + RECAP_POLL_INTERVAL);
+    theme_cache::set_low_power(distill_config::low_power::current().is_active());
+    const LOW_POWER_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+    let mut low_power_check_at = Instant::now() + LOW_POWER_CHECK_INTERVAL;
     let mut presenter = Presenter::new();
     let mut suspend_retry_after: Option<Instant> = None;
     let mut suspend_wait_reports = SuspendWaitReports::default();
@@ -2171,6 +2174,7 @@ pub(crate) async fn run(
                 None => std::future::pending().await,
             }
         };
+        let low_power_check = sleep_until(low_power_check_at);
         let load_barrier_tick = async {
             match session_load_barrier.next_wakeup() {
                 Some(deadline) => {
@@ -2633,6 +2637,14 @@ pub(crate) async fn run(
             }
 
             _ = load_barrier_tick => {}
+
+            // Low power mode follows the OS and config; repaint only when the yellow borders flip.
+            _ = low_power_check => {
+                low_power_check_at = Instant::now() + LOW_POWER_CHECK_INTERVAL;
+                if theme_cache::set_low_power(distill_config::low_power::current().is_active()) {
+                    presenter.request(false);
+                }
+            }
 
             // Hot-reload: config file changed (dev mode) or initial load.
             Ok(()) = config_watcher.changed() => {

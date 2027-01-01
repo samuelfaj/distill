@@ -44,7 +44,11 @@ pub fn render_video_overlay(
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(border_fg).bg(bg))
+        .border_style(
+            Style::default()
+                .fg(crate::theme::Theme::current().frame_color(border_fg))
+                .bg(bg),
+        )
         .style(Style::default().bg(bg))
         .render(popup_rect, buf);
 

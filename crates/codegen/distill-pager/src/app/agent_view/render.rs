@@ -2999,7 +2999,7 @@ impl AgentView {
                         Style::default().fg(theme.text_primary).bg(theme.bg_light),
                     );
                     let border_style = Style::default()
-                        .fg(theme.panel_border_fg())
+                        .fg(theme.frame_color(theme.panel_border_fg()))
                         .bg(theme.bg_base);
                     let border_line = Line::styled("─".repeat(panel_width as usize), border_style);
                     buf.set_line_safe(panel_x, top_border_y, &border_line, panel_width);
@@ -3143,7 +3143,7 @@ impl AgentView {
                     Style::default().fg(theme.text_primary).bg(theme.bg_light),
                 );
                 let border_style = Style::default()
-                    .fg(theme.panel_border_fg())
+                    .fg(theme.frame_color(theme.panel_border_fg()))
                     .bg(theme.bg_base);
                 let border_line =
                     Line::styled("\u{2500}".repeat(panel_width as usize), border_style);
@@ -3592,7 +3592,7 @@ impl AgentView {
                 let block = ratatui::widgets::Block::default()
                     .borders(ratatui::widgets::Borders::ALL)
                     .border_type(ratatui::widgets::BorderType::Rounded)
-                    .border_style(Style::default().fg(theme.gray_dim))
+                    .border_style(Style::default().fg(theme.frame_color(theme.gray_dim)))
                     .style(Style::default().bg(theme.bg_base));
                 block.render(popup_rect, buf);
                 let inner_cols = popup_rect.width.saturating_sub(2);
@@ -3904,7 +3904,7 @@ impl AgentView {
             let border = RBlock::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(theme.gray_dim))
+                .border_style(Style::default().fg(theme.frame_color(theme.gray_dim)))
                 .style(base_style);
             let inner = border.inner(popup_area);
             if inner.height < 3 || inner.width < 10 {

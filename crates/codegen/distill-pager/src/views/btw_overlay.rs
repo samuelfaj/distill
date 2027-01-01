@@ -233,11 +233,11 @@ pub fn render_btw_panel(
     let max_body = area.height.saturating_sub(2) as usize;
     let focus_active = focused && state.max_scroll_offset(content_width, max_body) > 0;
 
-    let border_color = if focus_active {
+    let border_color = theme.frame_color(if focus_active {
         theme.accent_user
     } else {
         theme.gray_dim
-    };
+    });
     let border_style = Style::default().fg(border_color).bg(bg);
 
     // ── Clear area and draw rounded border ──

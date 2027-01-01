@@ -127,7 +127,7 @@ impl AgentView {
         if padded.width < 10 || padded.height < 5 {
             return (None, crate::terminal::overlay::clear().map(Into::into));
         }
-        let border_color = theme.selection_border;
+        let border_color = theme.frame_color(theme.selection_border);
         let frame = match crate::views::picker::render_bordered_frame(
             buf,
             padded,

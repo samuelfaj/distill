@@ -202,6 +202,16 @@ impl Default for Theme {
 }
 
 impl Theme {
+    /// Dialog and popup frame border colour. Low power mode paints every box frame yellow.
+    #[must_use]
+    pub fn frame_color(&self, default: ratatui::style::Color) -> ratatui::style::Color {
+        if cache::low_power_active() {
+            self.warning
+        } else {
+            default
+        }
+    }
+
     /// Truecolor passes through; 256-color maps to nearest index; 16-color maps to ANSI names.
     pub fn quantized(self, level: color_support::ColorLevel) -> Self {
         use color_support::quantize_color;

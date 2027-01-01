@@ -311,7 +311,7 @@ pub fn render_tick_hover_popup(
     let block = ratatui::widgets::Block::default()
         .borders(ratatui::widgets::Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme.gray).bg(bg));
+        .border_style(Style::default().fg(theme.frame_color(theme.gray)).bg(bg));
     let inner = block.inner(card_area);
     ratatui::widgets::Widget::render(block, card_area, buf);
 

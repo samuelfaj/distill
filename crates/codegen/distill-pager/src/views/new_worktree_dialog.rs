@@ -63,7 +63,9 @@ pub fn render_new_worktree_dialog(area: Rect, buf: &mut Buffer, state: &NewWorkt
     }
 
     // Draw border
-    let border_style = Style::default().fg(theme.gray_dim).bg(theme.bg_dark);
+    let border_style = Style::default()
+        .fg(theme.frame_color(theme.gray_dim))
+        .bg(theme.bg_dark);
     // Top border
     if let Some(cell) = buf.cell_mut((dialog.x, dialog.y)) {
         cell.set_char('\u{256D}');

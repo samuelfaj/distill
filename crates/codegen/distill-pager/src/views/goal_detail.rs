@@ -436,7 +436,9 @@ pub fn render_goal_detail(
     }
 
     // Render border.
-    let border_style = Style::default().fg(theme.gray).bg(theme.bg_base);
+    let border_style = Style::default()
+        .fg(theme.frame_color(theme.gray))
+        .bg(theme.bg_base);
     let block = ratatui::widgets::Block::default()
         .borders(ratatui::widgets::Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)

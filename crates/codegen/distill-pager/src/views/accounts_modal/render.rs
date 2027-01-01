@@ -285,11 +285,11 @@ fn panel(buf: &mut Buffer, area: Rect, title: &str, focused: bool, theme: &Theme
     let block = Block::default()
         .title(title)
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(if focused {
+        .border_style(Style::default().fg(theme.frame_color(if focused {
             theme.fuzzy_accent
         } else {
             theme.selection_border
-        }));
+        })));
     if area.width < 35 {
         return area;
     }
